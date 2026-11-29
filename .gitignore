@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+models/
+*.db
+*.onnx
+*.onnx.data
+.ruff_cache/
+.npu-py313/
+.xrt-sdk/
+dist/
+build/

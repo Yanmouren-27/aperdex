@@ -1,0 +1,786 @@
+"""Automated tests for local NPU photo search backend, E: RAW handling, and UI copy rules."""
+
+from __future__ import annotations
+
+import io
+import re
+from pathlib import Path
+
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.face_analyzer import cluster_face_embeddings
+from app.indexer import PhotoIndexer, scan_folder_images
+from app.quality_analyzer import analyze_photo_quality
+from app.raw_utils import extract_arw_preview_bytes, load_photo_and_meta
+from app.server import app, get_indexer
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = ROOT_DIR / "app" / "static"
+
+
+class _StubEngine:
+    """Deterministic unit-test stub embedding red-dominant vs blue-dominant images."""
+
+    def encode_image(self, pil_img: Image.Image) -> tuple[np.ndarray, float]:
+        arr = np.asarray(pil_img.resize((16, 16)), dtype=np.float32)
+        mean_rgb = arr.mean(axis=(0, 1))
+        vec = np.zeros(16, dtype=np.float32)
+        vec[0] = float(mean_rgb[0])
+        vec[1] = float(mean_rgb[1])
+        vec[2] = float(mean_rgb[2])
+        vec /= float(np.linalg.norm(vec) or 1.0)
+        return vec, 4.2
+
+
+def _make_jpeg_bytes(color: tuple[int, int, int], size: tuple[int, int] = (240, 160)) -> bytes:
+    # Subtle textured pixels so compressed test JPEGs exceed MIN_FILE_BYTES (4 KB) like real photos
+    rng = np.random.default_rng(42)
+    noise = rng.integers(-18, 19, size=(size[1], size[0], 3), dtype=np.int16)
+    base = np.array(color, dtype=np.int16).reshape(1, 1, 3)
+    arr = np.clip(base + noise, 0, 255).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_scan_deduplicates_arw_when_jpg_present(tmp_path: Path) -> None:
+    album = tmp_path / "album"
+    album.mkdir()
+    jpg_bytes = _make_jpeg_bytes((200, 50, 50))
+    # Paired RAW+JPG -> only JPG kept
+    (album / "DSC0001.JPG").write_bytes(jpg_bytes)
+    (album / "DSC0001.ARW").write_bytes(b"\x00" * 64 + jpg_bytes + b"\x00" * 64)
+    # Solo ARW -> kept
+    solo_jpg = _make_jpeg_bytes((40, 80, 220), (300, 200))
+    (album / "DSC0002.ARW").write_bytes(b"\x00" * 64 + solo_jpg + b"\x00" * 64)
+    # macOS resource fork sidecar -> skipped
+    (album / "._DSC0001.JPG").write_bytes(b"\x00\x05\x16\x07" * 1024)
+    # Webpage assets folder -> skipped
+    assets = album / "saved_files"
+    assets.mkdir()
+    (assets / "icon.jpg").write_bytes(jpg_bytes)
+
+    found = [p.name for p in scan_folder_images(album)]
+    assert found == ["DSC0001.JPG", "DSC0002.ARW"]
+
+
+def test_arw_embedded_preview_extraction(tmp_path: Path) -> None:
+    inner = _make_jpeg_bytes((30, 180, 90), (320, 240))
+    # Sony ARW embeds both a small thumbnail and a full-HD preview; largest >= 24KB must win
+    small = _make_jpeg_bytes((10, 10, 10), (160, 120))
+    big = _make_jpeg_bytes((90, 140, 210), (1920, 1080))
+    arw_path = tmp_path / "DSC06263.ARW"
+    arw_path.write_bytes(
+        b"II*\x00" + b"\x00" * 512 + small + b"\x00" * 128 + big + b"\x00" * 128 + inner
+    )
+
+    extracted = extract_arw_preview_bytes(arw_path)
+    assert extracted == big
+    img, meta = load_photo_and_meta(arw_path)
+    assert img.size == (1920, 1080)
+    assert meta["width"] == 1920
+    assert meta["height"] == 1080
+
+
+def test_arw_tiff_orientation_rotates_portrait_preview(tmp_path: Path) -> None:
+    import struct
+
+    # Build minimal little-endian TIFF header with IFD0 Orientation=8 and DateTime tag=306
+    date_bytes = b"2026:11:06 15:43:57\x00"
+    ifd0_offset = 8
+    n_entries = 2
+    date_offset = ifd0_offset + 2 + n_entries * 12 + 4
+    hdr = struct.pack("<2sHI", b"II", 42, ifd0_offset)
+    ifd = (
+        struct.pack("<H", n_entries)
+        + struct.pack("<HHII", 274, 3, 1, 8)
+        + struct.pack("<HHII", 306, 2, len(date_bytes), date_offset)
+        + struct.pack("<I", 0)
+    )
+    preview = _make_jpeg_bytes((120, 90, 200), (480, 270))
+    arw_path = tmp_path / "DSC_PORTRAIT.ARW"
+    arw_path.write_bytes(hdr + ifd + date_bytes + b"\x00" * 64 + preview)
+
+    img, meta = load_photo_and_meta(arw_path)
+    assert img.size == (270, 480)
+    assert meta["width"] == 270
+    assert meta["height"] == 480
+    assert meta["taken_at"] == "2026-11-06 15:43:57"
+
+
+def test_incremental_indexing_and_similarity_search(tmp_path: Path) -> None:
+    photos_dir = tmp_path / "photos"
+    photos_dir.mkdir()
+    (photos_dir / "red_1.jpg").write_bytes(_make_jpeg_bytes((230, 20, 20), (240, 240)))
+    (photos_dir / "red_2.jpg").write_bytes(_make_jpeg_bytes((220, 35, 30), (240, 240)))
+    (photos_dir / "blue_1.jpg").write_bytes(_make_jpeg_bytes((20, 40, 230), (240, 240)))
+    # Tiny icon should be ignored (<80px)
+    (photos_dir / "tiny.jpg").write_bytes(_make_jpeg_bytes((255, 255, 255), (48, 48)))
+
+    indexer = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    res1 = indexer.sync_folders([photos_dir])
+    assert res1["indexed"] == 3
+    assert indexer.total_photos == 3
+
+    # Second sync with unchanged files should do zero work
+    res2 = indexer.sync_folders([photos_dir])
+    assert res2["indexed"] == 0
+
+    red1 = next(p for p in indexer.browse() if p["filename"] == "red_1.jpg")
+    sim = indexer.similar_photos(red1["id"])
+    assert sim[0]["filename"] == "red_2.jpg"
+
+
+def test_duplicate_copies_collapsed_in_browse_and_search(tmp_path: Path) -> None:
+    album_a = tmp_path / "album_a"
+    album_b = tmp_path / "album_b"
+    album_a.mkdir()
+    album_b.mkdir()
+
+    red_bytes = _make_jpeg_bytes((230, 20, 20), (240, 240))
+    blue_bytes = _make_jpeg_bytes((20, 40, 230), (240, 240))
+    (album_a / "DSC0001.JPG").write_bytes(red_bytes)
+    (album_a / "DSC0001 (1).JPG").write_bytes(red_bytes)
+    (album_b / "DSC0001.JPG").write_bytes(red_bytes)
+    (album_a / "DSC0002.JPG").write_bytes(blue_bytes)
+
+    indexer = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    res = indexer.sync_folders([album_a, album_b])
+    assert res["total_photos"] == 4
+
+    browsed = indexer.browse(limit=20)
+    assert len(browsed) == 2
+    assert {p["filename"] for p in browsed} == {"DSC0001.JPG", "DSC0002.JPG"}
+
+    q_vec = np.zeros(16, dtype=np.float32)
+    q_vec[0] = 1.0
+    searched = indexer.search_by_vector(q_vec, limit=20)
+    assert len(searched) == 2
+    assert {p["filename"] for p in searched} == {"DSC0001.JPG", "DSC0002.JPG"}
+
+    dsc1 = next(p for p in browsed if p["filename"] == "DSC0001.JPG")
+    sim = indexer.similar_photos(dsc1["id"], limit=20)
+    assert [p["filename"] for p in sim] == ["DSC0002.JPG"]
+
+
+def test_quality_analyzer_flaws_and_bokeh_night_guards() -> None:
+    import cv2
+
+    # 1. Motion/focus blurred photo with real high-contrast structure -> flagged as blur
+    rng = np.random.default_rng(7)
+    sharp_arr = np.full((320, 480, 3), 40, dtype=np.uint8)
+    sharp_arr[60:260, 80:400] = 210
+    sharp_arr[120:200, 160:320] = 60
+    blur_arr = cv2.GaussianBlur(sharp_arr, (31, 31), 9.0)
+    blur_res = analyze_photo_quality(Image.fromarray(blur_arr, mode="RGB"))
+    assert blur_res is not None
+    assert "blur" in blur_res["flaw_tags"]
+
+    # 2. Shallow-DOF bokeh (smooth gray background + sharp textured center subject) -> normal
+    bokeh_arr = np.full((320, 480, 3), 120, dtype=np.uint8)
+    bokeh_arr[90:210, 160:300] = rng.integers(20, 240, size=(120, 140, 3), dtype=np.uint8)
+    assert analyze_photo_quality(Image.fromarray(bokeh_arr, mode="RGB")) is None
+
+    # 3. Crushed dark frame -> underexposed, but night shot with neon highlight -> normal
+    dark_arr = rng.integers(2, 16, size=(320, 480, 3), dtype=np.uint8)
+    dark_res = analyze_photo_quality(Image.fromarray(dark_arr, mode="RGB"))
+    assert dark_res is not None
+    assert dark_res["flaw_type"] == "underexposed"
+
+    night_arr = dark_arr.copy()
+    night_arr[40:90, 200:260] = 240
+    assert analyze_photo_quality(Image.fromarray(night_arr, mode="RGB")) is None
+
+    # 4. Blown-out overexposed photo -> overexposed
+    bright_arr = np.full((320, 480, 3), 253, dtype=np.uint8)
+    over_res = analyze_photo_quality(Image.fromarray(bright_arr, mode="RGB"))
+    assert over_res is not None
+    assert over_res["flaw_type"] == "overexposed"
+
+
+def test_face_clustering_and_rename_persistence(tmp_path: Path) -> None:
+    def _vec(seed_idx: int, jitter: float = 0.0) -> np.ndarray:
+        v = np.zeros(512, dtype=np.float32)
+        v[seed_idx] = 1.0
+        v[seed_idx + 10] = jitter
+        return v / float(np.linalg.norm(v))
+
+    faces = [
+        {
+            "face_id": 1,
+            "photo_id": 101,
+            "dedup_sig": (100, 1, 1, b"a"),
+            "det_score": 0.94,
+            "face_size_px": 90.0,
+            "sharpness": 120.0,
+            "embedding": _vec(0, 0.01),
+        },
+        {
+            "face_id": 2,
+            "photo_id": 102,
+            "dedup_sig": (101, 1, 1, b"b"),
+            "det_score": 0.92,
+            "face_size_px": 80.0,
+            "sharpness": 95.0,
+            "embedding": _vec(0, 0.03),
+        },
+        {
+            "face_id": 3,
+            "photo_id": 103,
+            "dedup_sig": (102, 1, 1, b"c"),
+            "det_score": 0.91,
+            "face_size_px": 64.0,
+            "sharpness": 85.0,
+            "embedding": _vec(1, 0.02),
+        },
+        {
+            "face_id": 4,
+            "photo_id": 104,
+            "dedup_sig": (103, 1, 1, b"d"),
+            "det_score": 0.90,
+            "face_size_px": 60.0,
+            "sharpness": 80.0,
+            "embedding": _vec(1, 0.04),
+        },
+        {
+            "face_id": 5,
+            "photo_id": 105,
+            "dedup_sig": (104, 1, 1, b"e"),
+            "det_score": 0.93,
+            "face_size_px": 75.0,
+            "sharpness": 90.0,
+            "embedding": _vec(2, 0.0),
+        },
+    ]
+    clusters = cluster_face_embeddings(
+        faces, person_names=[{"name": "小明", "rep_embedding": _vec(0, 0.02)}]
+    )
+    assert len(clusters) == 2
+    assert clusters[0]["name"] == "小明"
+    assert clusters[0]["photo_count"] == 2
+    assert clusters[1]["name"] == ""
+
+    import sqlite3
+
+    indexer = PhotoIndexer(
+        db_path=tmp_path / "db_face" / "photos.db",
+        thumbs_dir=tmp_path / "db_face" / "thumbs",
+    )
+    with sqlite3.connect(indexer.db_path) as conn:
+        for pid, r in enumerate([101, 102], start=1):
+            conn.execute(
+                "INSERT INTO photos VALUES "
+                "(?, ?, 'd', 'd', ?, '.jpg', 1, ?, 100, 100, '2026-01-01', ?)",
+                (r, f"d/{pid}.jpg", f"{pid}.jpg", 100 + pid, _vec(0)[:16].tobytes()),
+            )
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, det_score, bbox_json, face_size_px, sharpness, is_blink, embedding) "
+                "VALUES (?, 0.94, '[0.1,0.1,0.5,0.5]', 80.0, 100.0, 0, ?)",
+                (r, _vec(0, 0.01 * pid).tobytes()),
+            )
+        conn.commit()
+    indexer.reload_memory_index()
+    assert indexer.recluster_faces() == 1
+    per = indexer.list_people()[0]
+    renamed = indexer.rename_person(per["id"], "测试同学")
+    assert renamed is not None and renamed["display_name"] == "测试同学"
+    # Name must survive a full re-cluster
+    assert indexer.recluster_faces() == 1
+    assert indexer.list_people()[0]["display_name"] == "测试同学"
+
+
+def test_video_indexing_search_and_range_stream(tmp_path: Path) -> None:
+    import sqlite3
+
+    import av
+
+    vid_dir = tmp_path / "clips"
+    vid_dir.mkdir()
+    mp4_path = vid_dir / "sample.mp4"
+
+    # Build a synthetic 2.4-second textured MP4 (>16 KB): red first half, blue second half
+    rng = np.random.default_rng(9)
+    with av.open(str(mp4_path), mode="w") as container:
+        stream = container.add_stream("mpeg4", rate=5)
+        stream.width = 320
+        stream.height = 240
+        stream.pix_fmt = "yuv420p"
+        for i in range(12):
+            base = np.array((230, 20, 20) if i < 6 else (20, 40, 235), dtype=np.int16)
+            noise = rng.integers(-20, 21, size=(240, 320, 3), dtype=np.int16)
+            arr = np.clip(base + noise, 0, 255).astype(np.uint8)
+            frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    indexer = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    res = indexer.sync_folders([vid_dir], analyze_photos=False, index_videos=True)
+    assert res["videos_indexed"] == 1
+    assert indexer.total_videos == 1
+
+    # Query with blue vector -> best timestamp must point into second half (~1.0s+)
+    blue_q = np.zeros(16, dtype=np.float32)
+    blue_q[2] = 1.0
+    v_search = indexer.search_videos(query_vec=blue_q, limit=10)
+    assert v_search["total_in_scope"] == 1
+    hit = v_search["results"][0]
+    assert hit["best_timestamp_sec"] >= 0.8
+
+    # Verify video endpoints (frame WebP & HTTP 206 Range streaming) via TestClient
+    import app.server as srv
+
+    orig_idx = srv._indexer
+    try:
+        srv._indexer = indexer
+        with TestClient(app) as client:
+            frame_resp = client.get(f"/api/video/frame/{hit['best_frame_id']}")
+            assert frame_resp.status_code == 200
+            assert frame_resp.headers["content-type"] == "image/webp"
+
+            stream_resp = client.get(
+                f"/api/video/stream/{hit['id']}",
+                headers={"Range": "bytes=0-63"},
+            )
+            assert stream_resp.status_code == 206
+            assert len(stream_resp.content) == 64
+
+            # Also verify flaw dismiss endpoint
+            with sqlite3.connect(indexer.db_path) as conn:
+                conn.execute(
+                    "INSERT INTO photos VALUES "
+                    "(99, 'x.jpg', 'x', 'x', 'x.jpg', '.jpg', 1, 100, 100, 100, '2026-01-01', ?)",
+                    (blue_q.tobytes(),),
+                )
+                conn.execute(
+                    "INSERT INTO photo_flaws VALUES (99, 'blur', 'blur', 0.8, '疑似模糊虚焦', 0)"
+                )
+                conn.commit()
+            indexer.reload_memory_index()
+            assert indexer.list_flaws()["counts"]["blur"] == 1
+            dis = client.post("/api/flaws/99/dismiss")
+            assert dis.status_code == 200
+            assert indexer.list_flaws()["counts"]["blur"] == 0
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_frontend_title_and_zero_technical_jargon() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert "<title>本机照片搜索</title>" in html
+
+    banned = (
+        "ONNX",
+        "VitisAI",
+        "VAIML",
+        "Cosine",
+        "Embedding",
+        "QDQ",
+        "BF16",
+        "FP32",
+        "XRT",
+        "Laplacian",
+        "ArcFace",
+        "YuNet",
+        "SCRFD",
+        "HNSW",
+        "Keyframe",
+    )
+    combined = f"{html}\n{js}\n{css}"
+    for term in banned:
+        hit = re.search(rf"\b{term}\b", combined, flags=re.IGNORECASE)
+        assert not hit, f"Found banned jargon: {term}"
+
+
+def test_live_server_endpoints_and_e_drive_index() -> None:
+    idx = get_indexer()
+    if idx.total_photos == 0:
+        return
+    with TestClient(app) as client:
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "<title>本机照片搜索</title>" in home.text
+
+        status = client.get("/api/status").json()
+        assert status["total_photos"] == idx.total_photos
+        assert status["total_videos"] == idx.total_videos
+        assert status["total_people"] == idx.total_people
+        assert len(status["folders"]) >= 1
+
+        assert client.get("/api/people").status_code == 200
+        assert client.get("/api/videos/search?limit=6").status_code == 200
+        assert client.get("/api/flaws?limit=6").status_code == 200
+
+        # Verify browsing and Chinese semantic search both return valid results
+        browse = client.get("/api/search?limit=12").json()
+        assert len(browse["results"]) > 0
+        sample_id = browse["results"][0]["id"]
+
+        sem = client.get("/api/search?q=城市街景&limit=12").json()
+        assert len(sem["results"]) > 0
+
+        sim = client.get(f"/api/similar/{sample_id}?limit=8").json()
+        assert len(sim["results"]) > 0
+
+        thumb = client.get(f"/api/photo/{sample_id}?thumb=1")
+        assert thumb.status_code == 200
+        assert thumb.headers["content-type"].startswith("image/")
+
+        # Also verify Sony .ARW full preview decoding serves browser-friendly JPEG
+        arw_sample = next((p for p in idx.browse(limit=5000) if p["ext"] == ".arw"), None)
+        if arw_sample is not None:
+            arw_full = client.get(f"/api/photo/{arw_sample['id']}?thumb=0")
+            assert arw_full.status_code == 200
+            assert arw_full.headers["content-type"] == "image/jpeg"
+            assert arw_full.content[:2] == b"\xff\xd8"
+
+
+def test_npu_hybrid_engine_accuracy_and_telemetry() -> None:
+    from app.npu_engine import MODELS_DIR, NPU_PY, NpuClipEngine
+
+    xclbin_path = MODELS_DIR / "phoenix_gemm_4c.xclbin"
+    ref_path = MODELS_DIR / "reference_embeddings.npz"
+    if not NPU_PY.exists() or not xclbin_path.exists() or not ref_path.exists():
+        return
+
+    ref = np.load(ref_path)
+    eng = NpuClipEngine(device_pref="npu")
+    try:
+        assert eng.accel_mode == "npu"
+        assert eng.npu_cores >= 4
+        s0 = eng.telemetry.snapshot(force=True)
+        assert s0.get("app_context_active") is True
+        sub0 = int(s0.get("app_pid_submissions", 0))
+
+        batch_vecs, _ = eng.encode_tensors_batch(
+            [ref["pixel_values"][i : i + 1] for i in range(len(ref["pixel_values"]))]
+        )
+        txt_vec = eng.encode_text(str(ref["queries"][0]))
+
+        for idx, vec in enumerate(batch_vecs):
+            img_cos = float(np.dot(vec, ref["image_embeds"][idx]))
+            assert img_cos >= 0.995, f"Low image cosine[{idx}]: {img_cos}"
+        txt_cos = float(np.dot(txt_vec, ref["text_embeds"][0]))
+        assert txt_cos >= 0.999, f"Low text cosine: {txt_cos}"
+
+        s1 = eng.telemetry.snapshot(force=True)
+        assert s1.get("app_context_active") is True
+        expected_delta = len(ref["pixel_values"]) * eng.npu_subs_per_image + 1
+        assert int(s1.get("app_pid_submissions", 0)) - sub0 == expected_delta
+    finally:
+        eng.close()
+
+
+def _make_fake_ep_device(ep_name: str, vendor: str, meta: dict[str, str]) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        ep_name=ep_name,
+        device=SimpleNamespace(vendor=vendor, metadata=meta),
+    )
+
+
+def test_telemetry_graceful_when_amd_npu_missing(monkeypatch) -> None:
+    import app.npu_telemetry as nt
+
+    def _raise_not_found() -> Path:
+        raise FileNotFoundError("no kipudrv")
+
+    monkeypatch.setattr(nt, "find_driver_store_dir", _raise_not_found)
+    tele = nt.NpuTelemetry(base_historical_submissions=42)
+    assert tele.available is False
+    snap = tele.snapshot(force=True)
+    assert snap["npu_driver_ok"] is False
+    assert snap["device_name"] == ""
+    assert snap["app_context_active"] is False
+    assert snap["app_npu_submissions"] == 42
+
+
+def test_select_dml_adapter_dell_7620_and_amd_8845h(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import app.npu_engine as ne
+
+    dell_devices = [
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "Intel",
+            {
+                "Description": "Intel(R) Iris(R) Xe Graphics",
+                "Discrete": "0",
+                "DxgiAdapterNumber": "0",
+                "DxgiHighPerformanceIndex": "1",
+            },
+        ),
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "NVIDIA",
+            {
+                "Description": "NVIDIA GeForce RTX 3060 Laptop GPU",
+                "Discrete": "1",
+                "DxgiAdapterNumber": "1",
+                "DxgiHighPerformanceIndex": "0",
+            },
+        ),
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "Microsoft",
+            {
+                "Description": "Microsoft Basic Render Driver",
+                "Discrete": "0",
+                "DxgiAdapterNumber": "2",
+                "DxgiHighPerformanceIndex": "2",
+            },
+        ),
+    ]
+    dell_ort = SimpleNamespace(get_ep_devices=lambda: dell_devices)
+
+    monkeypatch.delenv("PHOTO_GPU_PREF", raising=False)
+    auto_ad = ne.select_dml_adapter(dell_ort, has_npu=False)
+    assert auto_ad.device_id == 1
+    assert auto_ad.name == "NVIDIA GeForce RTX 3060 Laptop GPU"
+    assert auto_ad.is_discrete is True
+
+    for pref in ("iris", "integrated", "intel"):
+        igpu_ad = ne.select_dml_adapter(dell_ort, has_npu=False, preference=pref)
+        assert igpu_ad.device_id == 0
+        assert igpu_ad.name == "Intel Iris Xe Graphics"
+        assert igpu_ad.is_discrete is False
+
+    amd_devices = [
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "Advanced Micro Devices, Inc.",
+            {
+                "Description": "AMD Radeon 780M Graphics",
+                "Discrete": "0",
+                "DxgiAdapterNumber": "0",
+                "DxgiHighPerformanceIndex": "1",
+            },
+        ),
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "NVIDIA",
+            {
+                "Description": "NVIDIA GeForce RTX 4060 Laptop GPU",
+                "Discrete": "1",
+                "DxgiAdapterNumber": "1",
+                "DxgiHighPerformanceIndex": "0",
+            },
+        ),
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "Advanced Micro Devices, Inc.",
+            {
+                "Description": "AMD Radeon 780M Graphics",
+                "Discrete": "0",
+                "DxgiAdapterNumber": "3",
+                "DxgiHighPerformanceIndex": "3",
+            },
+        ),
+    ]
+    amd_ort = SimpleNamespace(get_ep_devices=lambda: amd_devices)
+    amd_ad = ne.select_dml_adapter(amd_ort, has_npu=True, preference="auto")
+    assert amd_ad.device_id == 0
+    assert amd_ad.name == "AMD Radeon 780M Graphics"
+    assert amd_ad.is_discrete is False
+
+
+def test_engine_and_status_fallback_without_amd_npu(tmp_path: Path, monkeypatch) -> None:
+    import onnxruntime as ort_real
+    from fastapi.testclient import TestClient
+
+    import app.npu_engine as ne
+    import app.npu_telemetry as nt
+    import app.server as srv
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"):
+        (models_dir / fname).write_bytes(b"stub")
+
+    seen_providers: list[object] = []
+
+    class FakeSessionOptions:
+        def __init__(self) -> None:
+            self.enable_mem_pattern = True
+            self.log_severity_level = 0
+
+    class FakeIO:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class FakeInferenceSession:
+        def __init__(self, path: str, sess_options=None, providers=None) -> None:
+            seen_providers.append(providers)
+            self._is_text = "text_encoder" in path
+
+        def get_inputs(self):
+            return [FakeIO("input_ids" if self._is_text else "pixel_values")]
+
+        def run(self, _outputs, _feeds):
+            return [np.ones((1, 512), dtype=np.float32)]
+
+    dell_devices = [
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "Intel",
+            {
+                "Description": "Intel(R) Iris(R) Xe Graphics",
+                "Discrete": "0",
+                "DxgiAdapterNumber": "0",
+                "DxgiHighPerformanceIndex": "1",
+            },
+        ),
+        _make_fake_ep_device(
+            "DmlExecutionProvider",
+            "NVIDIA",
+            {
+                "Description": "NVIDIA GeForce RTX 3060 Laptop GPU",
+                "Discrete": "1",
+                "DxgiAdapterNumber": "1",
+                "DxgiHighPerformanceIndex": "0",
+            },
+        ),
+    ]
+
+    monkeypatch.setattr(ne, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(ne, "Tokenizer", type("Tok", (), {"from_file": lambda _p: _DummyTok()}))
+    monkeypatch.setattr(
+        nt, "find_driver_store_dir", lambda: (_ for _ in ()).throw(FileNotFoundError("no npu"))
+    )
+    monkeypatch.setattr(ort_real, "SessionOptions", FakeSessionOptions, raising=False)
+    monkeypatch.setattr(ort_real, "InferenceSession", FakeInferenceSession, raising=False)
+    monkeypatch.setattr(
+        ort_real,
+        "get_available_providers",
+        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.setattr(ort_real, "get_ep_devices", lambda: dell_devices, raising=False)
+    monkeypatch.delenv("PHOTO_GPU_PREF", raising=False)
+
+    eng = ne.NpuClipEngine()
+    assert eng.accel_mode == "dml_gpu"
+    assert eng.accel_label == "NVIDIA GeForce RTX 3060 Laptop GPU 加速"
+    assert eng.active_device_name == "NVIDIA GeForce RTX 3060 Laptop GPU"
+    assert eng.dml_device_id == 1
+    assert all("CUDAExecutionProvider" not in str(p) for p in seen_providers)
+
+    orig_engine = srv._engine
+    orig_idx = srv._indexer
+    try:
+        srv._engine = eng
+        srv._indexer = PhotoIndexer(
+            db_path=tmp_path / "db.sqlite",
+            thumbs_dir=tmp_path / "thumbs",
+            faces_dir=tmp_path / "faces",
+            video_thumbs_dir=tmp_path / "vthumbs",
+        )
+        with TestClient(srv.app) as client:
+            st = client.get("/api/status").json()
+            assert st["accel_mode"] == "dml_gpu"
+            assert st["accel_label"] == "NVIDIA GeForce RTX 3060 Laptop GPU 加速"
+            assert st["device_name"] == "NVIDIA GeForce RTX 3060 Laptop GPU"
+            assert st["device_pref"] == "auto"
+            opt_ids = [o["id"] for o in st["devices"]]
+            assert opt_ids == [
+                "auto",
+                "gpu:NVIDIA GeForce RTX 3060 Laptop GPU",
+                "gpu:Intel Iris Xe Graphics",
+                "cpu",
+            ]
+
+            sw_iris = client.post(
+                "/api/device", json={"device": "gpu:Intel Iris Xe Graphics"}
+            )
+            assert sw_iris.status_code == 200
+            iris_data = sw_iris.json()
+            assert iris_data["device_pref"] == "gpu:Intel Iris Xe Graphics"
+            assert iris_data["accel_mode"] == "dml_gpu"
+            assert iris_data["device_name"] == "Intel Iris Xe Graphics"
+            assert (
+                srv._indexer.get_meta("device_preference") == "gpu:Intel Iris Xe Graphics"
+            )
+
+            sw_cpu = client.post("/api/device", json={"device": "cpu"})
+            assert sw_cpu.status_code == 200
+            assert sw_cpu.json()["accel_mode"] == "cpu_fallback"
+            assert sw_cpu.json()["device_name"] == "CPU"
+
+            sw_bad = client.post("/api/device", json={"device": "nonexistent_gpu"})
+            assert sw_bad.status_code == 400
+    finally:
+        srv._engine = orig_engine
+        srv._indexer = orig_idx
+
+    monkeypatch.setenv("PHOTO_GPU_PREF", "iris")
+    eng_iris = ne.NpuClipEngine()
+    assert eng_iris.accel_mode == "dml_gpu"
+    assert eng_iris.accel_label == "Intel Iris Xe Graphics 加速"
+    assert eng_iris.dml_device_id == 0
+
+    monkeypatch.setattr(ort_real, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    eng_cpu = ne.NpuClipEngine()
+    assert eng_cpu.accel_mode == "cpu_fallback"
+    assert eng_cpu.accel_label == "处理器模式"
+    assert eng_cpu.active_device_name == "CPU"
+
+
+class _DummyTok:
+    def token_to_id(self, _tok: str) -> int:
+        return 0
+
+
+def test_no_personal_paths_or_albums_in_repo() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    forbidden = (
+        "毕业晚会",
+        "香港街景",
+        "100MSDCF",
+        "250618",
+        r"E:\CLIP",
+        r"E:\DJI",
+    )
+    scan_dirs = [repo_root / "app", repo_root / "scripts", repo_root / "tests"]
+    files_to_check: list[Path] = [
+        repo_root / "README.md",
+        repo_root / "启动照片搜索.bat",
+    ]
+    for folder in scan_dirs:
+        if folder.is_dir():
+            for p in folder.rglob("*"):
+                if p.is_file() and p.suffix.lower() in {".py", ".js", ".html", ".css"}:
+                    files_to_check.append(p)
+
+    for file_path in files_to_check:
+        if not file_path.exists():
+            continue
+        text = file_path.read_text(encoding="utf-8", errors="ignore")
+        for needle in forbidden:
+            if file_path == Path(__file__).resolve() and needle in text:
+                # Ignore the tuple literal inside this guard test itself.
+                stripped = text.replace(f'"{needle}"', "").replace(f"r'{needle}'", "")
+                assert needle not in stripped, f"Leaked personal string {needle!r} in {file_path}"
+            else:
+                assert needle not in text, f"Leaked personal string {needle!r} in {file_path}"
+
+
+

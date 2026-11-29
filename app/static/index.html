@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>本机照片搜索</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a href="/" class="brand" aria-label="本机照片搜索">
+          <span class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <circle cx="9" cy="10" r="1.6" />
+              <path d="M21 15l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18" />
+            </svg>
+          </span>
+          <span class="brand-title">本机照片搜索</span>
+        </a>
+
+        <div class="device-menu-wrap" id="deviceMenuWrap">
+          <button
+            type="button"
+            class="npu-pill"
+            id="npuPill"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            title="点击切换计算加速设备"
+          >
+            <span class="status-dot" id="npuDot"></span>
+            <span class="npu-summary" id="npuSummary">正在连接本地硬件…</span>
+            <svg class="pill-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <div class="device-dropdown hidden" id="deviceDropdown" role="listbox" aria-label="切换计算加速设备"></div>
+        </div>
+      </div>
+
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn-stress" id="btnBenchmark">
+          <span class="btn-progress" id="benchmarkBar"></span>
+          <span class="btn-label" id="benchmarkLabel">性能压测 10 秒</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnAddFolder">
+          <span aria-hidden="true">+</span>
+          <span>添加文件夹</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnReindex">更新索引</button>
+        <button type="button" class="btn btn-icon" id="btnTheme" aria-label="切换深浅主题" title="切换深浅主题">
+          <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
+          </svg>
+          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="index-banner hidden" id="indexBanner">
+      <div class="index-banner-inner">
+        <div class="index-meta">
+          <span class="index-dot"></span>
+          <span id="indexText">正在扫描照片…</span>
+        </div>
+        <div class="index-track">
+          <div class="index-fill" id="indexFill"></div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
+      <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
+        <span>照片</span>
+        <span class="tab-count" id="tabCountPhotos">0</span>
+      </button>
+      <button type="button" class="mode-tab" data-tab="people" id="tabPeople">
+        <span>人物面孔</span>
+        <span class="tab-count" id="tabCountPeople">0</span>
+      </button>
+      <button type="button" class="mode-tab" data-tab="videos" id="tabVideos">
+        <span>视频画面</span>
+        <span class="tab-count" id="tabCountVideos">0</span>
+      </button>
+      <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
+        <span>瑕疵筛查</span>
+        <span class="tab-count" id="tabCountFlaws">0</span>
+      </button>
+    </nav>
+
+    <section class="search-hero" id="searchHero">
+      <form class="search-box" id="searchForm" autocomplete="off">
+        <span class="search-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+        </span>
+        <input
+          type="search"
+          id="searchInput"
+          class="search-input"
+          placeholder="输入你想找的画面内容，例如：城市街景、夜晚灯光、海边日落、人物合影…"
+          aria-label="搜索照片或视频画面内容"
+        />
+        <kbd class="shortcut-hint" id="shortcutHint">/</kbd>
+        <button type="button" class="clear-btn hidden" id="btnClearSearch" aria-label="清空搜索">×</button>
+        <button type="submit" class="search-submit">搜索</button>
+      </form>
+
+      <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
+        <button type="button" class="chip" data-q="城市街景">城市街景</button>
+        <button type="button" class="chip" data-q="夜晚灯光">夜晚灯光</button>
+        <button type="button" class="chip" data-q="海边日落">海边日落</button>
+        <button type="button" class="chip" data-q="舞台演出">舞台演出</button>
+        <button type="button" class="chip" data-q="人物合影">人物合影</button>
+        <button type="button" class="chip" data-q="建筑天空">建筑天空</button>
+        <button type="button" class="chip" data-q="美食餐饮">美食餐饮</button>
+        <button type="button" class="chip" data-q="自然风光">自然风光</button>
+      </div>
+
+      <div class="similar-bar hidden" id="similarBar">
+        <img id="similarAnchorThumb" src="" alt="参考照片" />
+        <div class="similar-text">
+          <span class="similar-title" id="similarTitle">正在查找相似画面</span>
+          <span class="similar-sub" id="similarSub">按构图与色彩相似度由高到低排列</span>
+        </div>
+        <button type="button" class="btn btn-secondary" id="btnExitSimilar">返回全部照片</button>
+      </div>
+
+      <div class="person-bar hidden" id="personBar">
+        <img id="personBarAvatar" src="" alt="人物头像" />
+        <div class="person-bar-meta">
+          <div class="person-rename-row">
+            <input type="text" id="personRenameInput" class="person-rename-input" maxlength="40" placeholder="输入人物姓名或备注…" aria-label="人物备注名称" />
+            <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonName">保存名称</button>
+          </div>
+          <span class="similar-sub" id="personBarSub">共有 0 张包含该人物的照片</span>
+        </div>
+        <button type="button" class="btn btn-secondary" id="btnExitPerson">返回全部人物</button>
+      </div>
+    </section>
+
+    <section class="flaw-bar hidden" id="flawBar" aria-label="瑕疵分类筛选">
+      <div class="flaw-pills" id="flawPills">
+        <button type="button" class="flaw-pill active" data-kind="all">全部疑似瑕疵 <span class="album-count" id="flawCntAll">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blur">模糊虚焦 <span class="album-count" id="flawCntBlur">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="underexposed">画面过暗 <span class="album-count" id="flawCntUnder">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="overexposed">高光过曝 <span class="album-count" id="flawCntOver">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blink">疑似闭眼 <span class="album-count" id="flawCntBlink">0</span></button>
+      </div>
+      <p class="flaw-hint">仅作画质参考，点击“保留正常”可移出筛查清单，绝不会删除本地原片。</p>
+    </section>
+
+    <section class="controls-bar" id="controlsBar">
+      <div class="album-pills" id="albumPills" role="tablist" aria-label="相册筛选"></div>
+
+      <div class="view-controls">
+        <span class="result-stats" id="resultStats">加载照片库中…</span>
+        <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看">随机逛逛</button>
+        <div class="segmented" id="aspectGroup" role="group" aria-label="画面比例">
+          <button type="button" class="seg-btn active" data-aspect="natural" id="btnAspectNatural">原图比例</button>
+          <button type="button" class="seg-btn" data-aspect="square" id="btnAspectSquare">方格</button>
+        </div>
+        <div class="segmented" id="densityGroup" role="group" aria-label="排列密度">
+          <button type="button" class="seg-btn active" data-density="comfortable" id="btnDensityComfortable">大图</button>
+          <button type="button" class="seg-btn" data-density="compact" id="btnDensityCompact">紧凑</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="people-grid hidden" id="peopleGrid" aria-live="polite"></section>
+    <section class="gallery aspect-natural density-comfortable" id="gallery" aria-live="polite"></section>
+
+    <div class="empty-state hidden" id="emptyState">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <circle cx="9" cy="10" r="1.5" />
+          <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18" />
+        </svg>
+      </div>
+      <h2 id="emptyTitle">暂时没有找到符合的照片</h2>
+      <p id="emptyDesc">可以试试换个描述词，或点上方“全部照片”放大范围。</p>
+      <button type="button" class="btn btn-secondary" id="btnEmptyReset">返回默认浏览</button>
+    </div>
+  </main>
+
+  <div class="modal-backdrop hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="媒体预览">
+    <div class="lightbox-shell">
+      <button type="button" class="lightbox-close" id="btnLightboxClose" aria-label="关闭预览">×</button>
+      <div class="lightbox-stage">
+        <button type="button" class="nav-arrow prev" id="btnLightboxPrev" aria-label="上一项">‹</button>
+        <img id="lightboxImg" src="" alt="" />
+        <div class="video-stage hidden" id="lightboxVideoWrap">
+          <video id="lightboxVideo" controls playsinline preload="metadata"></video>
+          <div class="scene-strip hidden" id="sceneStrip" aria-label="视频关键时间点"></div>
+        </div>
+        <button type="button" class="nav-arrow next" id="btnLightboxNext" aria-label="下一项">›</button>
+      </div>
+      <aside class="lightbox-side">
+        <div class="meta-block">
+          <span class="meta-album" id="lbAlbum">相册</span>
+          <h3 class="meta-filename" id="lbFilename">文件名</h3>
+          <dl class="meta-list">
+            <div><dt id="lbDateLabel">拍摄时间</dt><dd id="lbDate">-</dd></div>
+            <div><dt id="lbDimLabel">图片尺寸</dt><dd id="lbDim">-</dd></div>
+            <div id="lbDurationRow" class="hidden"><dt>视频时长</dt><dd id="lbDuration">-</dd></div>
+            <div><dt>文件大小</dt><dd id="lbSize">-</dd></div>
+            <div><dt>所在路径</dt><dd class="meta-path" id="lbPath">-</dd></div>
+          </dl>
+
+          <div class="lb-people-block hidden" id="lbPeopleBlock">
+            <span class="lb-sub-label">画面人物</span>
+            <div class="lb-people-chips" id="lbPeopleChips"></div>
+          </div>
+
+          <div class="lb-flaw-box hidden" id="lbFlawBox">
+            <span class="lb-sub-label">画面诊断</span>
+            <p class="lb-flaw-text" id="lbFlawText">-</p>
+          </div>
+        </div>
+        <div class="lightbox-actions">
+          <button type="button" class="btn btn-primary" id="btnLbSimilar">查找相似画面</button>
+          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw">保留正常（移出瑕疵）</button>
+          <button type="button" class="btn btn-secondary" id="btnLbReveal">打开所在文件夹</button>
+          <button type="button" class="btn btn-secondary" id="btnLbCopyPath">复制文件路径</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

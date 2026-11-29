@@ -1,0 +1,1829 @@
+"""Incremental SQLite + in-memory semantic photo, face, flaw, and video indexer."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+import numpy as np
+from PIL import Image
+
+from app.face_analyzer import cluster_face_embeddings, save_face_avatar
+from app.npu_engine import preprocess_image
+from app.quality_analyzer import analyze_photo_quality
+from app.raw_utils import RAW_IMAGE_EXTS, STANDARD_IMAGE_EXTS, load_photo_and_meta
+from app.video_utils import extract_video_keyframes, scan_folder_videos
+
+MIN_FILE_BYTES = 4096
+MIN_DIMENSION_PX = 80
+THUMB_MAX_EDGE = 480
+_COPY_SUFFIX_RE = re.compile(r"\(\d+\)$")
+
+SKIP_DIR_NAMES = frozenset(
+    {
+        "$recycle.bin",
+        "system volume information",
+        "appdata",
+        "node_modules",
+        "__pycache__",
+        ".git",
+        ".venv",
+    }
+)
+
+
+def normalize_dir_path(folder: str | Path) -> str:
+    return str(Path(folder).resolve())
+
+
+def normalize_file_path(path: str | Path) -> str:
+    return str(Path(path).resolve())
+
+
+def scan_folder_images(folder: str | Path) -> list[Path]:
+    """Collect valid unique photo files under folder, skipping ._ files & JPG+ARW duplicates."""
+    root_path = Path(folder)
+    if not root_path.exists() or not root_path.is_dir():
+        return []
+
+    collected: list[Path] = []
+    for cur_root, dirs, files in os.walk(root_path):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and not d.startswith("$")
+            and d.lower() not in SKIP_DIR_NAMES
+            and not d.lower().endswith("_files")
+        )
+
+        # Within each directory, prefer standard raster photos over twin Sony .ARW files.
+        standard_stems: set[str] = set()
+        candidates: list[Path] = []
+        for fn in sorted(files):
+            if fn.startswith("._") or fn.startswith("."):
+                continue
+            ext = Path(fn).suffix.lower()
+            if ext in STANDARD_IMAGE_EXTS:
+                standard_stems.add(Path(fn).stem.lower())
+                candidates.append(Path(cur_root) / fn)
+            elif ext in RAW_IMAGE_EXTS:
+                candidates.append(Path(cur_root) / fn)
+
+        for p in candidates:
+            ext = p.suffix.lower()
+            if ext in RAW_IMAGE_EXTS and p.stem.lower() in standard_stems:
+                continue
+            try:
+                if p.stat().st_size < MIN_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            collected.append(p)
+    return collected
+
+
+def _save_webp_thumb(dest_path: Path, img: Image.Image) -> None:
+    if max(img.size) > THUMB_MAX_EDGE:
+        thumb = img.copy()
+        thumb.thumbnail((THUMB_MAX_EDGE, THUMB_MAX_EDGE), Image.Resampling.BILINEAR)
+    else:
+        thumb = img
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_suffix(".tmp.webp")
+    thumb.save(tmp_path, format="WEBP", quality=82, method=2)
+    tmp_path.replace(dest_path)
+
+
+class PhotoIndexer:
+    """Manages SQLite persistence, WebP thumbnails, vector search, faces, flaws, and videos."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        thumbs_dir: Path,
+        engine: Optional[Any] = None,
+        faces_dir: Optional[Path] = None,
+        video_thumbs_dir: Optional[Path] = None,
+        face_analyzer: Optional[Any] = None,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.thumbs_dir = Path(thumbs_dir)
+        self.faces_dir = Path(faces_dir) if faces_dir else self.thumbs_dir.parent / "faces"
+        self.video_thumbs_dir = (
+            Path(video_thumbs_dir)
+            if video_thumbs_dir
+            else self.thumbs_dir.parent / "video_thumbs"
+        )
+        self.engine = engine
+        self.face_analyzer = face_analyzer
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.thumbs_dir.mkdir(parents=True, exist_ok=True)
+        self.faces_dir.mkdir(parents=True, exist_ok=True)
+        self.video_thumbs_dir.mkdir(parents=True, exist_ok=True)
+
+        self._db_lock = threading.Lock()
+        self._index_lock = threading.Lock()
+        self._mem_lock = threading.RLock()
+        self._progress_lock = threading.Lock()
+
+        self._photos: list[dict[str, Any]] = []
+        self._id_to_idx: dict[int, int] = {}
+        self._dedup_sigs: list[tuple[int, int, int, bytes]] = []
+        self._emb_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+        self._avg_image_ms: float = 0.0
+
+        self._persons: list[dict[str, Any]] = []
+        self._person_by_id: dict[int, dict[str, Any]] = {}
+        self._person_to_photo_ids: dict[int, set[int]] = {}
+        self._photo_to_people: dict[int, list[dict[str, Any]]] = {}
+        self._photo_to_flaw: dict[int, dict[str, Any]] = {}
+
+        self._videos: list[dict[str, Any]] = []
+        self._video_by_id: dict[int, dict[str, Any]] = {}
+        self._video_dedup_sigs: list[tuple[int, int, int, float]] = []
+        self._video_frames: list[dict[str, Any]] = []
+        self._video_id_to_frame_indices: dict[int, list[int]] = {}
+        self._video_emb_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+
+        self._progress: dict[str, Any] = {
+            "indexing": False,
+            "current_album": "",
+            "processed": 0,
+            "total": 0,
+            "speed_per_sec": 0.0,
+            "eta_seconds": 0,
+            "last_error": None,
+        }
+
+        self._init_db()
+        self.reload_memory_index()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _init_db(self) -> None:
+        with self._db_lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS folders (
+                    path TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    added_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    folder TEXT NOT NULL,
+                    album_name TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    ext TEXT NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    taken_at TEXT NOT NULL,
+                    embedding BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_photos_folder ON photos(folder);
+                CREATE INDEX IF NOT EXISTS idx_photos_taken ON photos(taken_at DESC);
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_analysis_state (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_faces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    photo_id INTEGER NOT NULL,
+                    person_id INTEGER,
+                    det_score REAL NOT NULL,
+                    bbox_json TEXT NOT NULL,
+                    face_size_px REAL NOT NULL,
+                    sharpness REAL NOT NULL,
+                    is_blink INTEGER NOT NULL DEFAULT 0,
+                    embedding BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_faces_photo ON photo_faces(photo_id);
+                CREATE INDEX IF NOT EXISTS idx_faces_person ON photo_faces(person_id);
+                CREATE TABLE IF NOT EXISTS persons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL DEFAULT '',
+                    cover_face_id INTEGER NOT NULL,
+                    photo_count INTEGER NOT NULL DEFAULT 0,
+                    rep_embedding BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS person_names (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    rep_embedding BLOB NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_flaws (
+                    photo_id INTEGER PRIMARY KEY,
+                    flaw_type TEXT NOT NULL,
+                    flaw_tags TEXT NOT NULL,
+                    flaw_score REAL NOT NULL,
+                    detail_label TEXT NOT NULL,
+                    dismissed INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS videos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    folder TEXT NOT NULL,
+                    album_name TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    ext TEXT NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    duration_sec REAL NOT NULL,
+                    taken_at TEXT NOT NULL,
+                    cover_frame_id INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_videos_folder ON videos(folder);
+                CREATE INDEX IF NOT EXISTS idx_videos_taken ON videos(taken_at DESC);
+                CREATE TABLE IF NOT EXISTS video_frames (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    video_id INTEGER NOT NULL,
+                    frame_index INTEGER NOT NULL,
+                    timestamp_sec REAL NOT NULL,
+                    embedding BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_vframes_video ON video_frames(video_id);
+                """
+            )
+            conn.commit()
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._db_lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._db_lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            conn.commit()
+
+    def get_folders(self) -> list[dict[str, Any]]:
+        with self._db_lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT f.path, f.name, f.added_at,
+                       COALESCE(p.cnt, 0) AS photo_count,
+                       COALESCE(v.cnt, 0) AS video_count
+                FROM folders f
+                LEFT JOIN (
+                    SELECT folder, COUNT(*) AS cnt FROM photos GROUP BY folder
+                ) p ON p.folder = f.path
+                LEFT JOIN (
+                    SELECT folder, COUNT(*) AS cnt FROM videos GROUP BY folder
+                ) v ON v.folder = f.path
+                ORDER BY (photo_count + video_count) DESC, f.added_at ASC
+                """
+            ).fetchall()
+            return [
+                {
+                    "folder": r["path"],
+                    "name": r["name"],
+                    "count": int(r["photo_count"]),
+                    "video_count": int(r["video_count"]),
+                }
+                for r in rows
+            ]
+
+    def register_folder(self, folder: str | Path) -> str:
+        norm = normalize_dir_path(folder)
+        name = Path(norm).name or norm
+        with self._db_lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO folders(path, name, added_at) VALUES (?, ?, ?)",
+                (norm, name, int(time.time())),
+            )
+            conn.commit()
+        return norm
+
+    def remove_folder(self, folder: str | Path) -> int:
+        norm = normalize_dir_path(folder)
+        with self._db_lock, self._connect() as conn:
+            photo_rows = conn.execute("SELECT id FROM photos WHERE folder = ?", (norm,)).fetchall()
+            removed_pids = [int(r["id"]) for r in photo_rows]
+            removed_fids: list[int] = []
+            if removed_pids:
+                ph = ",".join("?" for _ in removed_pids)
+                face_rows = conn.execute(
+                    f"SELECT id FROM photo_faces WHERE photo_id IN ({ph})", removed_pids
+                ).fetchall()
+                removed_fids = [int(r["id"]) for r in face_rows]
+                conn.execute(
+                    f"DELETE FROM photo_faces WHERE photo_id IN ({ph})", removed_pids
+                )
+                conn.execute(
+                    f"DELETE FROM photo_flaws WHERE photo_id IN ({ph})", removed_pids
+                )
+                conn.execute(
+                    f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", removed_pids
+                )
+                conn.execute("DELETE FROM photos WHERE folder = ?", (norm,))
+
+            vid_rows = conn.execute("SELECT id FROM videos WHERE folder = ?", (norm,)).fetchall()
+            removed_vids = [int(r["id"]) for r in vid_rows]
+            removed_vframe_ids: list[int] = []
+            if removed_vids:
+                vh = ",".join("?" for _ in removed_vids)
+                vf_rows = conn.execute(
+                    f"SELECT id FROM video_frames WHERE video_id IN ({vh})", removed_vids
+                ).fetchall()
+                removed_vframe_ids = [int(r["id"]) for r in vf_rows]
+                conn.execute(f"DELETE FROM video_frames WHERE video_id IN ({vh})", removed_vids)
+                conn.execute("DELETE FROM videos WHERE folder = ?", (norm,))
+
+            conn.execute("DELETE FROM folders WHERE path = ?", (norm,))
+            conn.commit()
+
+        for pid in removed_pids:
+            (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
+        for fid in removed_fids:
+            (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
+        for vfid in removed_vframe_ids:
+            (self.video_thumbs_dir / f"{vfid}.webp").unlink(missing_ok=True)
+
+        self.reload_memory_index()
+        if removed_fids:
+            self.recluster_faces()
+        return len(removed_pids)
+
+    def reload_memory_index(self) -> None:
+        with self._db_lock, self._connect() as conn:
+            photo_rows = conn.execute(
+                """
+                SELECT id, path, folder, album_name, filename, ext,
+                       mtime_ns, size_bytes, width, height, taken_at, embedding
+                FROM photos
+                ORDER BY taken_at DESC, id DESC
+                """
+            ).fetchall()
+            person_rows = conn.execute(
+                """
+                SELECT id, name, cover_face_id, photo_count
+                FROM persons
+                ORDER BY photo_count DESC, id ASC
+                """
+            ).fetchall()
+            face_link_rows = conn.execute(
+                """
+                SELECT id, photo_id, person_id
+                FROM photo_faces
+                WHERE person_id IS NOT NULL
+                ORDER BY det_score DESC, id ASC
+                """
+            ).fetchall()
+            flaw_rows = conn.execute(
+                """
+                SELECT photo_id, flaw_type, flaw_tags, flaw_score, detail_label
+                FROM photo_flaws
+                WHERE dismissed = 0
+                """
+            ).fetchall()
+            video_rows = conn.execute(
+                """
+                SELECT id, path, folder, album_name, filename, ext,
+                       mtime_ns, size_bytes, width, height, duration_sec, taken_at, cover_frame_id
+                FROM videos
+                ORDER BY taken_at DESC, id DESC
+                """
+            ).fetchall()
+            vframe_rows = conn.execute(
+                """
+                SELECT id, video_id, frame_index, timestamp_sec, embedding
+                FROM video_frames
+                ORDER BY video_id ASC, frame_index ASC
+                """
+            ).fetchall()
+
+        rows_sorted = list(photo_rows)
+        # Prefer original filenames over numbered " (1)" copies when taken_at ties
+        rows_sorted.sort(
+            key=lambda r: (
+                1 if _COPY_SUFFIX_RE.search(Path(r["filename"]).stem.strip()) else 0,
+                -int(r["id"]),
+            )
+        )
+        rows_sorted.sort(key=lambda r: r["taken_at"], reverse=True)
+
+        photos: list[dict[str, Any]] = []
+        vecs: list[np.ndarray] = []
+        dedup_sigs: list[tuple[int, int, int, bytes]] = []
+        id_to_idx: dict[int, int] = {}
+
+        for row in rows_sorted:
+            emb = np.frombuffer(row["embedding"], dtype=np.float32)
+            norm = float(np.linalg.norm(emb))
+            if norm > 0:
+                emb = emb / norm
+            idx = len(photos)
+            pid = int(row["id"])
+            size_b = int(row["size_bytes"])
+            w = int(row["width"])
+            h = int(row["height"])
+            photos.append(
+                {
+                    "id": pid,
+                    "path": row["path"],
+                    "folder": row["folder"],
+                    "album_name": row["album_name"],
+                    "filename": row["filename"],
+                    "ext": row["ext"],
+                    "mtime_ns": int(row["mtime_ns"]),
+                    "size_bytes": size_b,
+                    "width": w,
+                    "height": h,
+                    "taken_at": row["taken_at"],
+                }
+            )
+            vecs.append(emb)
+            dedup_sigs.append((size_b, w, h, emb[:8].round(3).tobytes()))
+            id_to_idx[pid] = idx
+
+        matrix = np.vstack(vecs).astype(np.float32) if vecs else np.empty((0, 0), dtype=np.float32)
+
+        persons: list[dict[str, Any]] = []
+        person_by_id: dict[int, dict[str, Any]] = {}
+        for rank, pr in enumerate(person_rows, start=1):
+            pid_person = int(pr["id"])
+            custom_name = str(pr["name"] or "").strip()
+            item = {
+                "id": pid_person,
+                "name": custom_name,
+                "display_name": custom_name or f"人物 {rank}",
+                "cover_face_id": int(pr["cover_face_id"]),
+                "photo_count": int(pr["photo_count"]),
+            }
+            persons.append(item)
+            person_by_id[pid_person] = item
+
+        person_to_photo_ids: dict[int, set[int]] = {}
+        photo_to_people: dict[int, list[dict[str, Any]]] = {}
+        seen_photo_person: set[tuple[int, int]] = set()
+        for fr in face_link_rows:
+            ph_id = int(fr["photo_id"])
+            per_id = int(fr["person_id"])
+            if per_id not in person_by_id:
+                continue
+            person_to_photo_ids.setdefault(per_id, set()).add(ph_id)
+            if (ph_id, per_id) in seen_photo_person:
+                continue
+            seen_photo_person.add((ph_id, per_id))
+            per_info = person_by_id[per_id]
+            photo_to_people.setdefault(ph_id, []).append(
+                {
+                    "id": per_id,
+                    "name": per_info["display_name"],
+                    "face_id": int(fr["id"]),
+                }
+            )
+
+        photo_to_flaw: dict[int, dict[str, Any]] = {
+            int(fl["photo_id"]): {
+                "flaw_type": fl["flaw_type"],
+                "flaw_tags": fl["flaw_tags"],
+                "flaw_score": float(fl["flaw_score"]),
+                "detail_label": fl["detail_label"],
+            }
+            for fl in flaw_rows
+        }
+
+        videos: list[dict[str, Any]] = []
+        video_by_id: dict[int, dict[str, Any]] = {}
+        video_dedup_sigs: list[tuple[int, int, int, float]] = []
+        vrows_sorted = list(video_rows)
+        vrows_sorted.sort(
+            key=lambda r: (
+                1 if _COPY_SUFFIX_RE.search(Path(r["filename"]).stem.strip()) else 0,
+                -int(r["id"]),
+            )
+        )
+        vrows_sorted.sort(key=lambda r: r["taken_at"], reverse=True)
+        for vr in vrows_sorted:
+            vid = int(vr["id"])
+            sz = int(vr["size_bytes"])
+            vw = int(vr["width"])
+            vh = int(vr["height"])
+            dur = float(vr["duration_sec"])
+            vobj = {
+                "id": vid,
+                "path": vr["path"],
+                "folder": vr["folder"],
+                "album_name": vr["album_name"],
+                "filename": vr["filename"],
+                "ext": vr["ext"],
+                "mtime_ns": int(vr["mtime_ns"]),
+                "size_bytes": sz,
+                "width": vw,
+                "height": vh,
+                "duration_sec": dur,
+                "taken_at": vr["taken_at"],
+                "cover_frame_id": vr["cover_frame_id"],
+            }
+            videos.append(vobj)
+            video_by_id[vid] = vobj
+            video_dedup_sigs.append((sz, vw, vh, round(dur, 1)))
+
+        video_frames: list[dict[str, Any]] = []
+        vframe_vecs: list[np.ndarray] = []
+        vid_to_fidxs: dict[int, list[int]] = {}
+        for vf in vframe_rows:
+            emb = np.frombuffer(vf["embedding"], dtype=np.float32)
+            norm = float(np.linalg.norm(emb))
+            if norm > 0:
+                emb = emb / norm
+            fidx = len(video_frames)
+            vid = int(vf["video_id"])
+            video_frames.append(
+                {
+                    "frame_id": int(vf["id"]),
+                    "video_id": vid,
+                    "frame_index": int(vf["frame_index"]),
+                    "timestamp_sec": float(vf["timestamp_sec"]),
+                }
+            )
+            vframe_vecs.append(emb)
+            vid_to_fidxs.setdefault(vid, []).append(fidx)
+
+        v_matrix = (
+            np.vstack(vframe_vecs).astype(np.float32)
+            if vframe_vecs
+            else np.empty((0, 0), dtype=np.float32)
+        )
+
+        avg_ms_str = self.get_meta("avg_image_ms", "0")
+        try:
+            avg_ms = float(avg_ms_str)
+        except ValueError:
+            avg_ms = 0.0
+
+        with self._mem_lock:
+            self._photos = photos
+            self._id_to_idx = id_to_idx
+            self._dedup_sigs = dedup_sigs
+            self._emb_matrix = matrix
+            self._persons = persons
+            self._person_by_id = person_by_id
+            self._person_to_photo_ids = person_to_photo_ids
+            self._photo_to_people = photo_to_people
+            self._photo_to_flaw = photo_to_flaw
+            self._videos = videos
+            self._video_by_id = video_by_id
+            self._video_dedup_sigs = video_dedup_sigs
+            self._video_frames = video_frames
+            self._video_id_to_frame_indices = vid_to_fidxs
+            self._video_emb_matrix = v_matrix
+            if avg_ms > 0:
+                self._avg_image_ms = avg_ms
+
+    def get_progress(self) -> dict[str, Any]:
+        with self._progress_lock:
+            return dict(self._progress)
+
+    def _enrich_photo(self, photo: dict[str, Any]) -> dict[str, Any]:
+        pid = photo["id"]
+        return {
+            **photo,
+            "people": list(self._photo_to_people.get(pid, ())),
+            "flaw": self._photo_to_flaw.get(pid),
+        }
+
+    def get_photo(self, photo_id: int) -> Optional[dict[str, Any]]:
+        with self._mem_lock:
+            idx = self._id_to_idx.get(photo_id)
+            if idx is None:
+                return None
+            return self._enrich_photo(self._photos[idx])
+
+    def get_video(self, video_id: int) -> Optional[dict[str, Any]]:
+        with self._mem_lock:
+            v = self._video_by_id.get(video_id)
+            return dict(v) if v is not None else None
+
+    def get_video_frame_path(self, frame_id: int) -> Path:
+        return self.video_thumbs_dir / f"{frame_id}.webp"
+
+    @property
+    def total_photos(self) -> int:
+        with self._mem_lock:
+            return len(self._photos)
+
+    @property
+    def total_videos(self) -> int:
+        with self._mem_lock:
+            seen: set[tuple[int, int, int, float]] = set()
+            for sig in self._video_dedup_sigs:
+                seen.add(sig)
+            return len(seen)
+
+    @property
+    def total_people(self) -> int:
+        with self._mem_lock:
+            return len(self._persons)
+
+    @property
+    def total_flaws(self) -> int:
+        with self._mem_lock:
+            seen: set[tuple[int, int, int, bytes]] = set()
+            cnt = 0
+            for i, p in enumerate(self._photos):
+                sig = self._dedup_sigs[i]
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                if p["id"] in self._photo_to_flaw:
+                    cnt += 1
+            return cnt
+
+    @property
+    def avg_image_ms(self) -> float:
+        with self._mem_lock:
+            return self._avg_image_ms
+
+    def _save_thumb(self, photo_id: int, img: Image.Image) -> None:
+        _save_webp_thumb(self.thumbs_dir / f"{photo_id}.webp", img)
+
+    def _prepare_item(self, folder: str, path: Path) -> Optional[dict[str, Any]]:
+        try:
+            img, meta = load_photo_and_meta(path, max_decode_edge=960)
+        except Exception:
+            return None
+        if meta["width"] < MIN_DIMENSION_PX or meta["height"] < MIN_DIMENSION_PX:
+            return None
+        thumb = img.copy()
+        thumb.thumbnail((THUMB_MAX_EDGE, THUMB_MAX_EDGE), Image.Resampling.BILINEAR)
+        tensor = preprocess_image(img)
+        return {
+            "folder": folder,
+            "album_name": Path(folder).name or folder,
+            "path": normalize_file_path(path),
+            "filename": path.name,
+            "ext": path.suffix.lower(),
+            "thumb": thumb,
+            "tensor": tensor,
+            "meta": meta,
+        }
+
+    def sync_folders(
+        self,
+        folders: Optional[Iterable[str | Path]] = None,
+        progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
+        analyze_photos: bool = True,
+        index_videos: bool = True,
+    ) -> dict[str, Any]:
+        """Incrementally index photos, face clusters, quality flaws, and video keyframes."""
+        if self.engine is None:
+            raise RuntimeError("NPU inference engine is not attached to PhotoIndexer")
+
+        with self._index_lock:
+            if folders is None:
+                target_folders = [f["folder"] for f in self.get_folders()]
+            else:
+                target_folders = [self.register_folder(f) for f in folders]
+
+            with self._db_lock, self._connect() as conn:
+                existing_rows = conn.execute(
+                    "SELECT id, path, folder, mtime_ns, size_bytes FROM photos"
+                ).fetchall()
+            existing_map = {
+                r["path"]: (int(r["id"]), int(r["mtime_ns"]), int(r["size_bytes"]), r["folder"])
+                for r in existing_rows
+            }
+
+            to_process: list[tuple[str, Path]] = []
+            seen_in_targets: set[str] = set()
+            for folder in target_folders:
+                for p in scan_folder_images(folder):
+                    norm_p = normalize_file_path(p)
+                    seen_in_targets.add(norm_p)
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    prev = existing_map.get(norm_p)
+                    thumb_ok = prev is not None and (self.thumbs_dir / f"{prev[0]}.webp").exists()
+                    if (
+                        prev is not None
+                        and prev[1] == st.st_mtime_ns
+                        and prev[2] == st.st_size
+                        and prev[3] == folder
+                        and thumb_ok
+                    ):
+                        continue
+                    to_process.append((folder, p))
+
+            deleted_ids: list[int] = []
+            target_set = set(target_folders)
+            for p_str, (pid, _, _, f_str) in existing_map.items():
+                if f_str in target_set and p_str not in seen_in_targets:
+                    deleted_ids.append(pid)
+
+            deleted_fids: list[int] = []
+            if deleted_ids:
+                with self._db_lock, self._connect() as conn:
+                    ph = ",".join("?" for _ in deleted_ids)
+                    deleted_fids = [
+                        int(r["id"])
+                        for r in conn.execute(
+                            f"SELECT id FROM photo_faces WHERE photo_id IN ({ph})", deleted_ids
+                        ).fetchall()
+                    ]
+                    conn.execute(f"DELETE FROM photo_faces WHERE photo_id IN ({ph})", deleted_ids)
+                    conn.execute(f"DELETE FROM photo_flaws WHERE photo_id IN ({ph})", deleted_ids)
+                    conn.execute(
+                        f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", deleted_ids
+                    )
+                    conn.executemany("DELETE FROM photos WHERE id = ?", [(i,) for i in deleted_ids])
+                    conn.commit()
+                for pid in deleted_ids:
+                    (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
+                for fid in deleted_fids:
+                    (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
+
+            total = len(to_process)
+            t_start = time.perf_counter()
+            indexed_count = 0
+            skipped_count = 0
+            ms_accum = 0.0
+
+            with self._progress_lock:
+                self._progress = {
+                    "indexing": total > 0,
+                    "current_album": Path(target_folders[0]).name if target_folders else "",
+                    "processed": 0,
+                    "total": total,
+                    "speed_per_sec": 0.0,
+                    "eta_seconds": 0,
+                    "last_error": None,
+                }
+
+            if total > 0:
+                pending_batch: list[tuple] = []
+                micro_items: list[tuple[int, str, dict[str, Any]]] = []
+                use_batch_api = hasattr(self.engine, "encode_tensors_batch")
+
+                def _build_photo_row(item: dict[str, Any], emb: np.ndarray) -> tuple:
+                    meta = item["meta"]
+                    return (
+                        item["path"],
+                        item["folder"],
+                        item["album_name"],
+                        item["filename"],
+                        item["ext"],
+                        meta["mtime_ns"],
+                        meta["size_bytes"],
+                        meta["width"],
+                        meta["height"],
+                        meta["taken_at"],
+                        emb.astype(np.float32).tobytes(),
+                        item["thumb"],
+                    )
+
+                def _flush_encode_micro(done_count: int) -> None:
+                    nonlocal ms_accum, indexed_count, skipped_count
+                    if not micro_items:
+                        return
+                    try:
+                        vecs, total_ms = self.engine.encode_tensors_batch(  # type: ignore[union-attr]
+                            [m[2]["tensor"] for m in micro_items]
+                        )
+                        per_ms = total_ms / max(1, len(vecs))
+                        for (_sidx, _alb, item), emb in zip(micro_items, vecs):
+                            ms_accum += per_ms
+                            indexed_count += 1
+                            pending_batch.append(_build_photo_row(item, emb))
+                    except Exception as batch_exc:
+                        for _sidx, _alb, item in micro_items:
+                            try:
+                                emb, infer_ms = self.engine.encode_tensor(item["tensor"])  # type: ignore[union-attr]
+                                ms_accum += infer_ms
+                                indexed_count += 1
+                                pending_batch.append(_build_photo_row(item, emb))
+                            except Exception as exc:
+                                skipped_count += 1
+                                with self._progress_lock:
+                                    self._progress["last_error"] = str(exc or batch_exc)[:160]
+                    micro_items.clear()
+
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    prep_iter = pool.map(
+                        lambda pair: self._prepare_item(pair[0], pair[1]), to_process
+                    )
+                    for step_idx, (pair, item) in enumerate(zip(to_process, prep_iter), start=1):
+                        cur_album = Path(pair[0]).name or pair[0]
+                        if item is None:
+                            skipped_count += 1
+                        elif use_batch_api:
+                            micro_items.append((step_idx, cur_album, item))
+                            if len(micro_items) >= 8:
+                                _flush_encode_micro(step_idx)
+                        else:
+                            try:
+                                if hasattr(self.engine, "encode_tensor"):
+                                    emb, infer_ms = self.engine.encode_tensor(item["tensor"])
+                                else:
+                                    emb, infer_ms = self.engine.encode_image(item["thumb"])
+                                ms_accum += infer_ms
+                                indexed_count += 1
+                                meta = item["meta"]
+                                pending_batch.append(
+                                    (
+                                        item["path"],
+                                        item["folder"],
+                                        item["album_name"],
+                                        item["filename"],
+                                        item["ext"],
+                                        meta["mtime_ns"],
+                                        meta["size_bytes"],
+                                        meta["width"],
+                                        meta["height"],
+                                        meta["taken_at"],
+                                        emb.astype(np.float32).tobytes(),
+                                        item["thumb"],
+                                    )
+                                )
+                            except Exception as exc:
+                                skipped_count += 1
+                                with self._progress_lock:
+                                    self._progress["last_error"] = str(exc)[:160]
+
+                        if step_idx == total and micro_items:
+                            _flush_encode_micro(step_idx)
+
+                        if len(pending_batch) >= 24 or step_idx == total:
+                            if pending_batch:
+                                self._commit_batch(pending_batch)
+                                pending_batch.clear()
+
+                        elapsed = max(0.05, time.perf_counter() - t_start)
+                        speed = step_idx / elapsed
+                        eta = int((total - step_idx) / speed) if speed > 0 else 0
+                        with self._progress_lock:
+                            self._progress.update(
+                                {
+                                    "indexing": step_idx < total,
+                                    "current_album": cur_album,
+                                    "processed": step_idx,
+                                    "total": total,
+                                    "speed_per_sec": round(speed, 1),
+                                    "eta_seconds": eta,
+                                }
+                            )
+                        if progress_cb is not None and (step_idx % 25 == 0 or step_idx == total):
+                            progress_cb(self.get_progress())
+
+                        if step_idx % 120 == 0 and step_idx < total:
+                            self.reload_memory_index()
+
+            if indexed_count > 0:
+                avg_ms = ms_accum / indexed_count
+                self._avg_image_ms = round(avg_ms, 2)
+                self.set_meta("avg_image_ms", str(self._avg_image_ms))
+
+            self.reload_memory_index()
+
+            analyzed_count = 0
+            if analyze_photos:
+                analyzed_count = self.analyze_pending_photos()
+            elif deleted_fids:
+                self.recluster_faces()
+
+            video_stats = {"indexed": 0, "deleted": 0}
+            if index_videos and (
+                hasattr(self.engine, "encode_tensor") or hasattr(self.engine, "encode_image")
+            ):
+                video_stats = self.sync_videos(target_folders)
+
+            self.reload_memory_index()
+            with self._progress_lock:
+                self._progress["indexing"] = False
+
+            return {
+                "indexed": indexed_count,
+                "skipped": skipped_count,
+                "deleted": len(deleted_ids),
+                "analyzed": analyzed_count,
+                "videos_indexed": video_stats["indexed"],
+                "videos_deleted": video_stats["deleted"],
+                "total_photos": self.total_photos,
+                "total_videos": self.total_videos,
+                "total_people": self.total_people,
+                "total_flaws": self.total_flaws,
+                "elapsed_s": round(time.perf_counter() - t_start, 2),
+                "avg_image_ms": self._avg_image_ms,
+            }
+
+    def _commit_analysis_batch(
+        self, batch: list[dict[str, Any]]
+    ) -> tuple[bool, list[int], list[tuple[int, list[float], Image.Image]]]:
+        any_face_change = False
+        old_face_ids: list[int] = []
+        avatars_to_save: list[tuple[int, list[float], Image.Image]] = []
+
+        with self._db_lock, self._connect() as conn:
+            for item in batch:
+                pid = item["pid"]
+                mtime_ns = item["mtime_ns"]
+                img = item["img"]
+                faces = item["faces"]
+                flaw = item["flaw"]
+
+                old_rows = conn.execute(
+                    "SELECT id FROM photo_faces WHERE photo_id = ?", (pid,)
+                ).fetchall()
+                if old_rows:
+                    any_face_change = True
+                    old_face_ids.extend(int(r["id"]) for r in old_rows)
+                conn.execute("DELETE FROM photo_faces WHERE photo_id = ?", (pid,))
+
+                for f in faces:
+                    any_face_change = True
+                    cur = conn.execute(
+                        """
+                        INSERT INTO photo_faces (
+                            photo_id, person_id, det_score, bbox_json,
+                            face_size_px, sharpness, is_blink, embedding
+                        ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            pid,
+                            float(f["det_score"]),
+                            json.dumps(f["bbox_norm"]),
+                            float(f["face_size_px"]),
+                            float(f["sharpness"]),
+                            1 if f["is_blink"] else 0,
+                            np.asarray(f["embedding"], dtype=np.float32).tobytes(),
+                        ),
+                    )
+                    fid = int(cur.lastrowid)
+                    if img is not None:
+                        avatars_to_save.append((fid, f["bbox_norm"], img))
+
+                if flaw is not None:
+                    prev_flaw = conn.execute(
+                        "SELECT dismissed FROM photo_flaws WHERE photo_id = ?", (pid,)
+                    ).fetchone()
+                    dismissed = int(prev_flaw["dismissed"]) if prev_flaw else 0
+                    conn.execute(
+                        """
+                        INSERT INTO photo_flaws (
+                            photo_id, flaw_type, flaw_tags, flaw_score, detail_label, dismissed
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(photo_id) DO UPDATE SET
+                            flaw_type = excluded.flaw_type,
+                            flaw_tags = excluded.flaw_tags,
+                            flaw_score = excluded.flaw_score,
+                            detail_label = excluded.detail_label
+                        """,
+                        (
+                            pid,
+                            flaw["flaw_type"],
+                            flaw["flaw_tags"],
+                            float(flaw["flaw_score"]),
+                            flaw["detail_label"],
+                            dismissed,
+                        ),
+                    )
+                else:
+                    conn.execute("DELETE FROM photo_flaws WHERE photo_id = ?", (pid,))
+
+                conn.execute(
+                    """
+                    INSERT INTO photo_analysis_state (photo_id, mtime_ns) VALUES (?, ?)
+                    ON CONFLICT(photo_id) DO UPDATE SET mtime_ns = excluded.mtime_ns
+                    """,
+                    (pid, mtime_ns),
+                )
+            conn.commit()
+        return any_face_change, old_face_ids, avatars_to_save
+
+    def analyze_pending_photos(
+        self,
+        progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> int:
+        """Run quality flaw detection and face analysis on photos lacking up-to-date analysis."""
+        with self._db_lock, self._connect() as conn:
+            pending_rows = conn.execute(
+                """
+                SELECT p.id, p.path, p.album_name, p.mtime_ns
+                FROM photos p
+                LEFT JOIN photo_analysis_state s ON s.photo_id = p.id
+                WHERE s.photo_id IS NULL OR s.mtime_ns != p.mtime_ns
+                ORDER BY p.id ASC
+                """
+            ).fetchall()
+
+        total = len(pending_rows)
+        if total == 0:
+            return 0
+
+        t_start = time.perf_counter()
+        analyzed = 0
+        any_face_change = False
+        pending_batch: list[dict[str, Any]] = []
+
+        for step_idx, row in enumerate(pending_rows, start=1):
+            pid = int(row["id"])
+            mtime_ns = int(row["mtime_ns"])
+            album = str(row["album_name"] or "相册")
+
+            img: Optional[Image.Image] = None
+            thumb_path = self.thumbs_dir / f"{pid}.webp"
+            try:
+                if thumb_path.exists():
+                    with Image.open(thumb_path) as im:
+                        img = im.convert("RGB")
+                else:
+                    src = Path(row["path"])
+                    if src.exists():
+                        loaded, _ = load_photo_and_meta(src, max_decode_edge=480)
+                        img = loaded
+            except Exception:
+                img = None
+
+            faces: list[dict[str, Any]] = []
+            flaw: Optional[dict[str, Any]] = None
+            if img is not None:
+                if self.face_analyzer is not None:
+                    try:
+                        faces = self.face_analyzer.detect_and_encode(img)
+                    except Exception:
+                        faces = []
+                flaw = analyze_photo_quality(img, faces)
+
+            pending_batch.append(
+                {
+                    "pid": pid,
+                    "mtime_ns": mtime_ns,
+                    "img": img,
+                    "faces": faces,
+                    "flaw": flaw,
+                }
+            )
+            analyzed += 1
+
+            if len(pending_batch) >= 64 or step_idx == total:
+                changed, old_fids, avatars = self._commit_analysis_batch(pending_batch)
+                any_face_change = any_face_change or changed
+                for old_fid in old_fids:
+                    (self.faces_dir / f"{old_fid}.webp").unlink(missing_ok=True)
+                for fid, bbox_norm, src_im in avatars:
+                    save_face_avatar(src_im, bbox_norm, self.faces_dir / f"{fid}.webp")
+                pending_batch.clear()
+
+            elapsed = max(0.05, time.perf_counter() - t_start)
+            speed = step_idx / elapsed
+            with self._progress_lock:
+                self._progress.update(
+                    {
+                        "indexing": step_idx < total,
+                        "current_album": f"分析「{album}」",
+                        "processed": step_idx,
+                        "total": total,
+                        "speed_per_sec": round(speed, 1),
+                        "eta_seconds": int((total - step_idx) / speed) if speed > 0 else 0,
+                    }
+                )
+            if progress_cb is not None and (step_idx % 50 == 0 or step_idx == total):
+                progress_cb(self.get_progress())
+
+        if any_face_change:
+            self.recluster_faces()
+        else:
+            self.reload_memory_index()
+        return analyzed
+
+    def recluster_faces(self) -> int:
+        """Cluster all extracted face embeddings into people while preserving custom names."""
+        with self._mem_lock:
+            sig_by_pid = {p["id"]: self._dedup_sigs[i] for i, p in enumerate(self._photos)}
+
+        with self._db_lock, self._connect() as conn:
+            face_rows = conn.execute(
+                """
+                SELECT id, photo_id, det_score, bbox_json, face_size_px, sharpness, embedding
+                FROM photo_faces
+                ORDER BY id ASC
+                """
+            ).fetchall()
+            name_rows = conn.execute(
+                "SELECT name, rep_embedding FROM person_names ORDER BY updated_at DESC"
+            ).fetchall()
+
+        faces_payload: list[dict[str, Any]] = []
+        face_meta_by_id: dict[int, tuple[int, str, float]] = {}
+        for r in face_rows:
+            pid = int(r["photo_id"])
+            fid = int(r["id"])
+            sig = sig_by_pid.get(pid, (pid,))
+            emb = np.frombuffer(r["embedding"], dtype=np.float32)
+            norm = float(np.linalg.norm(emb))
+            if norm > 0:
+                emb = emb / norm
+            faces_payload.append(
+                {
+                    "face_id": fid,
+                    "photo_id": pid,
+                    "dedup_sig": sig,
+                    "det_score": float(r["det_score"]),
+                    "face_size_px": float(r["face_size_px"]),
+                    "sharpness": float(r["sharpness"]),
+                    "embedding": emb,
+                }
+            )
+            face_meta_by_id[fid] = (pid, str(r["bbox_json"]), float(r["face_size_px"]))
+
+        saved_names = [
+            {
+                "name": r["name"],
+                "rep_embedding": np.frombuffer(r["rep_embedding"], dtype=np.float32),
+            }
+            for r in name_rows
+        ]
+
+        clusters = cluster_face_embeddings(faces_payload, saved_names)
+
+        with self._db_lock, self._connect() as conn:
+            conn.execute("UPDATE photo_faces SET person_id = NULL")
+            conn.execute("DELETE FROM persons")
+            for cl in clusters:
+                cur = conn.execute(
+                    """
+                    INSERT INTO persons (name, cover_face_id, photo_count, rep_embedding)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        cl["name"],
+                        int(cl["cover_face_id"]),
+                        int(cl["photo_count"]),
+                        cl["rep_embedding"].astype(np.float32).tobytes(),
+                    ),
+                )
+                person_id = int(cur.lastrowid)
+                fids = cl["face_ids"]
+                if fids:
+                    ph = ",".join("?" for _ in fids)
+                    conn.execute(
+                        f"UPDATE photo_faces SET person_id = ? WHERE id IN ({ph})",
+                        [person_id, *fids],
+                    )
+            conn.commit()
+
+        # Upgrade cover avatars from original full-res images when a cover face was small.
+        for cl in clusters:
+            cfid = int(cl["cover_face_id"])
+            meta_entry = face_meta_by_id.get(cfid)
+            avatar_path = self.faces_dir / f"{cfid}.webp"
+            if meta_entry and (not avatar_path.exists() or meta_entry[2] < 85.0):
+                photo_rec = self.get_photo(meta_entry[0])
+                if photo_rec is not None:
+                    src_path = Path(photo_rec["path"])
+                    if src_path.exists():
+                        try:
+                            full_im, _ = load_photo_and_meta(src_path, max_decode_edge=1440)
+                            save_face_avatar(full_im, json.loads(meta_entry[1]), avatar_path)
+                        except Exception:
+                            pass
+
+        self.reload_memory_index()
+        return len(clusters)
+
+    def sync_videos(
+        self,
+        folders: Optional[Iterable[str | Path]] = None,
+        progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
+    ) -> dict[str, int]:
+        """Incrementally index local video files and their representative scene keyframes."""
+        if self.engine is None:
+            raise RuntimeError("Inference engine is not attached to PhotoIndexer")
+
+        if folders is None:
+            target_folders = [f["folder"] for f in self.get_folders()]
+        else:
+            target_folders = [self.register_folder(f) for f in folders]
+
+        with self._db_lock, self._connect() as conn:
+            existing_rows = conn.execute(
+                """
+                SELECT v.id, v.path, v.folder, v.mtime_ns, v.size_bytes, v.cover_frame_id,
+                       COUNT(f.id) AS frame_cnt
+                FROM videos v
+                LEFT JOIN video_frames f ON f.video_id = v.id
+                GROUP BY v.id
+                """
+            ).fetchall()
+
+        existing_map = {
+            r["path"]: (
+                int(r["id"]),
+                int(r["mtime_ns"]),
+                int(r["size_bytes"]),
+                r["folder"],
+                r["cover_frame_id"],
+                int(r["frame_cnt"]),
+            )
+            for r in existing_rows
+        }
+
+        to_process: list[tuple[str, Path]] = []
+        seen_paths: set[str] = set()
+        for folder in target_folders:
+            for vp in scan_folder_videos(folder):
+                norm_vp = normalize_file_path(vp)
+                seen_paths.add(norm_vp)
+                try:
+                    st = vp.stat()
+                except OSError:
+                    continue
+                prev = existing_map.get(norm_vp)
+                cov_ok = (
+                    prev is not None
+                    and prev[4] is not None
+                    and prev[5] > 0
+                    and (self.video_thumbs_dir / f"{prev[4]}.webp").exists()
+                )
+                if (
+                    prev is not None
+                    and prev[1] == st.st_mtime_ns
+                    and prev[2] == st.st_size
+                    and prev[3] == folder
+                    and cov_ok
+                ):
+                    continue
+                to_process.append((folder, vp))
+
+        deleted_vids: list[int] = []
+        target_set = set(target_folders)
+        for p_str, (vid, _, _, f_str, _, _) in existing_map.items():
+            if f_str in target_set and p_str not in seen_paths:
+                deleted_vids.append(vid)
+
+        deleted_vfids: list[int] = []
+        if deleted_vids:
+            with self._db_lock, self._connect() as conn:
+                vh = ",".join("?" for _ in deleted_vids)
+                deleted_vfids = [
+                    int(r["id"])
+                    for r in conn.execute(
+                        f"SELECT id FROM video_frames WHERE video_id IN ({vh})", deleted_vids
+                    ).fetchall()
+                ]
+                conn.execute(f"DELETE FROM video_frames WHERE video_id IN ({vh})", deleted_vids)
+                conn.execute(f"DELETE FROM videos WHERE id IN ({vh})", deleted_vids)
+                conn.commit()
+            for vfid in deleted_vfids:
+                (self.video_thumbs_dir / f"{vfid}.webp").unlink(missing_ok=True)
+
+        total = len(to_process)
+        indexed = 0
+        t_start = time.perf_counter()
+
+        def _decode_video(pair: tuple[str, Path]) -> Optional[tuple[dict[str, Any], list]]:
+            try:
+                return extract_video_keyframes(pair[1])
+            except Exception as exc:
+                with self._progress_lock:
+                    self._progress["last_error"] = f"{pair[1].name}: {str(exc)[:120]}"
+                return None
+
+        if total > 0:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                decoded_iter = pool.map(_decode_video, to_process)
+                for step_idx, ((folder, vp), decoded) in enumerate(
+                    zip(to_process, decoded_iter), start=1
+                ):
+                    album = Path(folder).name or folder
+                    if decoded is not None:
+                        meta, frames = decoded
+                        encoded_frames: list[tuple[int, float, Image.Image, bytes]] = []
+                        if frames and hasattr(self.engine, "encode_tensors_batch"):
+                            try:
+                                vecs, _ = self.engine.encode_tensors_batch(
+                                    [preprocess_image(img) for _, img in frames]
+                                )
+                                for (fidx, (ts_sec, img)), vec in zip(enumerate(frames), vecs):
+                                    encoded_frames.append(
+                                        (fidx, float(ts_sec), img, vec.astype(np.float32).tobytes())
+                                    )
+                            except Exception:
+                                encoded_frames.clear()
+                        if frames and not encoded_frames:
+                            for fidx, (ts_sec, img) in enumerate(frames):
+                                try:
+                                    if hasattr(self.engine, "encode_tensor"):
+                                        vec, _ = self.engine.encode_tensor(preprocess_image(img))
+                                    else:
+                                        vec, _ = self.engine.encode_image(img)
+                                    encoded_frames.append(
+                                        (fidx, float(ts_sec), img, vec.astype(np.float32).tobytes())
+                                    )
+                                except Exception:
+                                    continue
+
+                        if encoded_frames:
+                            norm_vp = normalize_file_path(vp)
+                            old_vfids: list[int] = []
+                            saved_thumbs: list[tuple[int, Image.Image]] = []
+                            with self._db_lock, self._connect() as conn:
+                                conn.execute(
+                                    """
+                                    INSERT INTO videos (
+                                        path, folder, album_name, filename, ext,
+                                        mtime_ns, size_bytes, width, height, duration_sec, taken_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    ON CONFLICT(path) DO UPDATE SET
+                                        folder = excluded.folder,
+                                        album_name = excluded.album_name,
+                                        filename = excluded.filename,
+                                        ext = excluded.ext,
+                                        mtime_ns = excluded.mtime_ns,
+                                        size_bytes = excluded.size_bytes,
+                                        width = excluded.width,
+                                        height = excluded.height,
+                                        duration_sec = excluded.duration_sec,
+                                        taken_at = excluded.taken_at
+                                    """,
+                                    (
+                                        norm_vp,
+                                        folder,
+                                        album,
+                                        vp.name,
+                                        vp.suffix.lower(),
+                                        meta["mtime_ns"],
+                                        meta["size_bytes"],
+                                        meta["width"],
+                                        meta["height"],
+                                        meta["duration_sec"],
+                                        meta["taken_at"],
+                                    ),
+                                )
+                                vrow = conn.execute(
+                                    "SELECT id FROM videos WHERE path = ?", (norm_vp,)
+                                ).fetchone()
+                                vid = int(vrow["id"])
+                                old_vfids = [
+                                    int(r["id"])
+                                    for r in conn.execute(
+                                        "SELECT id FROM video_frames WHERE video_id = ?", (vid,)
+                                    ).fetchall()
+                                ]
+                                conn.execute(
+                                    "DELETE FROM video_frames WHERE video_id = ?", (vid,)
+                                )
+                                inserted_fids: list[int] = []
+                                for fidx, ts_sec, img, emb_bytes in encoded_frames:
+                                    cur = conn.execute(
+                                        """
+                                        INSERT INTO video_frames (
+                                            video_id, frame_index, timestamp_sec, embedding
+                                        ) VALUES (?, ?, ?, ?)
+                                        """,
+                                        (vid, fidx, ts_sec, emb_bytes),
+                                    )
+                                    fid = int(cur.lastrowid)
+                                    inserted_fids.append(fid)
+                                    saved_thumbs.append((fid, img))
+                                cover_id = inserted_fids[
+                                    min(len(inserted_fids) // 2, len(inserted_fids) - 1)
+                                ]
+                                conn.execute(
+                                    "UPDATE videos SET cover_frame_id = ? WHERE id = ?",
+                                    (cover_id, vid),
+                                )
+                                conn.commit()
+
+                            for old_fid in old_vfids:
+                                (self.video_thumbs_dir / f"{old_fid}.webp").unlink(missing_ok=True)
+                            for fid, img in saved_thumbs:
+                                _save_webp_thumb(self.video_thumbs_dir / f"{fid}.webp", img)
+                            indexed += 1
+
+                    elapsed = max(0.05, time.perf_counter() - t_start)
+                    speed = step_idx / elapsed
+                    with self._progress_lock:
+                        self._progress.update(
+                            {
+                                "indexing": step_idx < total,
+                                "current_album": f"视频「{album}」",
+                                "processed": step_idx,
+                                "total": total,
+                                "speed_per_sec": round(speed, 1),
+                                "eta_seconds": (
+                                    int((total - step_idx) / speed) if speed > 0 else 0
+                                ),
+                            }
+                        )
+                    if progress_cb is not None:
+                        progress_cb(self.get_progress())
+
+        self.reload_memory_index()
+        return {"indexed": indexed, "deleted": len(deleted_vids)}
+
+    def _commit_batch(self, batch: list[tuple]) -> None:
+        with self._db_lock, self._connect() as conn:
+            for row in batch:
+                (
+                    path_str,
+                    folder_str,
+                    album_name,
+                    filename,
+                    ext,
+                    mtime_ns,
+                    size_bytes,
+                    width,
+                    height,
+                    taken_at,
+                    emb_bytes,
+                    pil_img,
+                ) = row
+                conn.execute(
+                    """
+                    INSERT INTO photos (
+                        path, folder, album_name, filename, ext,
+                        mtime_ns, size_bytes, width, height, taken_at, embedding
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                        folder = excluded.folder,
+                        album_name = excluded.album_name,
+                        filename = excluded.filename,
+                        ext = excluded.ext,
+                        mtime_ns = excluded.mtime_ns,
+                        size_bytes = excluded.size_bytes,
+                        width = excluded.width,
+                        height = excluded.height,
+                        taken_at = excluded.taken_at,
+                        embedding = excluded.embedding
+                    """,
+                    (
+                        path_str,
+                        folder_str,
+                        album_name,
+                        filename,
+                        ext,
+                        mtime_ns,
+                        size_bytes,
+                        width,
+                        height,
+                        taken_at,
+                        emb_bytes,
+                    ),
+                )
+                pid_row = conn.execute(
+                    "SELECT id FROM photos WHERE path = ?", (path_str,)
+                ).fetchone()
+                if pid_row is not None:
+                    self._save_thumb(int(pid_row["id"]), pil_img)
+            conn.commit()
+
+    def browse(
+        self,
+        folder: Optional[str] = None,
+        limit: int = 80,
+        mode: str = "latest",
+    ) -> list[dict[str, Any]]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        items: list[dict[str, Any]] = []
+        with self._mem_lock:
+            for i, p in enumerate(self._photos):
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                items.append(p)
+            if mode == "random":
+                items = random.sample(items, min(limit, len(items)))
+            else:
+                items = items[:limit]
+            return [{**self._enrich_photo(p), "score": None} for p in items]
+
+    def search_by_vector(
+        self,
+        query_vec: np.ndarray,
+        folder: Optional[str] = None,
+        limit: int = 60,
+        exclude_id: Optional[int] = None,
+        photo_id_whitelist: Optional[set[int]] = None,
+    ) -> list[dict[str, Any]]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        q = query_vec.astype(np.float32).ravel()
+        q_norm = float(np.linalg.norm(q))
+        if q_norm > 0:
+            q = q / q_norm
+
+        with self._mem_lock:
+            if len(self._photos) == 0 or self._emb_matrix.size == 0:
+                return []
+            scores = self._emb_matrix @ q
+            indices = [
+                i
+                for i, p in enumerate(self._photos)
+                if (not norm_folder or p["folder"] == norm_folder)
+                and (exclude_id is None or p["id"] != exclude_id)
+                and (photo_id_whitelist is None or p["id"] in photo_id_whitelist)
+            ]
+            if not indices:
+                return []
+            idx_arr = np.asarray(indices, dtype=np.int64)
+            sub_scores = scores[idx_arr]
+            exclude_sig: Optional[tuple[int, int, int, bytes]] = None
+            if exclude_id is not None and exclude_id in self._id_to_idx:
+                exclude_sig = self._dedup_sigs[self._id_to_idx[exclude_id]]
+
+            order = np.argsort(-sub_scores, kind="stable")
+            results: list[dict[str, Any]] = []
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            for pos in order:
+                orig_idx = int(idx_arr[pos])
+                sig = self._dedup_sigs[orig_idx]
+                if sig == exclude_sig or sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                raw_sim = float(sub_scores[pos])
+                match_pct = max(1, min(99, int(round(((raw_sim - 0.24) / 0.28) * 100))))
+                results.append(
+                    {
+                        **self._enrich_photo(self._photos[orig_idx]),
+                        "score": round(raw_sim, 4),
+                        "match_pct": match_pct,
+                    }
+                )
+                if len(results) >= limit:
+                    break
+            return results
+
+    def similar_photos(
+        self,
+        photo_id: int,
+        folder: Optional[str] = None,
+        limit: int = 48,
+    ) -> list[dict[str, Any]]:
+        with self._mem_lock:
+            idx = self._id_to_idx.get(photo_id)
+            if idx is None:
+                return []
+            anchor_vec = self._emb_matrix[idx].copy()
+
+        results = self.search_by_vector(
+            anchor_vec, folder=folder, limit=limit, exclude_id=photo_id
+        )
+        for item in results:
+            raw = float(item.get("score") or 0.0)
+            item["match_pct"] = max(1, min(99, int(round(raw * 100))))
+        return results
+
+    def list_people(self) -> list[dict[str, Any]]:
+        with self._mem_lock:
+            return [dict(p) for p in self._persons]
+
+    def get_person(self, person_id: int) -> Optional[dict[str, Any]]:
+        with self._mem_lock:
+            p = self._person_by_id.get(person_id)
+            return dict(p) if p is not None else None
+
+    def rename_person(self, person_id: int, name: str) -> Optional[dict[str, Any]]:
+        clean = name.strip()[:40]
+        with self._db_lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, rep_embedding FROM persons WHERE id = ?", (person_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE persons SET name = ? WHERE id = ?", (clean, person_id))
+            if clean:
+                conn.execute(
+                    "INSERT INTO person_names (name, rep_embedding, updated_at) VALUES (?, ?, ?)",
+                    (clean, row["rep_embedding"], int(time.time())),
+                )
+            conn.commit()
+        self.reload_memory_index()
+        return self.get_person(person_id)
+
+    def person_photos(
+        self,
+        person_id: int,
+        query_vec: Optional[np.ndarray] = None,
+        folder: Optional[str] = None,
+        limit: int = 80,
+    ) -> list[dict[str, Any]]:
+        with self._mem_lock:
+            if person_id not in self._person_by_id:
+                return []
+            target_ids = set(self._person_to_photo_ids.get(person_id, ()))
+
+        if not target_ids:
+            return []
+
+        if query_vec is not None:
+            return self.search_by_vector(
+                query_vec, folder=folder, limit=limit, photo_id_whitelist=target_ids
+            )
+
+        norm_folder = normalize_dir_path(folder) if folder else None
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        results: list[dict[str, Any]] = []
+        with self._mem_lock:
+            for i, p in enumerate(self._photos):
+                if p["id"] not in target_ids:
+                    continue
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                results.append({**self._enrich_photo(p), "score": None})
+                if len(results) >= limit:
+                    break
+        return results
+
+    def list_flaws(
+        self,
+        kind: str = "all",
+        folder: Optional[str] = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        counts = {"all": 0, "blur": 0, "underexposed": 0, "overexposed": 0, "blink": 0}
+        candidates: list[tuple[float, str, dict[str, Any]]] = []
+
+        with self._mem_lock:
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            for i, p in enumerate(self._photos):
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                flaw = self._photo_to_flaw.get(p["id"])
+                if flaw is None:
+                    continue
+                tags = [t for t in str(flaw.get("flaw_tags", "")).split(",") if t]
+                counts["all"] += 1
+                for t in tags:
+                    if t in counts:
+                        counts[t] += 1
+                if kind == "all" or kind in tags:
+                    item = {**self._enrich_photo(p), "score": None}
+                    candidates.append((float(flaw["flaw_score"]), p["taken_at"], item))
+
+        candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return {
+            "results": [c[2] for c in candidates[:limit]],
+            "counts": counts,
+        }
+
+    def dismiss_flaw(self, photo_id: int) -> int:
+        with self._mem_lock:
+            idx = self._id_to_idx.get(photo_id)
+            if idx is None:
+                return 0
+            target_sig = self._dedup_sigs[idx]
+            matching_ids = [
+                p["id"] for i, p in enumerate(self._photos) if self._dedup_sigs[i] == target_sig
+            ]
+        if not matching_ids:
+            matching_ids = [photo_id]
+
+        with self._db_lock, self._connect() as conn:
+            ph = ",".join("?" for _ in matching_ids)
+            conn.execute(
+                f"UPDATE photo_flaws SET dismissed = 1 WHERE photo_id IN ({ph})",
+                matching_ids,
+            )
+            conn.commit()
+        self.reload_memory_index()
+        return len(matching_ids)
+
+    def search_videos(
+        self,
+        query_vec: Optional[np.ndarray] = None,
+        folder: Optional[str] = None,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        q = None
+        if query_vec is not None:
+            q_raw = query_vec.astype(np.float32).ravel()
+            qn = float(np.linalg.norm(q_raw))
+            q = q_raw / qn if qn > 0 else q_raw
+
+        with self._mem_lock:
+            if not self._videos:
+                return {"results": [], "total_in_scope": 0}
+
+            frame_scores = (
+                self._video_emb_matrix @ q
+                if q is not None and self._video_emb_matrix.size > 0
+                else None
+            )
+
+            seen_sigs: set[tuple[int, int, int, float]] = set()
+            ranked: list[tuple[float, str, dict[str, Any]]] = []
+            scope_total = 0
+
+            for vi, v in enumerate(self._videos):
+                if norm_folder and v["folder"] != norm_folder:
+                    continue
+                sig = self._video_dedup_sigs[vi]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                scope_total += 1
+
+                fidxs = self._video_id_to_frame_indices.get(v["id"], [])
+                if not fidxs:
+                    continue
+
+                scene_frames: list[dict[str, Any]] = []
+                best_fidx = fidxs[min(len(fidxs) // 2, len(fidxs) - 1)]
+                best_sim = -1.0
+
+                for fi in fidxs:
+                    fobj = self._video_frames[fi]
+                    sim_val = float(frame_scores[fi]) if frame_scores is not None else None
+                    mpct = (
+                        max(1, min(99, int(round(((sim_val - 0.24) / 0.28) * 100))))
+                        if sim_val is not None
+                        else None
+                    )
+                    if sim_val is not None and sim_val > best_sim:
+                        best_sim = sim_val
+                        best_fidx = fi
+                    scene_frames.append(
+                        {
+                            "frame_id": fobj["frame_id"],
+                            "timestamp_sec": fobj["timestamp_sec"],
+                            "match_pct": mpct,
+                        }
+                    )
+
+                # Downsample timeline strip to at most 12 evenly spaced moments if long.
+                if len(scene_frames) > 12:
+                    step = len(scene_frames) / 12.0
+                    sampled = [scene_frames[int(i * step)] for i in range(12)]
+                    best_fid_val = self._video_frames[best_fidx]["frame_id"]
+                    if all(sf["frame_id"] != best_fid_val for sf in sampled):
+                        sampled[-1] = next(
+                            sf for sf in scene_frames if sf["frame_id"] == best_fid_val
+                        )
+                        sampled.sort(key=lambda s: s["timestamp_sec"])
+                    scene_frames = sampled
+
+                best_frame = self._video_frames[best_fidx]
+                best_match_pct = (
+                    max(1, min(99, int(round(((best_sim - 0.24) / 0.28) * 100))))
+                    if frame_scores is not None
+                    else None
+                )
+
+                payload = {
+                    **v,
+                    "best_frame_id": best_frame["frame_id"],
+                    "best_timestamp_sec": (
+                        best_frame["timestamp_sec"] if frame_scores is not None else 0.0
+                    ),
+                    "match_pct": best_match_pct,
+                    "score": round(best_sim, 4) if frame_scores is not None else None,
+                    "scene_frames": scene_frames,
+                }
+                score_key = best_sim if frame_scores is not None else 0.0
+                ranked.append((score_key, v["taken_at"], payload))
+
+            if q is not None:
+                ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            else:
+                ranked.sort(key=lambda x: x[1], reverse=True)
+
+            return {
+                "results": [r[2] for r in ranked[:limit]],
+                "total_in_scope": scope_total,
+            }

@@ -1,0 +1,36 @@
+[project]
+name = "npu-photo-search"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy<2",
+    "fastapi",
+    "uvicorn",
+    "pillow",
+    "tokenizers",
+    "onnxruntime-directml>=1.22.0; sys_platform == 'win32'",
+    "onnxruntime; sys_platform != 'win32'",
+    "av",
+    "opencv-python-headless<4.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+    "httpx",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
