@@ -786,6 +786,10 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
 
 
 def test_batch_launchers_use_crlf_and_parse_cleanly(tmp_path: Path) -> None:
+    gitattributes = (ROOT_DIR / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.bat -text" in gitattributes
+    assert "*.cmd -text" in gitattributes
+
     bat_files = sorted(
         list(ROOT_DIR.glob("*.bat")) + list(ROOT_DIR.glob("*.cmd")),
         key=lambda p: p.name,
