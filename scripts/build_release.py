@@ -13,7 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT_DIR / "dist"
 CACHE_DIR = DIST_DIR / "_cache"
 STAGING_ROOT = DIST_DIR / "staging"
-PKG_NAME = "npu-photo-search"
+PKG_NAME = "aperdex"
 
 PYTHON_EMBED_URL = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 GET_PIP_URL = "https://bootstrap.pypa.io/get-pip.py"

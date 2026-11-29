@@ -143,7 +143,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             idx.face_analyzer = None
 
 
-app = FastAPI(title="本机照片搜索", docs_url=None, redoc_url=None, lifespan=_lifespan)
+app = FastAPI(title="Aperdex · 本地照片检索", docs_url=None, redoc_url=None, lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -385,7 +387,7 @@ def test_frontend_title_and_zero_technical_jargon() -> None:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
-    assert "<title>本机照片搜索</title>" in html
+    assert "<title>Aperdex · 本地照片检索</title>" in html
 
     banned = (
         "ONNX",
@@ -417,7 +419,7 @@ def test_live_server_endpoints_and_e_drive_index() -> None:
     with TestClient(app) as client:
         home = client.get("/")
         assert home.status_code == 200
-        assert "<title>本机照片搜索</title>" in home.text
+        assert "<title>Aperdex · 本地照片检索</title>" in home.text
 
         status = client.get("/api/status").json()
         assert status["total_photos"] == idx.total_photos
@@ -781,6 +783,42 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
                 assert needle not in stripped, f"Leaked personal string {needle!r} in {file_path}"
             else:
                 assert needle not in text, f"Leaked personal string {needle!r} in {file_path}"
+
+
+def test_batch_launchers_use_crlf_and_parse_cleanly(tmp_path: Path) -> None:
+    bat_files = sorted(
+        list(ROOT_DIR.glob("*.bat")) + list(ROOT_DIR.glob("*.cmd")),
+        key=lambda p: p.name,
+    )
+    assert any(p.name == "启动照片搜索.bat" for p in bat_files)
+
+    for bat_file in bat_files:
+        raw = bat_file.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), (
+            f"{bat_file.name}: batch launcher must use UTF-8 without BOM"
+        )
+        assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), (
+            f"{bat_file.name}: Windows cmd.exe breaks UTF-8 bat files with LF line endings; "
+            r"convert to CRLF (\r\n)"
+        )
+
+    if sys.platform == "win32":
+        launcher = ROOT_DIR / "启动照片搜索.bat"
+        bat = tmp_path / "启动照片搜索.bat"
+        bat.write_bytes(launcher.read_bytes())
+        res = subprocess.run(
+            ["cmd.exe", "/c", f"chcp 936 >nul && call {bat.name}"],
+            cwd=tmp_path,
+            input=b"\r\n",
+            capture_output=True,
+            timeout=15,
+        )
+        stdout = res.stdout.decode("utf-8", errors="replace")
+        stderr = res.stderr.decode("utf-8", errors="replace")
+        assert stderr.strip() == "", f"cmd.exe stderr was non-empty: {stderr!r}"
+        assert "is not recognized" not in stdout, f"cmd.exe misparsed batch line: {stdout!r}"
+        assert "未检测到本地视觉模型文件" in stdout, f"Unexpected batch output: {stdout!r}"
+
 
 
 

@@ -1,4 +1,4 @@
-# 本地照片智能检索（Local AI Photo & Video Search）
+# Aperdex — 本地照片智能检索
 
 完全离线运行在个人电脑上的本地照片、人物与视频智能检索工具——支持以文搜图、以图找相似、人脸自动聚类、视频按画面跳秒定位、模糊/过暗/过曝/闭眼废片筛查，以及相机原片（如 `.ARW`、`.CR2`、`.NEF`、`.DNG` 等）与 JPEG 同名自动折叠。所有计算与数据完全留在本地，不上传任何照片或隐私信息。
 
@@ -13,9 +13,9 @@
 
 ## 开箱即用（Windows Release 版，推荐普通用户）
 
-1. 前往 [GitHub Releases](../../releases) 下载最新绿色免安装压缩包：
-   - **完整离线包（`win64-full.zip`，推荐）**：已内置全部本地运行环境与基础视觉/人脸模型，解压即可使用，无需联网或配置 Python；
-   - **轻量运行包（`win64-lite.zip`）**：已内置绿色 Python 与硬件加速环境，体积更小，解压后运行 `runtime\python.exe scripts\export_model.py` 与 `runtime\python.exe scripts\download_aux_models.py` 即可补齐模型。
+1. 前往 [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases) 下载最新绿色免安装压缩包：
+   - **完整离线包（`aperdex-*-win64-full.zip`，推荐）**：已内置全部本地运行环境与基础视觉/人脸模型，解压即可使用，无需联网或配置 Python；
+   - **轻量运行包（`aperdex-*-win64-lite.zip`）**：已内置绿色 Python 与硬件加速环境，体积更小，解压后运行 `runtime\python.exe scripts\export_model.py` 与 `runtime\python.exe scripts\download_aux_models.py` 即可补齐模型。
 2. 解压后直接双击根目录下的 `启动照片搜索.bat`，会自动在默认浏览器打开 `http://127.0.0.1:8765`。
 3. 首次打开点击「选择照片文件夹」或右上角「+ 添加文件夹」，等待后台整理完毕即可开始检索。
 
