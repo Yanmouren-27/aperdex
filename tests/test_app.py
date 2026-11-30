@@ -993,6 +993,144 @@ def test_hybrid_search_filters_time_person_filename_and_cuts_noise(tmp_path: Pat
     assert res_person_sem[0]["id"] == 1
 
 
+def test_ocr_search_boost_and_cutoff_bypass(tmp_path: Path) -> None:
+    import sqlite3
+    import struct
+
+    class _Dim512Engine:
+        def encode_query(self, query: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            vec[0] = 1.0
+            return vec
+
+        def encode_text(self, query: str) -> np.ndarray:
+            return self.encode_query(query)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_Dim512Engine(),
+    )
+
+    def _pack(v: np.ndarray) -> bytes:
+        n = float(np.linalg.norm(v))
+        uv = (v / n).astype(np.float32) if n > 0 else v.astype(np.float32)
+        return struct.pack(f"<{len(uv)}f", *uv.tolist())
+
+    rng = np.random.default_rng(11)
+    bg = np.zeros(512, dtype=np.float32)
+    bg[3] = 0.98
+    bg[0] = 0.15
+
+    with sqlite3.connect(idx.db_path) as conn:
+        for i in range(40):
+            pid = i + 1
+            if i == 0:
+                # High visual match without OCR text.
+                v = np.zeros(512, dtype=np.float32)
+                v[0] = 0.36
+                v[2] = 0.93
+                fname = "CAT_TOP.JPG"
+            elif i == 39:
+                # Visually orthogonal screenshot, but carries OCR text.
+                v = np.zeros(512, dtype=np.float32)
+                v[99] = 1.0
+                fname = "SCREENSHOT_NOTE.PNG"
+            else:
+                v = bg + rng.normal(0, 0.01, size=512).astype(np.float32)
+                fname = f"IMG_{i:03d}.JPG"
+            conn.execute(
+                """
+                INSERT INTO photos(
+                    id, path, folder, album_name, filename, ext,
+                    mtime_ns, size_bytes, width, height, taken_at, embedding
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    rf"D:\Screenshots\{fname}",
+                    r"D:\Screenshots",
+                    "Screenshots",
+                    fname,
+                    Path(fname).suffix.lower(),
+                    pid,
+                    12000 + pid,
+                    120 + pid,
+                    100,
+                    "2026-03-01 12:00:00",
+                    _pack(v),
+                ),
+            )
+        conn.execute(
+            "INSERT INTO photo_ocr(photo_id, mtime_ns, ocr_text) VALUES (40, 40, ?)",
+            ("会议纪要 报销发票 2026 INV202605",),
+        )
+        conn.commit()
+
+    idx.reload_memory_index()
+    assert idx.total_ocr_photos == 1
+    eng = _Dim512Engine()
+
+    res_phrase = idx.search_photos("报销发票", eng, limit=20)
+    assert len(res_phrase) >= 1
+    assert res_phrase[0]["id"] == 40
+    assert res_phrase[0]["match_pct"] >= 96
+    assert "报销发票" in res_phrase[0]["ocr_text"]
+
+    res_code = idx.search_photos("INV202605", eng, limit=20)
+    assert len(res_code) == 1
+    assert res_code[0]["id"] == 40
+    assert res_code[0]["match_pct"] == 99
+
+
+def test_real_local_ocr_analyzer_reads_chinese_and_english_screenshot(
+    tmp_path: Path,
+) -> None:
+    import pytest
+    from PIL import ImageDraw, ImageFont
+
+    from app.ocr_analyzer import LocalOcrAnalyzer
+
+    ocr = LocalOcrAnalyzer()
+    font_path = Path(r"C:\Windows\Fonts\msyh.ttc")
+    if not ocr.available or not font_path.exists():
+        pytest.skip("Local PP-OCRv4 models or Windows CJK font not present")
+
+    album_dir = tmp_path / "screenshots"
+    album_dir.mkdir(parents=True, exist_ok=True)
+    shot_path = album_dir / "invoice_note.png"
+
+    img = Image.new("RGB", (900, 380), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(str(font_path), 36)
+    draw.text((40, 40), "Aperdex 会议纪要", fill=(20, 24, 32), font=font)
+    draw.text((40, 140), "报销发票抬头 星辰科技 INV202605", fill=(20, 24, 32), font=font)
+    img.save(shot_path)
+
+    class _RealOcrSearchEngine(_StubEngine):
+        def encode_text(self, query: str) -> np.ndarray:
+            vec = np.zeros(16, dtype=np.float32)
+            vec[0] = 1.0
+            return vec
+
+    search_eng = _RealOcrSearchEngine()
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=search_eng,
+        ocr_analyzer=ocr,
+    )
+    stats = idx.sync_folders([album_dir], analyze_photos=False, index_videos=False, index_ocr=True)
+    assert stats["ocr_analyzed"] == 1
+    assert stats["total_ocr_photos"] == 1
+
+    hits = idx.search_photos("星辰科技", search_eng, limit=10)
+    assert len(hits) == 1
+    assert hits[0]["filename"] == "invoice_note.png"
+    assert "星辰科技" in hits[0]["ocr_text"]
+
+
+
 
 
 

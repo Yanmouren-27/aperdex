@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from app.face_analyzer import FaceAnalyzer
 from app.indexer import PhotoIndexer, normalize_dir_path
 from app.npu_engine import NpuClipEngine, list_device_options
+from app.ocr_analyzer import LocalOcrAnalyzer
 from app.raw_utils import RAW_IMAGE_EXTS, load_preview_jpeg_bytes
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -35,11 +36,21 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
+_ocr_analyzer: Optional[LocalOcrAnalyzer] = None
 _indexer: Optional[PhotoIndexer] = None
 _custom_switched = False
 _engine_lock = threading.Lock()
 _bg_executor = ThreadPoolExecutor(max_workers=1)
 _benchmark_lock = threading.Lock()
+
+
+def get_ocr_analyzer() -> Optional[LocalOcrAnalyzer]:
+    global _ocr_analyzer
+    if _ocr_analyzer is None:
+        cand = LocalOcrAnalyzer()
+        if cand.available:
+            _ocr_analyzer = cand
+    return _ocr_analyzer
 
 
 def get_indexer() -> PhotoIndexer:
@@ -50,6 +61,7 @@ def get_indexer() -> PhotoIndexer:
             thumbs_dir=THUMBS_DIR,
             faces_dir=FACES_DIR,
             video_thumbs_dir=VIDEO_THUMBS_DIR,
+            ocr_analyzer=get_ocr_analyzer(),
         )
     return _indexer
 
@@ -101,6 +113,8 @@ def get_engine() -> NpuClipEngine:
                 _face_analyzer = new_face
             idx.engine = _engine
             idx.face_analyzer = _face_analyzer
+            if idx.ocr_analyzer is None:
+                idx.ocr_analyzer = get_ocr_analyzer()
         return _engine
 
 
@@ -139,8 +153,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 _engine.close()
                 _engine = None
             _face_analyzer = None
+            _ocr_analyzer = None
             idx.engine = None
             idx.face_analyzer = None
+            idx.ocr_analyzer = None
 
 
 app = FastAPI(title="Aperdex · 本地照片检索", docs_url=None, redoc_url=None, lifespan=_lifespan)
@@ -210,6 +226,7 @@ def api_status() -> dict[str, Any]:
         "total_videos": idx.total_videos,
         "total_people": idx.total_people,
         "total_flaws": idx.total_flaws,
+        "total_ocr_photos": idx.total_ocr_photos,
         "folders": idx.get_folders(),
         "indexing": idx.get_progress(),
         "benchmark": bench,

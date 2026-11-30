@@ -134,6 +134,33 @@ def _calibrated_match_pct(
     blended = 0.45 * z_pct + 0.55 * raw_pct + min(18.0, lex_boost * 100.0)
     return max(1, min(99, int(round(blended))))
 
+
+def _ocr_boost(ocr_text: str, parsed: ParsedQuery) -> tuple[float, bool]:
+    """Match recognized photo OCR text against full query phrase, codes, and keywords."""
+    if not ocr_text:
+        return 0.0, False
+    norm_ocr = " ".join(ocr_text.lower().split())
+    compact_ocr = norm_ocr.replace(" ", "")
+
+    sem_phrase = " ".join(parsed.semantic_text.lower().split())
+    if len(sem_phrase) >= 2 and (
+        sem_phrase in norm_ocr or sem_phrase.replace(" ", "") in compact_ocr
+    ):
+        return 0.38, True
+
+    for code in parsed.exact_code_terms:
+        if not code.startswith(".") and code != "raw" and code in compact_ocr:
+            return 0.38, True
+
+    hits = 0
+    for term in parsed.lexical_terms:
+        low = term.lower()
+        if low in norm_ocr or low.replace(" ", "") in compact_ocr:
+            hits += 1
+    if hits > 0:
+        return min(0.30, hits * 0.14), False
+    return 0.0, False
+
 SKIP_DIR_NAMES = frozenset(
     {
         "$recycle.bin",
@@ -221,6 +248,7 @@ class PhotoIndexer:
         faces_dir: Optional[Path] = None,
         video_thumbs_dir: Optional[Path] = None,
         face_analyzer: Optional[Any] = None,
+        ocr_analyzer: Optional[Any] = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.thumbs_dir = Path(thumbs_dir)
@@ -232,6 +260,7 @@ class PhotoIndexer:
         )
         self.engine = engine
         self.face_analyzer = face_analyzer
+        self.ocr_analyzer = ocr_analyzer
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -254,6 +283,7 @@ class PhotoIndexer:
         self._person_to_photo_ids: dict[int, set[int]] = {}
         self._photo_to_people: dict[int, list[dict[str, Any]]] = {}
         self._photo_to_flaw: dict[int, dict[str, Any]] = {}
+        self._photo_to_ocr: dict[int, str] = {}
 
         self._videos: list[dict[str, Any]] = []
         self._video_by_id: dict[int, dict[str, Any]] = {}
@@ -374,6 +404,11 @@ class PhotoIndexer:
                     embedding BLOB NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_vframes_video ON video_frames(video_id);
+                CREATE TABLE IF NOT EXISTS photo_ocr (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    ocr_text TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
             conn.commit()
@@ -451,6 +486,7 @@ class PhotoIndexer:
                 conn.execute(
                     f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", removed_pids
                 )
+                conn.execute(f"DELETE FROM photo_ocr WHERE photo_id IN ({ph})", removed_pids)
                 conn.execute("DELETE FROM photos WHERE folder = ?", (norm,))
 
             vid_rows = conn.execute("SELECT id FROM videos WHERE folder = ?", (norm,)).fetchall()
@@ -511,6 +547,9 @@ class PhotoIndexer:
                 FROM photo_flaws
                 WHERE dismissed = 0
                 """
+            ).fetchall()
+            ocr_rows = conn.execute(
+                "SELECT photo_id, ocr_text FROM photo_ocr WHERE ocr_text != ''"
             ).fetchall()
             video_rows = conn.execute(
                 """
@@ -619,6 +658,9 @@ class PhotoIndexer:
             }
             for fl in flaw_rows
         }
+        photo_to_ocr: dict[int, str] = {
+            int(oc["photo_id"]): str(oc["ocr_text"]) for oc in ocr_rows
+        }
 
         videos: list[dict[str, Any]] = []
         video_by_id: dict[int, dict[str, Any]] = {}
@@ -699,6 +741,7 @@ class PhotoIndexer:
             self._person_to_photo_ids = person_to_photo_ids
             self._photo_to_people = photo_to_people
             self._photo_to_flaw = photo_to_flaw
+            self._photo_to_ocr = photo_to_ocr
             self._videos = videos
             self._video_by_id = video_by_id
             self._video_dedup_sigs = video_dedup_sigs
@@ -718,6 +761,7 @@ class PhotoIndexer:
             **photo,
             "people": list(self._photo_to_people.get(pid, ())),
             "flaw": self._photo_to_flaw.get(pid),
+            "ocr_text": self._photo_to_ocr.get(pid, "")[:240],
         }
 
     def get_photo(self, photo_id: int) -> Optional[dict[str, Any]]:
@@ -768,6 +812,11 @@ class PhotoIndexer:
             return cnt
 
     @property
+    def total_ocr_photos(self) -> int:
+        with self._mem_lock:
+            return len(self._photo_to_ocr)
+
+    @property
     def avg_image_ms(self) -> float:
         with self._mem_lock:
             return self._avg_image_ms
@@ -802,6 +851,7 @@ class PhotoIndexer:
         progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
         analyze_photos: bool = True,
         index_videos: bool = True,
+        index_ocr: bool = True,
     ) -> dict[str, Any]:
         """Incrementally index photos, face clusters, quality flaws, and video keyframes."""
         if self.engine is None:
@@ -865,6 +915,7 @@ class PhotoIndexer:
                     conn.execute(
                         f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", deleted_ids
                     )
+                    conn.execute(f"DELETE FROM photo_ocr WHERE photo_id IN ({ph})", deleted_ids)
                     conn.executemany("DELETE FROM photos WHERE id = ?", [(i,) for i in deleted_ids])
                     conn.commit()
                 for pid in deleted_ids:
@@ -1026,6 +1077,14 @@ class PhotoIndexer:
             ):
                 video_stats = self.sync_videos(target_folders)
 
+            ocr_analyzed = 0
+            if (
+                index_ocr
+                and self.ocr_analyzer is not None
+                and getattr(self.ocr_analyzer, "available", True)
+            ):
+                ocr_analyzed = self.analyze_pending_ocr(progress_cb=progress_cb)
+
             self.reload_memory_index()
             with self._progress_lock:
                 self._progress["indexing"] = False
@@ -1035,6 +1094,8 @@ class PhotoIndexer:
                 "skipped": skipped_count,
                 "deleted": len(deleted_ids),
                 "analyzed": analyzed_count,
+                "ocr_analyzed": ocr_analyzed,
+                "total_ocr_photos": self.total_ocr_photos,
                 "videos_indexed": video_stats["indexed"],
                 "videos_deleted": video_stats["deleted"],
                 "total_photos": self.total_photos,
@@ -1223,6 +1284,94 @@ class PhotoIndexer:
             self.recluster_faces()
         else:
             self.reload_memory_index()
+        return analyzed
+
+    def _commit_ocr_batch(self, batch: list[tuple[int, int, str]]) -> None:
+        if not batch:
+            return
+        with self._db_lock, self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO photo_ocr (photo_id, mtime_ns, ocr_text) VALUES (?, ?, ?)
+                ON CONFLICT(photo_id) DO UPDATE SET
+                    mtime_ns = excluded.mtime_ns,
+                    ocr_text = excluded.ocr_text
+                """,
+                batch,
+            )
+            conn.commit()
+
+    def analyze_pending_ocr(
+        self,
+        progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
+        max_items: Optional[int] = None,
+    ) -> int:
+        """Incrementally extract offline OCR text for photos missing current-mtime OCR."""
+        if self.ocr_analyzer is None or not getattr(self.ocr_analyzer, "available", True):
+            return 0
+
+        with self._db_lock, self._connect() as conn:
+            sql = """
+                SELECT p.id, p.path, p.album_name, p.mtime_ns
+                FROM photos p
+                LEFT JOIN photo_ocr o ON o.photo_id = p.id
+                WHERE o.photo_id IS NULL OR o.mtime_ns != p.mtime_ns
+                ORDER BY p.taken_at DESC, p.id DESC
+            """
+            if max_items is not None and max_items > 0:
+                pending_rows = conn.execute(f"{sql} LIMIT ?", (int(max_items),)).fetchall()
+            else:
+                pending_rows = conn.execute(sql).fetchall()
+
+        total = len(pending_rows)
+        if total == 0:
+            return 0
+
+        t_start = time.perf_counter()
+        analyzed = 0
+        pending_batch: list[tuple[int, int, str]] = []
+
+        for step_idx, row in enumerate(pending_rows, start=1):
+            pid = int(row["id"])
+            mtime_ns = int(row["mtime_ns"])
+            album = str(row["album_name"] or "相册")
+            ocr_text = ""
+
+            try:
+                src = Path(row["path"])
+                if src.exists():
+                    loaded, _ = load_photo_and_meta(src, max_decode_edge=1280)
+                    ocr_text = str(self.ocr_analyzer.extract_text(loaded) or "").strip()
+            except Exception:
+                ocr_text = ""
+
+            pending_batch.append((pid, mtime_ns, ocr_text))
+            analyzed += 1
+
+            if len(pending_batch) >= 16 or step_idx == total:
+                self._commit_ocr_batch(pending_batch)
+                pending_batch.clear()
+
+            if step_idx % 64 == 0 and step_idx < total:
+                self.reload_memory_index()
+
+            elapsed = max(0.05, time.perf_counter() - t_start)
+            speed = step_idx / elapsed
+            with self._progress_lock:
+                self._progress.update(
+                    {
+                        "indexing": step_idx < total,
+                        "current_album": f"识别文字「{album}」",
+                        "processed": step_idx,
+                        "total": total,
+                        "speed_per_sec": round(speed, 1),
+                        "eta_seconds": int((total - step_idx) / speed) if speed > 0 else 0,
+                    }
+                )
+            if progress_cb is not None and (step_idx % 50 == 0 or step_idx == total):
+                progress_cb(self.get_progress())
+
+        self.reload_memory_index()
         return analyzed
 
     def recluster_faces(self) -> int:
@@ -1761,13 +1910,18 @@ class PhotoIndexer:
                 for orig_idx in candidate_indices:
                     p = self._photos[orig_idx]
                     boost, exact_hit = _lexical_boost(p, parsed)
-                    if boost > 0.0:
-                        lex_hits.append((exact_hit, boost, p["taken_at"], orig_idx))
+                    ocr_boost, ocr_exact = _ocr_boost(
+                        self._photo_to_ocr.get(p["id"], ""), parsed
+                    )
+                    total_boost = boost + ocr_boost
+                    is_exact = exact_hit or ocr_exact
+                    if total_boost > 0.0:
+                        lex_hits.append((is_exact, total_boost, p["taken_at"], orig_idx))
                 if lex_hits:
                     lex_hits.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
                     results = []
                     seen_sigs = set()
-                    for exact_hit, _boost, _taken, orig_idx in lex_hits:
+                    for is_exact, _boost, _taken, orig_idx in lex_hits:
                         sig = self._dedup_sigs[orig_idx]
                         if sig in seen_sigs:
                             continue
@@ -1776,7 +1930,7 @@ class PhotoIndexer:
                             {
                                 **self._enrich_photo(self._photos[orig_idx]),
                                 "score": None,
-                                "match_pct": 99 if exact_hit else 90,
+                                "match_pct": 99 if is_exact else 90,
                             }
                         )
                         if len(results) >= limit:
@@ -1802,26 +1956,29 @@ class PhotoIndexer:
             for pos, orig_idx in enumerate(candidate_indices):
                 p = self._photos[orig_idx]
                 raw_sim = float(raw_scores[pos])
-                lex_boost, exact_hit = _lexical_boost(p, parsed)
+                lex_boost, lex_exact = _lexical_boost(p, parsed)
+                ocr_boost, ocr_exact = _ocr_boost(self._photo_to_ocr.get(p["id"], ""), parsed)
+                total_lex = lex_boost + ocr_boost
+                exact_hit = lex_exact or ocr_exact
                 season_boost = 0.0
                 if soft_season:
                     _, month = _extract_ym(p["taken_at"])
                     if month is not None and month in parsed.season_months:
                         season_boost = 0.025
 
-                if lex_boost <= 0.0:
+                if total_lex <= 0.0:
                     if no_visual_match:
                         continue
                     if adaptive and raw_sim < cutoff:
                         continue
 
-                fused = raw_sim + lex_boost + season_boost
-                scored.append((fused, raw_sim, lex_boost, exact_hit, orig_idx))
+                fused = raw_sim + total_lex + season_boost
+                scored.append((fused, raw_sim, total_lex, exact_hit, orig_idx))
 
             scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
             results = []
             seen_sigs = set()
-            for _fused, raw_sim, lex_boost, exact_hit, orig_idx in scored:
+            for _fused, raw_sim, total_lex, exact_hit, orig_idx in scored:
                 sig = self._dedup_sigs[orig_idx]
                 if sig in seen_sigs:
                     continue
@@ -1836,7 +1993,7 @@ class PhotoIndexer:
                             std,
                             adaptive,
                             exact_hit=exact_hit,
-                            lex_boost=lex_boost,
+                            lex_boost=total_lex,
                         ),
                     }
                 )

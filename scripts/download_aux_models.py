@@ -26,6 +26,16 @@ MODEL_SPECS = [
         "public-data/insightface",
         "models/buffalo_l/2d106det.onnx",
     ),
+    (
+        "ocr_det_v4.onnx",
+        "SWHL/RapidOCR",
+        "PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+    ),
+    (
+        "ocr_rec_v4.onnx",
+        "SWHL/RapidOCR",
+        "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
+    ),
 ]
 
 

@@ -36,6 +36,8 @@ CORE_MODEL_FILES = [
     "face_det_yunet.onnx",
     "face_rec_arcface.onnx",
     "face_landmark_106.onnx",
+    "ocr_det_v4.onnx",
+    "ocr_rec_v4.onnx",
 ]
 
 
@@ -213,7 +215,7 @@ def build_release(version: str, reuse_runtime: bool = False) -> tuple[Path, Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build portable Windows Release zips")
-    parser.add_argument("--version", default="v1.0.1", help="Release tag (e.g. v1.0.1)")
+    parser.add_argument("--version", default="v1.1.0", help="Release tag (e.g. v1.1.0)")
     parser.add_argument(
         "--reuse-runtime",
         action="store_true",
