@@ -215,7 +215,7 @@ def build_release(version: str, reuse_runtime: bool = False) -> tuple[Path, Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build portable Windows Release zips")
-    parser.add_argument("--version", default="v1.1.1", help="Release tag (e.g. v1.1.1)")
+    parser.add_argument("--version", default="v1.1.2", help="Release tag (e.g. v1.1.2)")
     parser.add_argument(
         "--reuse-runtime",
         action="store_true",

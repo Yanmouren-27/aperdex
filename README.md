@@ -66,7 +66,7 @@ python -m venv .venv
 5. 构建绿色免安装 Release 压缩包与运行本地检查：
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\build_release.py --version v1.1.1
+.\.venv\Scripts\python.exe scripts\build_release.py --version v1.1.2
 .\.venv\Scripts\ruff.exe check app scripts tests
 .\.venv\Scripts\pytest.exe -q
 ```

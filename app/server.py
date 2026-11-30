@@ -521,16 +521,45 @@ def _build_windows_folder_picker_ps(output_file: str) -> str:
         "$ProgressPreference = 'SilentlyContinue'\n"
         "Add-Type -AssemblyName System.Windows.Forms\n"
         "Add-Type -AssemblyName System.Drawing\n"
+        'Add-Type @"\n'
+        "using System;\n"
+        "using System.Runtime.InteropServices;\n"
+        "public static class WinFg {\n"
+        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();\n'
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId('
+        "IntPtr hWnd, out uint pid);\n"
+        '    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();\n'
+        '    [DllImport("user32.dll")] public static extern bool AttachThreadInput('
+        "uint idAttach, uint idAttachTo, bool fAttach);\n"
+        '    [DllImport("user32.dll")] public static extern bool SetForegroundWindow('
+        "IntPtr hWnd);\n"
+        '    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);\n'
+        '    [DllImport("user32.dll")] public static extern bool SetWindowPos('
+        "IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);\n"
+        "    public static void ForceFront(IntPtr hWnd) {\n"
+        "        IntPtr fg = GetForegroundWindow();\n"
+        "        uint dummy;\n"
+        "        uint fgTid = GetWindowThreadProcessId(fg, out dummy);\n"
+        "        uint curTid = GetCurrentThreadId();\n"
+        "        if (fgTid != 0 && fgTid != curTid) { AttachThreadInput(curTid, fgTid, true); }\n"
+        "        SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);\n"
+        "        BringWindowToTop(hWnd);\n"
+        "        SetForegroundWindow(hWnd);\n"
+        "        if (fgTid != 0 && fgTid != curTid) { AttachThreadInput(curTid, fgTid, false); }\n"
+        "    }\n"
+        "}\n"
+        '"@\n'
         "[System.Windows.Forms.Application]::EnableVisualStyles()\n"
         "$f = New-Object System.Windows.Forms.Form\n"
         "$f.TopMost = $true\n"
-        "$f.ShowInTaskbar = $false\n"
+        "$f.ShowInTaskbar = $true\n"
+        "$f.Text = '选择照片文件夹'\n"
         "$f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None\n"
         "$f.Size = New-Object System.Drawing.Size(1, 1)\n"
         "$f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen\n"
-        "$f.Opacity = 0\n"
+        "$f.Opacity = 0.01\n"
         "$f.Show()\n"
-        "$f.Activate()\n"
+        "[WinFg]::ForceFront($f.Handle)\n"
         "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
         "$d.Description = '选择要加入搜索的照片文件夹'\n"
         "try {\n"
@@ -563,8 +592,6 @@ def _pick_folder_dialog() -> Optional[str]:
                         "-NoProfile",
                         "-NonInteractive",
                         "-STA",
-                        "-WindowStyle",
-                        "Hidden",
                         "-EncodedCommand",
                         encoded,
                     ],
@@ -610,9 +637,12 @@ def _pick_folder_dialog() -> Optional[str]:
 
 @app.post("/api/folders/add")
 def api_folders_add(req: FolderRequest) -> dict[str, Any]:
-    target = Path(req.folder)
+    raw = req.folder.strip().strip('"').strip("'")
+    if not raw:
+        raise HTTPException(status_code=400, detail="请输入有效的文件夹路径")
+    target = Path(raw)
     if not target.exists() or not target.is_dir():
-        raise HTTPException(status_code=400, detail="文件夹不存在")
+        raise HTTPException(status_code=400, detail="文件夹不存在或无法访问")
     idx = get_indexer()
     norm = idx.register_folder(target)
     _bg_executor.submit(_run_sync_in_bg, [norm])

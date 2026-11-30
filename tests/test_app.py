@@ -1163,8 +1163,6 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
                 "-NoProfile",
                 "-NonInteractive",
                 "-STA",
-                "-WindowStyle",
-                "Hidden",
                 "-EncodedCommand",
                 encoded,
             ],
@@ -1190,6 +1188,7 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
     monkeypatch.setattr(srv._bg_executor, "submit", lambda *_args, **_kw: None)
 
     def _fake_run(cmd, **_kwargs):
+        assert "-WindowStyle" not in cmd
         decoded = base64.b64decode(cmd[-1]).decode("utf-16le")
         first_line = decoded.splitlines()[0]
         target_out = first_line.split("'", 2)[1].replace("''", "'")
@@ -1214,6 +1213,20 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
         timeout_resp = client.post("/api/folders/pick")
         assert timeout_resp.status_code == 200
         assert timeout_resp.json() == {"cancelled": True}
+
+        add_quoted = client.post("/api/folders/add", json={"folder": f'"{picked_dir}"'})
+        assert add_quoted.status_code == 200
+        assert add_quoted.json()["name"] == "我的照片相册"
+
+        add_missing = client.post(
+            "/api/folders/add", json={"folder": str(tmp_path / "nonexistent_dir_xyz")}
+        )
+        assert add_missing.status_code == 400
+
+        home_html = client.get("/").text
+        assert 'id="addFolderModal"' in home_html
+        assert 'id="btnBrowseFolder"' in home_html
+        assert 'id="folderPathInput"' in home_html
 
     srv._indexer = orig_idx
 
