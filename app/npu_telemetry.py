@@ -142,6 +142,7 @@ class NpuTelemetry:
                 ],
                 capture_output=True,
                 text=True,
+                errors="replace",
                 creationflags=_NO_WINDOW,
                 timeout=10,
             )

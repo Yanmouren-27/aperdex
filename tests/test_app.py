@@ -1130,6 +1130,95 @@ def test_real_local_ocr_analyzer_reads_chinese_and_english_screenshot(
     assert "星辰科技" in hits[0]["ocr_text"]
 
 
+def test_windows_folder_picker_script_and_gbk_stderr_safety(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import base64
+    import shutil
+
+    import app.server as srv
+
+    out_txt = tmp_path / "picked.txt"
+    ps_script = srv._build_windows_folder_picker_ps(str(out_txt))
+    assert "UseDescriptionForTitle" not in ps_script
+
+    if sys.platform == "win32":
+        old_cond = (
+            "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK "
+            "-and $d.SelectedPath)"
+        )
+        dry_script = ps_script.replace(
+            old_cond,
+            "$d.SelectedPath = 'C:\\照片测试\\2026旅行'; if ($true)",
+        )
+        encoded = base64.b64encode(dry_script.encode("utf-16le")).decode("ascii")
+        ps_exe = (
+            shutil.which("powershell.exe")
+            or shutil.which("powershell")
+            or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        )
+        proc = subprocess.run(
+            [
+                ps_exe,
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                encoded,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=20,
+        )
+        assert proc.returncode == 0
+        assert proc.stderr == b"", f"PowerShell stderr not empty: {proc.stderr!r}"
+        assert out_txt.read_text(encoding="utf-8-sig").strip() == r"C:\照片测试\2026旅行"
+
+    picked_dir = tmp_path / "我的照片相册"
+    picked_dir.mkdir(parents=True, exist_ok=True)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    monkeypatch.setattr(srv.sys, "platform", "win32")
+    monkeypatch.setattr(srv._bg_executor, "submit", lambda *_args, **_kw: None)
+
+    def _fake_run(cmd, **_kwargs):
+        decoded = base64.b64decode(cmd[-1]).decode("utf-16le")
+        first_line = decoded.splitlines()[0]
+        target_out = first_line.split("'", 2)[1].replace("''", "'")
+        Path(target_out).write_text(str(picked_dir), encoding="utf-8")
+        return subprocess.CompletedProcess(
+            cmd, 0, b"", "错误：非致命提示字节".encode("gbk")
+        )
+
+    monkeypatch.setattr(srv.subprocess, "run", _fake_run)
+    with TestClient(app) as client:
+        resp = client.post("/api/folders/pick")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["cancelled"] is False
+        assert body["name"] == "我的照片相册"
+        assert any(f["folder"] == body["folder"] for f in idx.get_folders())
+
+        def _fake_timeout(cmd, **_kwargs):
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=300)
+
+        monkeypatch.setattr(srv.subprocess, "run", _fake_timeout)
+        timeout_resp = client.post("/api/folders/pick")
+        assert timeout_resp.status_code == 200
+        assert timeout_resp.json() == {"cancelled": True}
+
+    srv._indexer = orig_idx
+
+
+
 
 
 

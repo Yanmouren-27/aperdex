@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -493,16 +496,115 @@ def api_flaw_dismiss(photo_id: int) -> dict[str, int]:
 
 
 def _run_sync_in_bg(folders: Optional[list[str]] = None) -> None:
-    eng = get_engine()
     idx = get_indexer()
-    idx.engine = eng
-    if idx.face_analyzer is None:
-        try:
-            idx.face_analyzer = get_face_analyzer()
-        except Exception:
-            pass
-    idx.sync_folders(folders)
-    _persist_npu_counter()
+    try:
+        eng = get_engine()
+        idx.engine = eng
+        if idx.face_analyzer is None:
+            try:
+                idx.face_analyzer = get_face_analyzer()
+            except Exception:
+                pass
+        idx.sync_folders(folders)
+        _persist_npu_counter()
+    except Exception as exc:
+        with idx._progress_lock:
+            idx._progress["indexing"] = False
+            idx._progress["last_error"] = str(exc)[:160]
+
+
+def _build_windows_folder_picker_ps(output_file: str) -> str:
+    escaped = output_file.replace("'", "''")
+    return (
+        "$outFile = '" + escaped + "'\n"
+        "$ProgressPreference = 'SilentlyContinue'\n"
+        "Add-Type -AssemblyName System.Windows.Forms\n"
+        "Add-Type -AssemblyName System.Drawing\n"
+        "[System.Windows.Forms.Application]::EnableVisualStyles()\n"
+        "$f = New-Object System.Windows.Forms.Form\n"
+        "$f.TopMost = $true\n"
+        "$f.ShowInTaskbar = $false\n"
+        "$f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None\n"
+        "$f.Size = New-Object System.Drawing.Size(1, 1)\n"
+        "$f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen\n"
+        "$f.Opacity = 0\n"
+        "$f.Show()\n"
+        "$f.Activate()\n"
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
+        "$d.Description = '选择要加入搜索的照片文件夹'\n"
+        "try {\n"
+        "    if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK "
+        "-and $d.SelectedPath) {\n"
+        "        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n"
+        "        [System.IO.File]::WriteAllText($outFile, $d.SelectedPath, $utf8NoBom)\n"
+        "    }\n"
+        "} finally {\n"
+        "    $f.Dispose()\n"
+        "}\n"
+    )
+
+
+def _pick_folder_dialog() -> Optional[str]:
+    if sys.platform == "win32":
+        ps_exe = (
+            shutil.which("powershell.exe")
+            or shutil.which("powershell")
+            or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_file = Path(tmp_dir) / "picked_folder.txt"
+            ps_script = _build_windows_folder_picker_ps(str(out_file))
+            encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            try:
+                subprocess.run(
+                    [
+                        ps_exe,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-STA",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-EncodedCommand",
+                        encoded,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    creationflags=_NO_WINDOW,
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                return None
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=500, detail=f"无法打开系统文件夹选择窗口：{exc}"
+                ) from exc
+            if out_file.exists():
+                return out_file.read_text(encoding="utf-8-sig").strip() or None
+            return None
+
+    script = (
+        "import tkinter as tk; from tkinter import filedialog; "
+        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+        "path = filedialog.askdirectory(mustexist=True, title='选择要加入搜索的照片文件夹'); "
+        "print(path or '', end='')"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WINDOW,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail=f"无法打开系统文件夹选择窗口：{exc}"
+        ) from exc
+    return proc.stdout.strip() or None
 
 
 @app.post("/api/folders/add")
@@ -525,46 +627,14 @@ def api_folders_remove(req: FolderRequest) -> dict[str, Any]:
 
 @app.post("/api/folders/pick")
 def api_folders_pick() -> dict[str, Any]:
-    if sys.platform == "win32":
-        ps_script = (
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$f = New-Object System.Windows.Forms.Form; "
-            "$f.TopMost = $true; $f.StartPosition = 'Manual'; $f.Location = '-32000,-32000'; "
-            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$d.Description = '选择要加入搜索的照片文件夹'; "
-            "$d.UseDescriptionForTitle = $true; "
-            "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) "
-            "{ [Console]::Write($d.SelectedPath) }; "
-            "$f.Dispose()"
-        )
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            creationflags=_NO_WINDOW,
-            timeout=180,
-        )
-    else:
-        script = (
-            "import tkinter as tk; from tkinter import filedialog; "
-            "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
-            "path = filedialog.askdirectory(mustexist=True, title='选择要加入搜索的照片文件夹'); "
-            "print(path or '', end='')"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            creationflags=_NO_WINDOW,
-            timeout=180,
-        )
-    chosen = proc.stdout.strip()
+    chosen = _pick_folder_dialog()
     if not chosen:
         return {"cancelled": True}
+    target = Path(chosen)
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(status_code=400, detail="所选文件夹不存在或无法访问")
     idx = get_indexer()
-    norm = idx.register_folder(chosen)
+    norm = idx.register_folder(target)
     _bg_executor.submit(_run_sync_in_bg, [norm])
     return {"cancelled": False, "folder": norm, "name": Path(norm).name or norm}
 

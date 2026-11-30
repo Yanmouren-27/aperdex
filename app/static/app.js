@@ -182,7 +182,16 @@
     const resp = await fetch(url, options);
     if (!resp.ok) {
       const text = await resp.text();
-      throw new Error(text || `请求失败 (${resp.status})`);
+      let msg = text || `请求失败 (${resp.status})`;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed.detail === "string" && parsed.detail) {
+          msg = parsed.detail;
+        }
+      } catch (_err) {
+        // Keep raw fallback message.
+      }
+      throw new Error(msg);
     }
     return resp.json();
   }
