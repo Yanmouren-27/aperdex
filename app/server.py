@@ -244,8 +244,7 @@ def api_search(
         }
 
     eng = get_engine()
-    vec = eng.encode_text(query_text)
-    results = idx.search_by_vector(vec, folder=norm_folder, limit=limit)
+    results = idx.search_photos(query_text, eng, folder=norm_folder, limit=limit)
     return {
         "query": query_text,
         "results": results,
@@ -342,9 +341,12 @@ def api_person_photos(
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
     query_text = q.strip()
-    query_vec = get_engine().encode_text(query_text) if query_text else None
     results = idx.person_photos(
-        person_id=person_id, query_vec=query_vec, folder=norm_folder, limit=limit
+        person_id=person_id,
+        query_text=query_text,
+        engine=get_engine() if query_text else None,
+        folder=norm_folder,
+        limit=limit,
     )
     return {
         "person": person,
@@ -385,8 +387,12 @@ def api_videos_search(
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
     query_text = q.strip()
-    query_vec = get_engine().encode_text(query_text) if query_text else None
-    payload = idx.search_videos(query_vec=query_vec, folder=norm_folder, limit=limit)
+    payload = idx.search_videos(
+        query_text=query_text,
+        engine=get_engine() if query_text else None,
+        folder=norm_folder,
+        limit=limit,
+    )
     return {
         "query": query_text,
         "results": payload["results"],

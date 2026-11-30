@@ -824,5 +824,175 @@ def test_batch_launchers_use_crlf_and_parse_cleanly(tmp_path: Path) -> None:
         assert "未检测到本地视觉模型文件" in stdout, f"Unexpected batch output: {stdout!r}"
 
 
+def test_search_query_parser_time_person_and_prompts() -> None:
+    from datetime import date
+
+    from app.search_query import build_query_prompts, parse_search_query
+
+    people = [{"id": 1, "name": "小明"}, {"id": 2, "name": "小明同学"}, {"id": 3, "name": "Alice"}]
+
+    p1 = parse_search_query("2025年7月 海边 日落", named_people=people, today=date(2026, 5, 1))
+    assert p1.years == frozenset({2025})
+    assert p1.months == frozenset({7})
+    assert p1.semantic_text == "海边 日落"
+
+    p2 = parse_search_query("去年夏天", named_people=people, today=date(2026, 5, 1))
+    assert p2.years == frozenset({2025})
+    assert p2.season_months == frozenset({6, 7, 8})
+    assert p2.semantic_text == "夏天"
+
+    # Camera codes containing 2025 must NOT be misparsed as a year filter.
+    p3 = parse_search_query("DSC02025", named_people=people, today=date(2026, 5, 1))
+    assert p3.years == frozenset()
+    assert "dsc02025" in p3.exact_code_terms
+    assert p3.semantic_text == ""
+
+    # Longest named-person match wins cleanly and is stripped from residual text.
+    p4 = parse_search_query("小明同学 在海边 alice", named_people=people, today=date(2026, 5, 1))
+    assert set(p4.person_ids) == {2, 3}
+    assert 1 not in p4.person_ids
+    assert p4.semantic_text == "海边"
+
+    cn_prompts = dict(build_query_prompts("海边 日落"))
+    assert cn_prompts["海边 日落"] > 1.5
+    assert "一张海边 日落的照片" in cn_prompts
+    assert "海边" in cn_prompts and "日落" in cn_prompts
+
+    en_prompts = dict(build_query_prompts("sunset beach"))
+    assert "a photo of sunset beach" in en_prompts
+    assert "sunset" in en_prompts and "beach" in en_prompts
+
+
+def test_hybrid_search_filters_time_person_filename_and_cuts_noise(tmp_path: Path) -> None:
+    import sqlite3
+    import struct
+
+    class _Dim512Engine:
+        def encode_image(self, pil_img: Image.Image) -> tuple[np.ndarray, float]:
+            vec = np.zeros(512, dtype=np.float32)
+            vec[10] = 1.0
+            return vec, 1.0
+
+        def encode_query(self, query: str) -> np.ndarray:
+            vec = np.zeros(512, dtype=np.float32)
+            if "猫" in query:
+                vec[0] = 1.0
+            else:
+                vec[20] = 1.0
+            return vec
+
+        def encode_text(self, query: str) -> np.ndarray:
+            return self.encode_query(query)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_Dim512Engine(),
+    )
+
+    def _pack(v: np.ndarray) -> bytes:
+        n = float(np.linalg.norm(v))
+        uv = (v / n).astype(np.float32) if n > 0 else v.astype(np.float32)
+        return struct.pack(f"<{len(uv)}f", *uv.tolist())
+
+    rng = np.random.default_rng(42)
+    base_bg = np.zeros(512, dtype=np.float32)
+    base_bg[5] = 0.92
+    base_bg[0] = 0.36
+
+    with sqlite3.connect(idx.db_path) as conn:
+        for i in range(40):
+            pid = i + 1
+            if i in (0, 1, 2):
+                vec = np.zeros(512, dtype=np.float32)
+                vec[0] = 0.95
+                vec[1] = 0.05 * (i + 1)
+                fname = "DSC06931.JPG" if i == 2 else f"CAT_{i}.JPG"
+                taken = "2025-07-29 18:00:00"
+            elif i == 3:
+                # Deliberately unrelated vector (sim < cutoff) in 2024, but named DSC99999.JPG
+                vec = base_bg + rng.normal(0, 0.01, size=512).astype(np.float32)
+                fname = "DSC99999.JPG"
+                taken = "2024-05-01 10:00:00"
+            else:
+                vec = base_bg + rng.normal(0, 0.01, size=512).astype(np.float32)
+                fname = f"BG_{i:03d}.JPG"
+                taken = "2025-07-01 12:00:00" if i % 2 == 0 else "2024-07-01 12:00:00"
+
+            conn.execute(
+                """
+                INSERT INTO photos(
+                    id, path, folder, album_name, filename, ext,
+                    mtime_ns, size_bytes, width, height, taken_at, embedding
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    rf"D:\Photos\{fname}",
+                    r"D:\Photos",
+                    "Photos",
+                    fname,
+                    ".jpg",
+                    pid,
+                    10000 + pid,
+                    100 + pid,
+                    100,
+                    taken,
+                    _pack(vec),
+                ),
+            )
+
+        # Register named person "小明" covering photo 1 and photo 5
+        rep = np.zeros(512, dtype=np.float32)
+        rep[0] = 1.0
+        conn.execute(
+            "INSERT INTO persons(id, name, rep_embedding, cover_face_id, photo_count) "
+            "VALUES (1, '小明', ?, 1, 2)",
+            (_pack(rep),),
+        )
+        conn.execute(
+            "INSERT INTO photo_faces(id, photo_id, person_id, det_score, bbox_json, "
+            "face_size_px, sharpness, is_blink, embedding) "
+            "VALUES (1, 1, 1, 0.99, '[0,0,10,10]', 80.0, 120.0, 0, ?)",
+            (_pack(rep),),
+        )
+        conn.execute(
+            "INSERT INTO photo_faces(id, photo_id, person_id, det_score, bbox_json, "
+            "face_size_px, sharpness, is_blink, embedding) "
+            "VALUES (2, 5, 1, 0.99, '[0,0,10,10]', 80.0, 120.0, 0, ?)",
+            (_pack(rep),),
+        )
+        conn.commit()
+
+    idx.reload_memory_index()
+    eng = _Dim512Engine()
+
+    # 1. Pure year filter returns only 2025 photos (zero 2024 items).
+    res_2025 = idx.search_photos("2025", eng, limit=100)
+    assert len(res_2025) > 0
+    assert all(p["taken_at"].startswith("2025") for p in res_2025)
+
+    # 2. High-dim semantic search ("猫") cuts off all 37 unrelated background photos.
+    res_cat = idx.search_photos("猫", eng, limit=60)
+    assert [p["id"] for p in res_cat] == [1, 2, 3]
+    assert res_cat[0]["match_pct"] >= 90
+
+    # 3. Exact camera code puts DSC99999.JPG first and is NOT cut off by tail threshold.
+    res_code = idx.search_photos("DSC99999", eng, limit=20)
+    assert len(res_code) == 1
+    assert res_code[0]["filename"] == "DSC99999.JPG"
+
+    # 4. Exact filename + semantic keyword promotes DSC06931.JPG to rank #1.
+    res_code_sem = idx.search_photos("dsc06931 猫", eng, limit=20)
+    assert res_code_sem[0]["filename"] == "DSC06931.JPG"
+    assert res_code_sem[0]["match_pct"] >= 96
+
+    # 5. Named person + semantic query restricts to person's photos ranked semantically.
+    res_person_sem = idx.search_photos("小明 猫", eng, limit=20)
+    assert {p["id"] for p in res_person_sem} == {1, 5}
+    assert res_person_sem[0]["id"] == 1
+
+
+
 
 

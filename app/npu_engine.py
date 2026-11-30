@@ -19,6 +19,7 @@ from PIL import Image
 from tokenizers import Tokenizer
 
 from app.npu_telemetry import NpuTelemetry, find_driver_store_dir
+from app.search_query import build_query_prompts
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
@@ -415,6 +416,8 @@ class NpuClipEngine:
         self.telemetry = NpuTelemetry(cache_ttl_s=1.0)
         self._infer_lock = threading.Lock()
         self._bench_lock = threading.Lock()
+        self._query_cache_lock = threading.Lock()
+        self._query_cache: dict[str, np.ndarray] = {}
         self._npu_client: _XrtNpuClient | None = None
         self._bench_state: dict[str, Any] = {
             "running": False,
@@ -683,6 +686,33 @@ class NpuClipEngine:
             else:
                 vec = out[0].astype(np.float32)
         return self._l2_normalize(vec)
+
+    def encode_query(self, query: str) -> np.ndarray:
+        """Encode a search query via weighted prompt ensembling with LRU-style cache."""
+        clean = " ".join(query.strip().split())
+        prompts = build_query_prompts(clean)
+        if not prompts:
+            return self.encode_text(query)
+
+        with self._query_cache_lock:
+            cached = self._query_cache.get(clean)
+            if cached is not None:
+                return cached.copy()
+
+        acc: Optional[np.ndarray] = None
+        for prompt_text, weight in prompts:
+            vec = self.encode_text(prompt_text)
+            weighted = vec.astype(np.float32) * float(weight)
+            acc = weighted if acc is None else (acc + weighted)
+
+        assert acc is not None
+        out = self._l2_normalize(acc.astype(np.float32))
+        with self._query_cache_lock:
+            if len(self._query_cache) >= 128:
+                oldest = next(iter(self._query_cache))
+                self._query_cache.pop(oldest, None)
+            self._query_cache[clean] = out.copy()
+        return out
 
     def run_npu_benchmark(self, seconds: float = 10.0) -> dict[str, Any]:
         """Run continuous pipelined vision inferences while measuring live hardware telemetry."""

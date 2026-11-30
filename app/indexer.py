@@ -20,12 +20,119 @@ from app.face_analyzer import cluster_face_embeddings, save_face_avatar
 from app.npu_engine import preprocess_image
 from app.quality_analyzer import analyze_photo_quality
 from app.raw_utils import RAW_IMAGE_EXTS, STANDARD_IMAGE_EXTS, load_photo_and_meta
+from app.search_query import ParsedQuery, parse_search_query
 from app.video_utils import extract_video_keyframes, scan_folder_videos
 
 MIN_FILE_BYTES = 4096
 MIN_DIMENSION_PX = 80
 THUMB_MAX_EDGE = 480
 _COPY_SUFFIX_RE = re.compile(r"\(\d+\)$")
+
+
+def _encode_query_vec(engine: Any, text: str) -> np.ndarray:
+    fn = getattr(engine, "encode_query", None)
+    vec = fn(text) if callable(fn) else engine.encode_text(text)
+    arr = np.asarray(vec, dtype=np.float32).ravel()
+    norm = float(np.linalg.norm(arr))
+    return (arr / norm) if norm > 0 else arr
+
+
+def _extract_ym(taken_at: str) -> tuple[Optional[int], Optional[int]]:
+    s = str(taken_at or "").strip()
+    if len(s) >= 4 and s[:4].isdigit():
+        year = int(s[:4])
+        month = (
+            int(s[5:7]) if len(s) >= 7 and s[4] in "-/." and s[5:7].isdigit() else None
+        )
+        if month is not None and not (1 <= month <= 12):
+            month = None
+        return year, month
+    return None, None
+
+
+def _matches_time(taken_at: str, parsed: ParsedQuery, *, use_season: bool) -> bool:
+    year, month = _extract_ym(taken_at)
+    if parsed.years and (year is None or year not in parsed.years):
+        return False
+    if parsed.months and (month is None or month not in parsed.months):
+        return False
+    if (
+        use_season
+        and parsed.season_months
+        and (month is None or month not in parsed.season_months)
+    ):
+        return False
+    return True
+
+
+def _lexical_boost(item: dict[str, Any], parsed: ParsedQuery) -> tuple[float, bool]:
+    """Score filename, camera code, extension, and folder/album hits."""
+    if not parsed.exact_code_terms and not parsed.lexical_terms:
+        return 0.0, False
+
+    fname = str(item.get("filename") or "").lower()
+    stem = fname.rsplit(".", 1)[0] if "." in fname else fname
+    ext = str(item.get("ext") or "").lower()
+    folder_low = str(item.get("folder") or "").lower()
+    album_low = str(item.get("album_name") or "").lower()
+    path_low = str(item.get("path") or "").lower()
+
+    code_boost = 0.0
+    exact_hit = False
+    for code in parsed.exact_code_terms:
+        if code.startswith("."):
+            if ext == code:
+                code_boost += 0.25
+        elif code == "raw":
+            if ext in RAW_IMAGE_EXTS:
+                code_boost += 0.25
+        elif code == fname or code == stem or code in fname:
+            code_boost += 0.40
+            exact_hit = True
+
+    text_boost = 0.0
+    for term in parsed.lexical_terms:
+        low = term.lower()
+        if low in fname or low in album_low or low in folder_low or low in path_low:
+            text_boost += 0.06
+
+    return code_boost + min(0.14, text_boost), exact_hit
+
+
+def _compute_adaptive_cutoff(
+    sub_scores: np.ndarray, emb_dim: int, *, min_pool: int = 20
+) -> tuple[float, float, float, bool]:
+    """Compute distribution-aware noise threshold for high-dim semantic spaces."""
+    if emb_dim < 128 or len(sub_scores) < min_pool:
+        return -1.0, 0.0, 1.0, False
+    median = float(np.median(sub_scores))
+    std = max(float(np.std(sub_scores)), 0.008)
+    top_score = float(sub_scores.max())
+    if top_score < 0.37 and top_score < median + 1.8 * std:
+        return top_score + 1.0, median, std, True
+    floor = 0.398 if len(sub_scores) >= 200 else 0.34
+    cutoff = max(floor, median + 1.5 * std, top_score - 0.055)
+    return cutoff, median, std, False
+
+
+def _calibrated_match_pct(
+    score: float,
+    median: float,
+    std: float,
+    adaptive: bool,
+    *,
+    exact_hit: bool = False,
+    lex_boost: float = 0.0,
+) -> int:
+    if exact_hit:
+        return max(96, min(99, int(round(96 + min(3.0, max(0.0, (score - 0.25) * 10.0))))))
+    if not adaptive:
+        return max(1, min(99, int(round(((score - 0.24) / 0.28) * 100))))
+    z = (score - median) / max(std, 0.008)
+    z_pct = 40.0 + (z - 1.5) * 16.0
+    raw_pct = ((score - 0.35) / 0.12) * 100.0
+    blended = 0.45 * z_pct + 0.55 * raw_pct + min(18.0, lex_boost * 100.0)
+    return max(1, min(99, int(round(blended))))
 
 SKIP_DIR_NAMES = frozenset(
     {
@@ -1579,6 +1686,164 @@ class PhotoIndexer:
                     break
             return results
 
+    def search_photos(
+        self,
+        query_text: str,
+        engine: Any,
+        folder: Optional[str] = None,
+        limit: int = 60,
+        person_id_whitelist: Optional[set[int]] = None,
+    ) -> list[dict[str, Any]]:
+        """Hybrid search using parsed time/person filters, lexical boosts, and semantic ranking."""
+        norm_folder = normalize_dir_path(folder) if folder else None
+        parsed = parse_search_query(query_text, named_people=self.list_people())
+
+        with self._mem_lock:
+            if len(self._photos) == 0:
+                return []
+
+            allowed_ids: Optional[set[int]] = (
+                set(person_id_whitelist) if person_id_whitelist is not None else None
+            )
+            if parsed.person_ids:
+                parsed_ids: Optional[set[int]] = None
+                for pid_person in parsed.person_ids:
+                    pid_set = set(self._person_to_photo_ids.get(pid_person, ()))
+                    parsed_ids = pid_set if parsed_ids is None else (parsed_ids & pid_set)
+                matched_person_ids = parsed_ids or set()
+                allowed_ids = (
+                    matched_person_ids
+                    if allowed_ids is None
+                    else (allowed_ids & matched_person_ids)
+                )
+            if allowed_ids is not None and not allowed_ids:
+                return []
+
+            base_indices = [
+                i
+                for i, p in enumerate(self._photos)
+                if (not norm_folder or p["folder"] == norm_folder)
+                and (allowed_ids is None or p["id"] in allowed_ids)
+                and _matches_time(p["taken_at"], parsed, use_season=False)
+            ]
+            if not base_indices:
+                return []
+
+            soft_season = False
+            candidate_indices = base_indices
+            if parsed.season_months:
+                season_indices = [
+                    i
+                    for i in base_indices
+                    if _matches_time(self._photos[i]["taken_at"], parsed, use_season=True)
+                ]
+                if season_indices:
+                    candidate_indices = season_indices
+                else:
+                    soft_season = True
+
+            has_lex = bool(parsed.lexical_terms or parsed.exact_code_terms)
+            if not parsed.semantic_text and not has_lex:
+                results: list[dict[str, Any]] = []
+                seen_sigs: set[tuple[int, int, int, bytes]] = set()
+                for orig_idx in candidate_indices:
+                    sig = self._dedup_sigs[orig_idx]
+                    if sig in seen_sigs:
+                        continue
+                    seen_sigs.add(sig)
+                    results.append({**self._enrich_photo(self._photos[orig_idx]), "score": None})
+                    if len(results) >= limit:
+                        break
+                return results
+
+            if not parsed.semantic_text and has_lex:
+                lex_hits: list[tuple[bool, float, str, int]] = []
+                for orig_idx in candidate_indices:
+                    p = self._photos[orig_idx]
+                    boost, exact_hit = _lexical_boost(p, parsed)
+                    if boost > 0.0:
+                        lex_hits.append((exact_hit, boost, p["taken_at"], orig_idx))
+                if lex_hits:
+                    lex_hits.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+                    results = []
+                    seen_sigs = set()
+                    for exact_hit, _boost, _taken, orig_idx in lex_hits:
+                        sig = self._dedup_sigs[orig_idx]
+                        if sig in seen_sigs:
+                            continue
+                        seen_sigs.add(sig)
+                        results.append(
+                            {
+                                **self._enrich_photo(self._photos[orig_idx]),
+                                "score": None,
+                                "match_pct": 99 if exact_hit else 90,
+                            }
+                        )
+                        if len(results) >= limit:
+                            break
+                    return results
+
+            sem_query = parsed.semantic_text or parsed.raw
+            if self._emb_matrix.size == 0:
+                return []
+            emb_dim = int(self._emb_matrix.shape[1]) if self._emb_matrix.ndim == 2 else 0
+            idx_arr = np.asarray(candidate_indices, dtype=np.int64)
+            cand_matrix = self._emb_matrix[idx_arr]
+
+        q_vec = _encode_query_vec(engine, sem_query)
+        raw_scores = cand_matrix @ q_vec
+        cutoff, median, std, no_visual_match = _compute_adaptive_cutoff(
+            raw_scores, emb_dim, min_pool=20
+        )
+        adaptive = emb_dim >= 128 and len(raw_scores) >= 20
+
+        with self._mem_lock:
+            scored: list[tuple[float, float, float, bool, int]] = []
+            for pos, orig_idx in enumerate(candidate_indices):
+                p = self._photos[orig_idx]
+                raw_sim = float(raw_scores[pos])
+                lex_boost, exact_hit = _lexical_boost(p, parsed)
+                season_boost = 0.0
+                if soft_season:
+                    _, month = _extract_ym(p["taken_at"])
+                    if month is not None and month in parsed.season_months:
+                        season_boost = 0.025
+
+                if lex_boost <= 0.0:
+                    if no_visual_match:
+                        continue
+                    if adaptive and raw_sim < cutoff:
+                        continue
+
+                fused = raw_sim + lex_boost + season_boost
+                scored.append((fused, raw_sim, lex_boost, exact_hit, orig_idx))
+
+            scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            results = []
+            seen_sigs = set()
+            for _fused, raw_sim, lex_boost, exact_hit, orig_idx in scored:
+                sig = self._dedup_sigs[orig_idx]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                results.append(
+                    {
+                        **self._enrich_photo(self._photos[orig_idx]),
+                        "score": round(raw_sim, 4),
+                        "match_pct": _calibrated_match_pct(
+                            raw_sim,
+                            median,
+                            std,
+                            adaptive,
+                            exact_hit=exact_hit,
+                            lex_boost=lex_boost,
+                        ),
+                    }
+                )
+                if len(results) >= limit:
+                    break
+            return results
+
     def similar_photos(
         self,
         photo_id: int,
@@ -1632,6 +1897,8 @@ class PhotoIndexer:
         query_vec: Optional[np.ndarray] = None,
         folder: Optional[str] = None,
         limit: int = 80,
+        query_text: str = "",
+        engine: Any = None,
     ) -> list[dict[str, Any]]:
         with self._mem_lock:
             if person_id not in self._person_by_id:
@@ -1640,6 +1907,15 @@ class PhotoIndexer:
 
         if not target_ids:
             return []
+
+        if query_text.strip() and engine is not None:
+            return self.search_photos(
+                query_text=query_text,
+                engine=engine,
+                folder=folder,
+                limit=limit,
+                person_id_whitelist=target_ids,
+            )
 
         if query_vec is not None:
             return self.search_by_vector(
@@ -1728,13 +2004,36 @@ class PhotoIndexer:
         query_vec: Optional[np.ndarray] = None,
         folder: Optional[str] = None,
         limit: int = 60,
+        query_text: str = "",
+        engine: Any = None,
     ) -> dict[str, Any]:
         norm_folder = normalize_dir_path(folder) if folder else None
+        clean_text = query_text.strip()
+        parsed = parse_search_query(clean_text) if clean_text else None
         q = None
-        if query_vec is not None:
+        if clean_text and parsed is not None and engine is not None:
+            if parsed.semantic_text:
+                q = _encode_query_vec(engine, parsed.semantic_text)
+        elif query_vec is not None:
             q_raw = query_vec.astype(np.float32).ravel()
             qn = float(np.linalg.norm(q_raw))
             q = q_raw / qn if qn > 0 else q_raw
+
+        # Fall back to full text encoding if lexical-only video query has 0 filename/folder hits.
+        lex_only_fallback = False
+        if parsed is not None and not parsed.semantic_text and (
+            parsed.lexical_terms or parsed.exact_code_terms
+        ):
+            with self._mem_lock:
+                has_any_lex = any(
+                    (not norm_folder or v["folder"] == norm_folder)
+                    and _matches_time(v["taken_at"], parsed, use_season=False)
+                    and _lexical_boost(v, parsed)[0] > 0.0
+                    for v in self._videos
+                )
+            if not has_any_lex and engine is not None:
+                q = _encode_query_vec(engine, parsed.raw)
+                lex_only_fallback = True
 
         with self._mem_lock:
             if not self._videos:
@@ -1745,11 +2044,14 @@ class PhotoIndexer:
                 if q is not None and self._video_emb_matrix.size > 0
                 else None
             )
+            emb_dim = (
+                int(self._video_emb_matrix.shape[1])
+                if self._video_emb_matrix.ndim == 2 and self._video_emb_matrix.size > 0
+                else 0
+            )
 
             seen_sigs: set[tuple[int, int, int, float]] = set()
-            ranked: list[tuple[float, str, dict[str, Any]]] = []
-            scope_total = 0
-
+            scope_videos: list[dict[str, Any]] = []
             for vi, v in enumerate(self._videos):
                 if norm_folder and v["folder"] != norm_folder:
                     continue
@@ -1757,8 +2059,32 @@ class PhotoIndexer:
                 if sig in seen_sigs:
                     continue
                 seen_sigs.add(sig)
-                scope_total += 1
+                if parsed is not None and not _matches_time(
+                    v["taken_at"], parsed, use_season=False
+                ):
+                    continue
+                scope_videos.append(v)
 
+            soft_season = False
+            if parsed is not None and parsed.season_months and scope_videos:
+                season_vids = [
+                    v
+                    for v in scope_videos
+                    if _matches_time(v["taken_at"], parsed, use_season=True)
+                ]
+                if season_vids:
+                    scope_videos = season_vids
+                else:
+                    soft_season = True
+
+            raw_best_list: list[float] = []
+            prepared: list[
+                tuple[dict[str, Any], float, int, list[dict[str, Any]], float, bool]
+            ] = []
+            scope_total = 0
+
+            for v in scope_videos:
+                scope_total += 1
                 fidxs = self._video_id_to_frame_indices.get(v["id"], [])
                 if not fidxs:
                     continue
@@ -1770,11 +2096,6 @@ class PhotoIndexer:
                 for fi in fidxs:
                     fobj = self._video_frames[fi]
                     sim_val = float(frame_scores[fi]) if frame_scores is not None else None
-                    mpct = (
-                        max(1, min(99, int(round(((sim_val - 0.24) / 0.28) * 100))))
-                        if sim_val is not None
-                        else None
-                    )
                     if sim_val is not None and sim_val > best_sim:
                         best_sim = sim_val
                         best_fidx = fi
@@ -1782,8 +2103,44 @@ class PhotoIndexer:
                         {
                             "frame_id": fobj["frame_id"],
                             "timestamp_sec": fobj["timestamp_sec"],
-                            "match_pct": mpct,
+                            "_sim": sim_val,
                         }
+                    )
+
+                lex_boost, exact_hit = (
+                    _lexical_boost(v, parsed) if parsed is not None else (0.0, False)
+                )
+                if parsed is not None and not parsed.semantic_text and not lex_only_fallback:
+                    if (parsed.lexical_terms or parsed.exact_code_terms) and lex_boost <= 0.0:
+                        continue
+
+                if frame_scores is not None:
+                    raw_best_list.append(best_sim)
+                prepared.append((v, best_sim, best_fidx, scene_frames, lex_boost, exact_hit))
+
+            if frame_scores is not None and raw_best_list:
+                best_arr = np.asarray(raw_best_list, dtype=np.float32)
+                cutoff, median, std, no_visual_match = _compute_adaptive_cutoff(
+                    best_arr, emb_dim, min_pool=10
+                )
+                adaptive = emb_dim >= 128 and len(best_arr) >= 10
+            else:
+                cutoff, median, std, no_visual_match, adaptive = -1.0, 0.0, 1.0, False, False
+
+            ranked: list[tuple[float, str, dict[str, Any]]] = []
+            for v, best_sim, best_fidx, scene_frames, lex_boost, exact_hit in prepared:
+                if frame_scores is not None and lex_boost <= 0.0:
+                    if no_visual_match:
+                        continue
+                    if adaptive and best_sim < cutoff:
+                        continue
+
+                for sf in scene_frames:
+                    sv = sf.pop("_sim")
+                    sf["match_pct"] = (
+                        _calibrated_match_pct(sv, median, std, adaptive)
+                        if sv is not None
+                        else None
                     )
 
                 # Downsample timeline strip to at most 12 evenly spaced moments if long.
@@ -1800,10 +2157,23 @@ class PhotoIndexer:
 
                 best_frame = self._video_frames[best_fidx]
                 best_match_pct = (
-                    max(1, min(99, int(round(((best_sim - 0.24) / 0.28) * 100))))
+                    _calibrated_match_pct(
+                        best_sim,
+                        median,
+                        std,
+                        adaptive,
+                        exact_hit=exact_hit,
+                        lex_boost=lex_boost,
+                    )
                     if frame_scores is not None
-                    else None
+                    else (99 if exact_hit else (90 if lex_boost > 0.0 else None))
                 )
+
+                season_boost = 0.0
+                if soft_season and parsed is not None:
+                    _, month = _extract_ym(v["taken_at"])
+                    if month is not None and month in parsed.season_months:
+                        season_boost = 0.025
 
                 payload = {
                     **v,
@@ -1815,10 +2185,16 @@ class PhotoIndexer:
                     "score": round(best_sim, 4) if frame_scores is not None else None,
                     "scene_frames": scene_frames,
                 }
-                score_key = best_sim if frame_scores is not None else 0.0
+                score_key = (
+                    (best_sim if frame_scores is not None else 0.0)
+                    + lex_boost
+                    + season_boost
+                )
                 ranked.append((score_key, v["taken_at"], payload))
 
-            if q is not None:
+            if q is not None or (
+                parsed is not None and (parsed.lexical_terms or parsed.exact_code_terms)
+            ):
                 ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
             else:
                 ranked.sort(key=lambda x: x[1], reverse=True)
