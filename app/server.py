@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import os
-import shutil
 import subprocess
-import sys
-import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -22,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.face_analyzer import FaceAnalyzer
+from app.folder_picker import pick_folder_subprocess
 from app.indexer import PhotoIndexer, normalize_dir_path
 from app.npu_engine import NpuClipEngine, list_device_options
 from app.ocr_analyzer import LocalOcrAnalyzer
@@ -36,7 +33,6 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DB_PATH = DATA_DIR / "photos.db"
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_IS_WINDOWS = sys.platform == "win32"
 
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
@@ -514,127 +510,6 @@ def _run_sync_in_bg(folders: Optional[list[str]] = None) -> None:
             idx._progress["last_error"] = str(exc)[:160]
 
 
-def _build_windows_folder_picker_ps(output_file: str) -> str:
-    escaped = output_file.replace("'", "''")
-    return (
-        "$outFile = '" + escaped + "'\n"
-        "$ProgressPreference = 'SilentlyContinue'\n"
-        "Add-Type -AssemblyName System.Windows.Forms\n"
-        "Add-Type -AssemblyName System.Drawing\n"
-        'Add-Type @"\n'
-        "using System;\n"
-        "using System.Runtime.InteropServices;\n"
-        "public static class WinFg {\n"
-        '    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();\n'
-        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId('
-        "IntPtr hWnd, out uint pid);\n"
-        '    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();\n'
-        '    [DllImport("user32.dll")] public static extern bool AttachThreadInput('
-        "uint idAttach, uint idAttachTo, bool fAttach);\n"
-        '    [DllImport("user32.dll")] public static extern bool SetForegroundWindow('
-        "IntPtr hWnd);\n"
-        '    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);\n'
-        '    [DllImport("user32.dll")] public static extern bool SetWindowPos('
-        "IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);\n"
-        "    public static void ForceFront(IntPtr hWnd) {\n"
-        "        IntPtr fg = GetForegroundWindow();\n"
-        "        uint dummy;\n"
-        "        uint fgTid = GetWindowThreadProcessId(fg, out dummy);\n"
-        "        uint curTid = GetCurrentThreadId();\n"
-        "        if (fgTid != 0 && fgTid != curTid) { AttachThreadInput(curTid, fgTid, true); }\n"
-        "        SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);\n"
-        "        BringWindowToTop(hWnd);\n"
-        "        SetForegroundWindow(hWnd);\n"
-        "        if (fgTid != 0 && fgTid != curTid) { AttachThreadInput(curTid, fgTid, false); }\n"
-        "    }\n"
-        "}\n"
-        '"@\n'
-        "[System.Windows.Forms.Application]::EnableVisualStyles()\n"
-        "$f = New-Object System.Windows.Forms.Form\n"
-        "$f.TopMost = $true\n"
-        "$f.ShowInTaskbar = $true\n"
-        "$f.Text = '选择照片文件夹'\n"
-        "$f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None\n"
-        "$f.Size = New-Object System.Drawing.Size(1, 1)\n"
-        "$f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen\n"
-        "$f.Opacity = 0.01\n"
-        "$f.Show()\n"
-        "[WinFg]::ForceFront($f.Handle)\n"
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog\n"
-        "$d.Description = '选择要加入搜索的照片文件夹'\n"
-        "try {\n"
-        "    if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK "
-        "-and $d.SelectedPath) {\n"
-        "        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)\n"
-        "        [System.IO.File]::WriteAllText($outFile, $d.SelectedPath, $utf8NoBom)\n"
-        "    }\n"
-        "} finally {\n"
-        "    $f.Dispose()\n"
-        "}\n"
-    )
-
-
-def _pick_folder_dialog() -> Optional[str]:
-    if _IS_WINDOWS:
-        ps_exe = (
-            shutil.which("powershell.exe")
-            or shutil.which("powershell")
-            or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            out_file = Path(tmp_dir) / "picked_folder.txt"
-            ps_script = _build_windows_folder_picker_ps(str(out_file))
-            encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            try:
-                subprocess.run(
-                    [
-                        ps_exe,
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-STA",
-                        "-EncodedCommand",
-                        encoded,
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    creationflags=_NO_WINDOW,
-                    timeout=300,
-                )
-            except subprocess.TimeoutExpired:
-                return None
-            except OSError as exc:
-                raise HTTPException(
-                    status_code=500, detail=f"无法打开系统文件夹选择窗口：{exc}"
-                ) from exc
-            if out_file.exists():
-                return out_file.read_text(encoding="utf-8-sig").strip() or None
-            return None
-
-    script = (
-        "import tkinter as tk; from tkinter import filedialog; "
-        "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
-        "path = filedialog.askdirectory(mustexist=True, title='选择要加入搜索的照片文件夹'); "
-        "print(path or '', end='')"
-    )
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=_NO_WINDOW,
-            timeout=300,
-        )
-    except subprocess.TimeoutExpired:
-        return None
-    except OSError as exc:
-        raise HTTPException(
-            status_code=500, detail=f"无法打开系统文件夹选择窗口：{exc}"
-        ) from exc
-    return proc.stdout.strip() or None
-
-
 @app.post("/api/folders/add")
 def api_folders_add(req: FolderRequest) -> dict[str, Any]:
     raw = req.folder.strip().strip('"').strip("'")
@@ -658,7 +533,10 @@ def api_folders_remove(req: FolderRequest) -> dict[str, Any]:
 
 @app.post("/api/folders/pick")
 def api_folders_pick() -> dict[str, Any]:
-    chosen = _pick_folder_dialog()
+    try:
+        chosen = pick_folder_subprocess()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"无法打开系统文件夹选择窗口：{exc}") from exc
     if not chosen:
         return {"cancelled": True}
     target = Path(chosen)

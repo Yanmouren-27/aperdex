@@ -127,13 +127,6 @@
     btnLbDismissFlaw: document.getElementById("btnLbDismissFlaw"),
     btnLbReveal: document.getElementById("btnLbReveal"),
     btnLbCopyPath: document.getElementById("btnLbCopyPath"),
-    addFolderModal: document.getElementById("addFolderModal"),
-    btnAddFolderClose: document.getElementById("btnAddFolderClose"),
-    btnBrowseFolder: document.getElementById("btnBrowseFolder"),
-    addFolderForm: document.getElementById("addFolderForm"),
-    folderPathInput: document.getElementById("folderPathInput"),
-    btnSubmitFolderPath: document.getElementById("btnSubmitFolderPath"),
-    folderModalError: document.getElementById("folderModalError"),
     toast: document.getElementById("toast"),
   };
 
@@ -1001,65 +994,21 @@
     }
   }
 
-  function openAddFolderModal() {
-    el.folderModalError.textContent = "";
-    el.folderModalError.classList.add("hidden");
-    el.addFolderModal.classList.remove("hidden");
-    setTimeout(() => el.folderPathInput.focus(), 30);
-  }
-
-  function closeAddFolderModal() {
-    el.addFolderModal.classList.add("hidden");
-  }
-
-  async function browseAndAddFolder() {
-    el.btnBrowseFolder.disabled = true;
-    const origText = el.btnBrowseFolder.textContent;
-    el.btnBrowseFolder.textContent = "等待选择文件夹…";
-    el.folderModalError.classList.add("hidden");
+  async function pickAndAddFolder() {
+    el.btnAddFolder.disabled = true;
+    const origHtml = el.btnAddFolder.innerHTML;
+    el.btnAddFolder.textContent = "选择文件夹中…";
     try {
       const res = await apiJson("/api/folders/pick", { method: "POST" });
       if (res.cancelled) return;
-      closeAddFolderModal();
       showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
       pollStatus();
       setTimeout(refreshView, 1200);
     } catch (err) {
-      el.folderModalError.textContent = err.message || "打开系统窗口失败，请改用下方粘贴路径";
-      el.folderModalError.classList.remove("hidden");
+      showToast(err.message || "添加文件夹失败");
     } finally {
-      el.btnBrowseFolder.disabled = false;
-      el.btnBrowseFolder.textContent = origText;
-    }
-  }
-
-  async function submitFolderPath(ev) {
-    ev.preventDefault();
-    const raw = (el.folderPathInput.value || "").trim().replace(/^["']|["']$/g, "");
-    if (!raw) {
-      el.folderModalError.textContent = "请先输入或粘贴文件夹路径";
-      el.folderModalError.classList.remove("hidden");
-      el.folderPathInput.focus();
-      return;
-    }
-    el.btnSubmitFolderPath.disabled = true;
-    el.folderModalError.classList.add("hidden");
-    try {
-      const res = await apiJson("/api/folders/add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder: raw }),
-      });
-      el.folderPathInput.value = "";
-      closeAddFolderModal();
-      showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
-      pollStatus();
-      setTimeout(refreshView, 1200);
-    } catch (err) {
-      el.folderModalError.textContent = err.message || "添加文件夹失败";
-      el.folderModalError.classList.remove("hidden");
-    } finally {
-      el.btnSubmitFolderPath.disabled = false;
+      el.btnAddFolder.disabled = false;
+      el.btnAddFolder.innerHTML = origHtml;
     }
   }
 
@@ -1137,7 +1086,7 @@
 
     el.btnEmptyReset.addEventListener("click", () => {
       if (state.totals.photos === 0 && !state.query && !state.folder && state.tab === "photos") {
-        openAddFolderModal();
+        pickAndAddFolder();
         return;
       }
       state.folder = "";
@@ -1185,13 +1134,7 @@
     });
 
     el.btnBenchmark.addEventListener("click", startBenchmark);
-    el.btnAddFolder.addEventListener("click", openAddFolderModal);
-    el.btnAddFolderClose.addEventListener("click", closeAddFolderModal);
-    el.addFolderModal.addEventListener("click", (ev) => {
-      if (ev.target === el.addFolderModal) closeAddFolderModal();
-    });
-    el.btnBrowseFolder.addEventListener("click", browseAndAddFolder);
-    el.addFolderForm.addEventListener("submit", submitFolderPath);
+    el.btnAddFolder.addEventListener("click", pickAndAddFolder);
     el.btnReindex.addEventListener("click", triggerReindex);
 
     el.btnLightboxClose.addEventListener("click", closeLightbox);
@@ -1229,10 +1172,6 @@
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (!el.addFolderModal.classList.contains("hidden") && ev.key === "Escape") {
-        closeAddFolderModal();
-        return;
-      }
       if (!el.deviceDropdown.classList.contains("hidden") && ev.key === "Escape") {
         closeDeviceDropdown();
         return;

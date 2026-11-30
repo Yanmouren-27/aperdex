@@ -237,29 +237,6 @@
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="addFolderModal" role="dialog" aria-modal="true" aria-label="添加照片文件夹">
-    <div class="folder-modal-card">
-      <div class="folder-modal-header">
-        <h3>添加照片文件夹</h3>
-        <button type="button" class="folder-modal-close" id="btnAddFolderClose" aria-label="关闭窗口">×</button>
-      </div>
-      <p class="folder-modal-desc">可点击下方按钮从本机浏览选择，或直接粘贴资源管理器里的文件夹路径。</p>
-      <button type="button" class="btn btn-primary folder-modal-browse" id="btnBrowseFolder">从本机浏览选择</button>
-      <div class="folder-modal-divider"><span>或直接粘贴文件夹路径</span></div>
-      <form class="folder-modal-form" id="addFolderForm">
-        <input
-          type="text"
-          id="folderPathInput"
-          placeholder="例如 D:\Photos"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <button type="submit" class="btn btn-secondary" id="btnSubmitFolderPath">确认添加</button>
-      </form>
-      <p class="folder-modal-error hidden" id="folderModalError"></p>
-    </div>
-  </div>
-
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>

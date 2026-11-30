@@ -1130,49 +1130,66 @@ def test_real_local_ocr_analyzer_reads_chinese_and_english_screenshot(
     assert "星辰科技" in hits[0]["ocr_text"]
 
 
-def test_windows_folder_picker_script_and_gbk_stderr_safety(
+def test_native_windows_explorer_folder_picker_and_api(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import base64
-    import shutil
-
+    import app.folder_picker as fp
     import app.server as srv
 
-    out_txt = tmp_path / "picked.txt"
-    ps_script = srv._build_windows_folder_picker_ps(str(out_txt))
-    assert "UseDescriptionForTitle" not in ps_script
-
     if sys.platform == "win32":
-        old_cond = (
-            "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK "
-            "-and $d.SelectedPath)"
+        import ctypes
+        import ctypes.wintypes
+        import time
+
+        user32 = ctypes.windll.user32
+        gwl_exstyle = -20
+        ws_ex_topmost = 0x00000008
+        enum_proc_t = ctypes.WINFUNCTYPE(
+            ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM
         )
-        dry_script = ps_script.replace(
-            old_cond,
-            "$d.SelectedPath = 'C:\\照片测试\\2026旅行'; if ($true)",
-        )
-        encoded = base64.b64encode(dry_script.encode("utf-16le")).decode("ascii")
-        ps_exe = (
-            shutil.which("powershell.exe")
-            or shutil.which("powershell")
-            or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        )
-        proc = subprocess.run(
-            [
-                ps_exe,
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-EncodedCommand",
-                encoded,
-            ],
+
+        out_txt = tmp_path / "live_picked.txt"
+        real_py = getattr(sys, "_base_executable", sys.executable)
+        proc = subprocess.Popen(
+            [real_py, str(Path(fp.__file__).resolve()), str(out_txt)],
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=20,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        assert proc.returncode == 0
-        assert proc.stderr == b"", f"PowerShell stderr not empty: {proc.stderr!r}"
-        assert out_txt.read_text(encoding="utf-8-sig").strip() == r"C:\照片测试\2026旅行"
+        matched_wins: list[tuple[str, bool]] = []
+        try:
+            deadline = time.perf_counter() + 4.0
+            while time.perf_counter() < deadline:
+                found_now: list[tuple[str, bool]] = []
+
+                def _cb(hwnd, _lp, target_pid=proc.pid, bucket=found_now):
+                    pid = ctypes.wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value == target_pid and user32.IsWindowVisible(hwnd):
+                        buf = ctypes.create_unicode_buffer(256)
+                        user32.GetWindowTextW(hwnd, buf, 256)
+                        if buf.value:
+                            ex = user32.GetWindowLongW(hwnd, gwl_exstyle)
+                            bucket.append((buf.value, bool(ex & ws_ex_topmost)))
+                    return True
+
+                user32.EnumWindows(enum_proc_t(_cb), 0)
+                if any(title == fp.DIALOG_TITLE for title, _ in found_now):
+                    matched_wins = found_now
+                    break
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            _out_b, err_b = proc.communicate(timeout=5)
+
+        assert err_b == b"", f"Native folder picker emitted stderr: {err_b!r}"
+        assert any(
+            title == fp.DIALOG_TITLE and is_topmost for title, is_topmost in matched_wins
+        ), f"Expected topmost File Explorer dialog {fp.DIALOG_TITLE!r}, saw {matched_wins!r}"
 
     picked_dir = tmp_path / "我的照片相册"
     picked_dir.mkdir(parents=True, exist_ok=True)
@@ -1184,20 +1201,16 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
     )
     orig_idx = srv._indexer
     monkeypatch.setattr(srv, "_indexer", idx)
-    monkeypatch.setattr(srv, "_IS_WINDOWS", True)
+    monkeypatch.setattr(fp, "_IS_WINDOWS", True)
     monkeypatch.setattr(srv._bg_executor, "submit", lambda *_args, **_kw: None)
 
     def _fake_run(cmd, **_kwargs):
-        assert "-WindowStyle" not in cmd
-        decoded = base64.b64decode(cmd[-1]).decode("utf-16le")
-        first_line = decoded.splitlines()[0]
-        target_out = first_line.split("'", 2)[1].replace("''", "'")
-        Path(target_out).write_text(str(picked_dir), encoding="utf-8")
+        Path(cmd[2]).write_text(str(picked_dir), encoding="utf-8")
         return subprocess.CompletedProcess(
             cmd, 0, b"", "错误：非致命提示字节".encode("gbk")
         )
 
-    monkeypatch.setattr(srv.subprocess, "run", _fake_run)
+    monkeypatch.setattr(fp.subprocess, "run", _fake_run)
     with TestClient(app) as client:
         resp = client.post("/api/folders/pick")
         assert resp.status_code == 200
@@ -1209,7 +1222,7 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
         def _fake_timeout(cmd, **_kwargs):
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=300)
 
-        monkeypatch.setattr(srv.subprocess, "run", _fake_timeout)
+        monkeypatch.setattr(fp.subprocess, "run", _fake_timeout)
         timeout_resp = client.post("/api/folders/pick")
         assert timeout_resp.status_code == 200
         assert timeout_resp.json() == {"cancelled": True}
@@ -1224,9 +1237,7 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
         assert add_missing.status_code == 400
 
         home_html = client.get("/").text
-        assert 'id="addFolderModal"' in home_html
-        assert 'id="btnBrowseFolder"' in home_html
-        assert 'id="folderPathInput"' in home_html
+        assert 'id="addFolderModal"' not in home_html
 
     srv._indexer = orig_idx
 
