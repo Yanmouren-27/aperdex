@@ -1186,7 +1186,7 @@ def test_windows_folder_picker_script_and_gbk_stderr_safety(
     )
     orig_idx = srv._indexer
     monkeypatch.setattr(srv, "_indexer", idx)
-    monkeypatch.setattr(srv.sys, "platform", "win32")
+    monkeypatch.setattr(srv, "_IS_WINDOWS", True)
     monkeypatch.setattr(srv._bg_executor, "submit", lambda *_args, **_kw: None)
 
     def _fake_run(cmd, **_kwargs):

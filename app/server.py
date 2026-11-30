@@ -36,6 +36,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DB_PATH = DATA_DIR / "photos.db"
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_IS_WINDOWS = sys.platform == "win32"
 
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
@@ -545,7 +546,7 @@ def _build_windows_folder_picker_ps(output_file: str) -> str:
 
 
 def _pick_folder_dialog() -> Optional[str]:
-    if sys.platform == "win32":
+    if _IS_WINDOWS:
         ps_exe = (
             shutil.which("powershell.exe")
             or shutil.which("powershell")
