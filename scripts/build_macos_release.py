@@ -58,17 +58,28 @@ def _resolve_python_standalone_asset(arch: str) -> tuple[str, str]:
     pattern = re.compile(
         rf"^cpython-3\.12\.\d+\+.*-{re.escape(triple)}-install_only_stripped\.tar\.gz$"
     )
-    req = urllib.request.Request(
-        PYTHON_STANDALONE_API,
-        headers={"User-Agent": "aperdex-macos-builder"},
+    headers = {"User-Agent": "aperdex-macos-builder"}
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    try:
+        req = urllib.request.Request(PYTHON_STANDALONE_API, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for asset in data.get("assets", []):
+            name = str(asset.get("name") or "")
+            if pattern.match(name):
+                return name, str(asset["browser_download_url"])
+    except Exception as exc:
+        print(f"[warn] GitHub API lookup failed ({exc}); using pinned 20261124 release", flush=True)
+
+    fallback_name = f"cpython-3.12.16+20261124-{triple}-install_only_stripped.tar.gz"
+    fallback_url = (
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/"
+        f"{fallback_name}"
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    for asset in data.get("assets", []):
-        name = str(asset.get("name") or "")
-        if pattern.match(name):
-            return name, str(asset["browser_download_url"])
-    raise RuntimeError(f"Could not find python-build-standalone 3.12 asset for {triple}")
+    return fallback_name, fallback_url
 
 
 def _download_cached(url: str, dest: Path) -> Path:

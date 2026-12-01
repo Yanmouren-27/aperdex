@@ -46,6 +46,8 @@ jobs:
           python scripts/export_model.py
           python scripts/download_aux_models.py
       - name: Build macOS portable archives (arm64)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           ARGS="--version ${{ steps.meta.outputs.version }} --arch arm64"
@@ -58,8 +60,7 @@ jobs:
         with:
           name: aperdex-macos-${{ steps.meta.outputs.version }}
           path: dist/aperdex-*-macos-*.tar.gz
-      - name: Attach archives to existing GitHub Release (on tag push)
-        if: github.event_name == 'push'
+      - name: Attach archives to existing GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
