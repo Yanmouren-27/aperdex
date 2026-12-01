@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **macOS support (Apple Silicon & Intel)**:
+  - Apple Silicon `CoreMLExecutionProvider` hardware acceleration (`Apple M*` chip detection, `MLProgram` + Neural Engine/GPU routing, and CoreML face inference fallback) alongside Intel Mac CPU support.
+  - Native macOS **Finder** integration: reliable `osascript` folder picker (`System Events`) and `"Reveal in Finder"` (`open -R`) for photos and videos.
+  - Native **HEIC / HEIF** decoding and browser JPEG preview transcoding via `pillow-heif`, plus `__MACOSX` folder skip filtering.
+  - Double-click macOS launcher `启动照片搜索.command`, portable macOS bundler `scripts/build_macos_release.py`, `macos-latest` CI matrix, and `.github/workflows/release-macos.yml`.
 - Bilingual documentation: English-primary [README.md](README.md) paired with [README.zh-CN.md](README.zh-CN.md), including comparison table, upgrade guide, FAQ, and roadmap.
 - Demo showcase visuals in `docs/assets/` (animated demo GIF + Light, Dark, Semantic Search, and Local OCR screenshots rendered from public sample images).
 - GitHub issue templates for bug reports and feature requests, plus this `CHANGELOG.md`.

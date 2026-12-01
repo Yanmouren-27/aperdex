@@ -23,6 +23,7 @@ SKIP_VIDEO_DIRS = frozenset(
         "appdata",
         "node_modules",
         "__pycache__",
+        "__macosx",
         ".git",
         ".venv",
     }

@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 DIALOG_TITLE = "选择要加入 Aperdex 的照片文件夹"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -25,7 +24,7 @@ class _GUID(ctypes.Structure):
     ]
 
 
-def _make_guid(ole32: ctypes.WinDLL, guid_str: str) -> _GUID:
+def _make_guid(ole32: Any, guid_str: str) -> _GUID:
     guid = _GUID()
     ole32.CLSIDFromString(ctypes.c_wchar_p(guid_str), ctypes.byref(guid))
     return guid
@@ -33,6 +32,8 @@ def _make_guid(ole32: ctypes.WinDLL, guid_str: str) -> _GUID:
 
 def pick_folder_windows(title: str = DIALOG_TITLE) -> Optional[str]:
     """Open modern Windows File Explorer folder picker on an STA thread with topmost owner."""
+    import ctypes.wintypes
+
     ole32 = ctypes.windll.ole32
     user32 = ctypes.windll.user32
 
@@ -150,7 +151,14 @@ def pick_folder_subprocess(timeout: int = 300) -> Optional[str]:
             return None
 
     if _IS_DARWIN:
-        osa = 'POSIX path of (choose folder with prompt "选择要加入 Aperdex 的照片文件夹")'
+        osa = (
+            "try\n"
+            '  tell application "System Events" to activate\n'
+            f'  POSIX path of (choose folder with prompt "{DIALOG_TITLE}")\n'
+            "on error number -128\n"
+            '  return ""\n'
+            "end try"
+        )
         try:
             proc = subprocess.run(
                 ["osascript", "-e", osa],
@@ -162,7 +170,12 @@ def pick_folder_subprocess(timeout: int = 300) -> Optional[str]:
             )
         except subprocess.TimeoutExpired:
             return None
-        return proc.stdout.strip() or None
+        if proc.returncode != 0:
+            return None
+        chosen = proc.stdout.strip()
+        if len(chosen) > 1:
+            chosen = chosen.rstrip("/")
+        return chosen or None
 
     tk_script = (
         "import tkinter as tk; from tkinter import filedialog; "

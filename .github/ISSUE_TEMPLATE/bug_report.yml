@@ -31,6 +31,7 @@ body:
       options:
         - Windows Portable Full Zip (win64-full)
         - Windows Portable Lite Zip (win64-lite)
+        - macOS Portable Archive (.tar.gz)
         - From source (.venv / Python 3.12)
     validations:
       required: true
@@ -45,9 +46,9 @@ body:
   - type: input
     id: environment
     attributes:
-      label: Windows version & hardware backend
-      description: Look at the top-left hardware pill (e.g. DirectML GPU, AMD NPU, CPU).
-      placeholder: e.g. Windows 11 24H2, RTX 4060 DirectML / Ryzen 7 8845H NPU
+      label: OS version & hardware backend
+      description: Look at the top-left hardware pill (e.g. DirectML GPU, AMD NPU, Apple CoreML, CPU).
+      placeholder: e.g. Windows 11 / macOS 15, RTX 4060 / Ryzen 7 8845H / Apple M2 Pro
   - type: textarea
     id: logs
     attributes:

@@ -14,6 +14,7 @@ from PIL import Image
 from app.npu_engine import (
     MODELS_DIR,
     _setup_runtime_dlls,
+    coreml_provider_options,
     npu_artifacts_present,
     select_dml_adapter,
 )
@@ -136,6 +137,26 @@ class FaceAnalyzer:
                 )
                 lm_sess = ort.InferenceSession(
                     str(lm_path), sess_options=opts, providers=dml_providers
+                )
+            except Exception:
+                rec_sess = None
+                lm_sess = None
+
+        if (
+            not force_cpu
+            and (rec_sess is None or lm_sess is None)
+            and "CoreMLExecutionProvider" in ort.get_available_providers()
+        ):
+            try:
+                coreml_providers: list[Any] = [
+                    ("CoreMLExecutionProvider", coreml_provider_options(static_shapes=True)),
+                    "CPUExecutionProvider",
+                ]
+                rec_sess = ort.InferenceSession(
+                    str(rec_path), sess_options=opts, providers=coreml_providers
+                )
+                lm_sess = ort.InferenceSession(
+                    str(lm_path), sess_options=opts, providers=coreml_providers
                 )
             except Exception:
                 rec_sess = None

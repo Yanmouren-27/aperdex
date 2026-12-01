@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/Yanmouren-27/aperdex?style=flat-square&color=111827)](https://github.com/Yanmouren-27/aperdex/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Yanmouren-27/aperdex/ci.yml?branch=main&style=flat-square)](https://github.com/Yanmouren-27/aperdex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)
+![Platform: Windows x64 | macOS](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS-0078D6?style=flat-square)
 
 <br />
 
@@ -17,7 +17,7 @@
 
 </div>
 
-Aperdex turns any Windows PC into a fast, completely offline visual search engine for your local folders. Search tens of thousands of photos by plain description, pull up screenshots and receipts by the text inside them, jump straight to matching timestamps in local videos, group people by face, screen out blurry or overexposed shots, and browse RAW+JPEG pairs folded cleanly together — with zero cloud uploads, zero Docker containers, and zero Python setup required.
+Aperdex turns any Windows PC or Mac into a fast, completely offline visual search engine for your local folders. Search tens of thousands of photos by plain description, pull up screenshots and receipts by the text inside them, jump straight to matching timestamps in local videos, group people by face, screen out blurry or overexposed shots, and browse HEIC and RAW+JPEG pairs folded cleanly together — with zero cloud uploads, zero Docker containers, and zero complex server setup required.
 
 ---
 
@@ -30,7 +30,7 @@ Aperdex turns any Windows PC into a fast, completely offline visual search engin
 | **Semantic Photo Search** | Natural-language CN/EN + time, person & camera filters | Smart search included | Filenames & metadata only |
 | **Offline Screenshot OCR** | Built-in bilingual text search inside receipts, slides & chats | Limited / external plugins | Partial Windows Search index |
 | **Video Timestamp Jump** | Search frames & jump straight to the matching second | Video transcoding/playback | File-level only |
-| **Hardware Acceleration** | AMD Ryzen AI NPU, DirectML GPU (NVIDIA/Intel/AMD) & CPU | Server GPU / CPU | CPU only |
+| **Hardware Acceleration** | AMD Ryzen NPU, DirectML GPU, Apple CoreML & CPU | Server GPU / CPU | CPU only |
 | **Original File Safety** | Strictly read-only — never moves, renames, or deletes originals | Manages library storage | Manual file operations |
 
 ---
@@ -42,8 +42,8 @@ Aperdex turns any Windows PC into a fast, completely offline visual search engin
 - **Face Clustering & People Browsing**: Detects and groups recurring faces locally (`YuNet` + `ArcFace`). Name anyone once and combine their name directly in search queries.
 - **Video Frame Search & Timestamp Jump**: Samples keyframes from local videos so you can search inside footage and seek straight to the matching moment in the built-in player.
 - **Non-Destructive Flaw Screening**: Surfaces blurry, underexposed, overexposed, or eyes-closed shots with one-click *"Keep / Dismiss"* curation — originals on disk are never touched or deleted.
-- **RAW + JPEG & Duplicate Folding**: Automatically stacks matching camera RAW files (`.ARW`, `.CR2`, `.NEF`, `.DNG`, etc.) with their JPEG pairs and folds duplicate copies to show the sharpest frame.
-- **Auto Hardware Acceleration + Live Switcher**: Automatically picks **AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD, no CUDA needed) → CPU**, with one-click switching right from the top-left pill.
+- **HEIC / RAW + JPEG & Duplicate Folding**: Supports iPhone/Mac `.HEIC`/`.HEIF` photos out of the box, automatically stacks matching camera RAW files (`.ARW`, `.CR2`, `.NEF`, `.DNG`, etc.) with their JPEG pairs, and folds duplicate copies to show the sharpest frame.
+- **Auto Hardware Acceleration + Live Switcher**: Automatically picks **AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD, no CUDA needed) → Apple Silicon CoreML → CPU**, with one-click switching right from the top-left pill.
 
 ---
 
@@ -91,6 +91,18 @@ No Python, Git, or CUDA installation is required:
 
 ---
 
+## Quick Start (macOS — Apple Silicon & Intel)
+
+Supports **Apple Silicon (M1 / M2 / M3 / M4 CoreML acceleration)** and **Intel Macs (CPU mode)**, including native **Finder** folder picking / reveal and **HEIC / HEIF** photo decoding:
+
+1. Download **`aperdex-*-macos-arm64-full.tar.gz`** from [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases) (or clone the repo and run with **Python 3.12** via [Run from Source](#run-from-source)).
+2. Double-click **`启动照片搜索.command`** in Finder (if macOS Gatekeeper blocks the first run of an unsigned script, right-click → **Open**, or run `xattr -dr com.apple.quarantine .` once inside the extracted folder).
+3. Your default browser opens `http://127.0.0.1:8765` automatically; click **`+ 添加文件夹`** *(Add Folder)* to pick folders from Finder.
+
+> Tip: You can also package a self-contained macOS `.tar.gz` bundle locally with `python3 scripts/build_macos_release.py`.
+
+---
+
 ## Upgrading Without Losing Your Index
 
 All scanned photo embeddings, thumbnails, face clusters/names, and OCR text live inside the **`data/`** folder next to the launcher (`data/photos.db`, `data/thumbs/`, `data/faces/`, `data/video_thumbs/`).
@@ -98,7 +110,7 @@ All scanned photo embeddings, thumbnails, face clusters/names, and OCR text live
 When upgrading to a newer portable release:
 1. Close any running Aperdex window/terminal.
 2. Unzip the new release into a new folder.
-3. Copy your old **`data/`** directory into the new release root before launching `启动照片搜索.bat`.
+3. Copy your old **`data/`** directory into the new release root before launching `启动照片搜索.bat` (Windows) or `启动照片搜索.command` (macOS).
 
 ---
 
@@ -106,7 +118,7 @@ When upgrading to a newer portable release:
 
 At startup, Aperdex automatically picks the fastest available local backend in this order:
 
-**AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD discrete or integrated) → CPU fallback**
+**AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD) → Apple Silicon CoreML (Neural Engine + GPU) → CPU fallback**
 
 - **Live Switcher**: Click the hardware pill at the top-left of the web UI at any time to switch between Auto, NPU, specific GPUs, or CPU mode (your preference is saved automatically).
 - **Environment Variable (Optional)**: Set `PHOTO_GPU_PREF` before launch (`auto`, `nvidia`, `iris`, `amd`, `integrated`, `discrete`, `cpu`).
@@ -137,16 +149,16 @@ Never. Aperdex treats source folders as strictly read-only. Thumbnails, cropped 
 <details>
 <summary><b>What about macOS (Apple Silicon) and Linux?</b></summary>
 
-Aperdex is built for **Windows x64** today so DirectML GPU acceleration works out of the box without CUDA. macOS (Apple Silicon / CoreML) support is scoped on the roadmap — follow releases or upvote the issue tracker if you want to help test it.
+**macOS (Apple Silicon & Intel)** is supported directly! Apple Silicon Macs (M1–M4) use `CoreMLExecutionProvider` (Neural Engine + GPU), Intel Macs run in CPU mode, and both support Finder folder selection/reveal, `.HEIC`/`.HEIF` photos, and double-click launching via `启动照片搜索.command`. Linux works from source (Python 3.12 CPU mode) and is tested continuously in CI.
 </details>
 
 ---
 
 ## Roadmap
 
+- [x] **macOS (Apple Silicon)** CoreML acceleration, Finder integration, HEIC support & portable packaging
 - [ ] One-click **English / Chinese UI language toggle** in the web interface
 - [ ] Signed Windows installer (`.exe` / Winget manifest) to reduce SmartScreen friction
-- [ ] **macOS (Apple Silicon)** CoreML / Metal build
 - [ ] Optional higher-accuracy retrieval model preset (`SigLIP 2`)
 
 Have an idea or ran into a bug? Open an issue with the templates in [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE) — feedback is always welcome.
@@ -155,7 +167,7 @@ Have an idea or ran into a bug? Open an issue with the templates in [`.github/IS
 
 ## Run from Source
 
-Requires **Python 3.12** on Windows (or Linux for CPU development/tests):
+Requires **Python 3.12** on Windows, macOS, or Linux:
 
 ```powershell
 # 1. Create and activate virtual environment (installs DirectML runtime on Windows)

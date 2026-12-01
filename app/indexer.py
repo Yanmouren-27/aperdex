@@ -168,6 +168,7 @@ SKIP_DIR_NAMES = frozenset(
         "appdata",
         "node_modules",
         "__pycache__",
+        "__macosx",
         ".git",
         ".venv",
     }

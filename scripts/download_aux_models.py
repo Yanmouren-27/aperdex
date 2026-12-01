@@ -45,11 +45,12 @@ def _download_with_curl(repo_id: str, remote_path: str, dest: Path) -> None:
         f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}",
         f"https://huggingface.co/{repo_id}/resolve/main/{remote_path}",
     ]
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl") or "curl"
     for url in urls:
         print(f"  curl -> {url}", flush=True)
         proc = subprocess.run(
             [
-                "curl.exe",
+                curl_bin,
                 "-fSL",
                 "--connect-timeout",
                 "15",

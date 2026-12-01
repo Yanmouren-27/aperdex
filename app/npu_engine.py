@@ -1,12 +1,15 @@
-"""Chinese-CLIP vision & text inference engine with AMD NPU + cross-GPU DirectML routing."""
+"""Chinese-CLIP vision & text inference engine with AMD NPU, DirectML, CoreML & CPU routing."""
 
 from __future__ import annotations
 
 import atexit
+import functools
 import json
 import os
+import platform
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -248,6 +251,38 @@ def select_dml_adapter(
     )
 
 
+@functools.lru_cache(maxsize=1)
+def get_apple_chip_name() -> str:
+    """Detect human-readable Apple chip name on macOS (e.g. 'Apple M2 Pro')."""
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            brand = re.sub(r"\((?:R|TM)\)", "", proc.stdout or "", flags=re.IGNORECASE)
+            brand = " ".join(brand.split())
+            if brand:
+                return brand
+        except Exception:
+            pass
+    if platform.machine().lower() in {"arm64", "aarch64"}:
+        return "Apple Silicon"
+    return "macOS CoreML"
+
+
+def coreml_provider_options(*, static_shapes: bool = True) -> dict[str, str]:
+    """Build CoreML Execution Provider runtime options for ONNX Runtime on macOS."""
+    return {
+        "ModelFormat": "MLProgram",
+        "MLComputeUnits": "ALL",
+        "RequireStaticInputShapes": "1" if static_shapes else "0",
+        "EnableOnSubgraphs": "0",
+    }
+
+
 def list_device_options(
     ort_module: Any = None, *, telemetry: Optional[NpuTelemetry] = None
 ) -> list[dict[str, Any]]:
@@ -260,12 +295,16 @@ def list_device_options(
     has_npu = tele.available and npu_artifacts_present()
     available_eps = set(ort_module.get_available_providers())
     adapters = list_dml_adapters(ort_module) if "DmlExecutionProvider" in available_eps else []
+    has_coreml = "CoreMLExecutionProvider" in available_eps
+    apple_chip = get_apple_chip_name() if has_coreml else ""
 
     if has_npu:
         auto_desc = "优先启用 AMD 锐龙 NPU 协同加速"
     elif adapters:
         auto_gpu = select_dml_adapter(ort_module, has_npu=False, preference="auto")
         auto_desc = f"默认使用 {auto_gpu.name}"
+    elif has_coreml:
+        auto_desc = f"默认使用 {apple_chip} CoreML 加速"
     else:
         auto_desc = "使用处理器运行"
 
@@ -288,11 +327,19 @@ def list_device_options(
                 "desc": "独立显卡 · 高速处理" if ad.is_discrete else "集成核显 · 安静省电",
             }
         )
+    if has_coreml:
+        options.append(
+            {
+                "id": "coreml",
+                "label": f"{apple_chip} 硬件加速",
+                "desc": "Apple 神经引擎与 GPU（CoreML）· 快速省电",
+            }
+        )
     options.append(
         {
             "id": "cpu",
             "label": "处理器模式",
-            "desc": "兼容模式 · 不占用显卡与 NPU",
+            "desc": "兼容模式 · 仅使用处理器",
         }
     )
     return options
@@ -398,7 +445,7 @@ class _XrtNpuClient:
 
 
 class NpuClipEngine:
-    """Thread-safe Chinese-CLIP encoder supporting AMD NPU -> DirectML GPU -> CPU."""
+    """Thread-safe Chinese-CLIP encoder supporting AMD NPU -> DirectML GPU -> CoreML -> CPU."""
 
     def __init__(self, device_pref: Optional[str] = None) -> None:
         _setup_runtime_dlls()
@@ -579,6 +626,38 @@ class NpuClipEngine:
                 return sess
             except Exception:
                 self.dml_device_id = None
+
+        # Path B2: Apple Silicon / macOS CoreML (Neural Engine + GPU).
+        if (
+            pref_lower in {"auto", "coreml", "apple", "metal", "mps"}
+            and "CoreMLExecutionProvider" in available
+        ):
+            coreml_sess = None
+            sess_opts = ort.SessionOptions()
+            sess_opts.enable_mem_pattern = False
+            sess_opts.log_severity_level = 3
+            for ep_spec in (
+                ("CoreMLExecutionProvider", coreml_provider_options(static_shapes=True)),
+                "CoreMLExecutionProvider",
+            ):
+                try:
+                    cand = ort.InferenceSession(
+                        str(default_vision_path),
+                        sess_options=sess_opts,
+                        providers=[ep_spec, "CPUExecutionProvider"],
+                    )
+                    dummy = np.zeros((1, 3, 224, 224), dtype=np.float32)
+                    cand.run(None, {cand.get_inputs()[0].name: dummy})
+                    coreml_sess = cand
+                    break
+                except Exception:
+                    coreml_sess = None
+            if coreml_sess is not None:
+                chip = get_apple_chip_name()
+                self.active_device_name = chip
+                self.accel_mode = "coreml"
+                self.accel_label = f"{chip} 硬件加速"
+                return coreml_sess
 
         # Path C: CPU fallback.
         self.accel_mode = "cpu_fallback"

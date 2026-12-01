@@ -1,0 +1,71 @@
+name: Build macOS Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v1.2.0)"
+        required: true
+        default: "v1.1.3"
+      include_full:
+        description: "Also export/download ONNX models and build -full.tar.gz"
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve build parameters
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "include_full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "include_full=${{ inputs.include_full }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare ONNX models for full macOS bundle
+        if: steps.meta.outputs.include_full == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch transformers onnxscript onnx huggingface_hub pillow pillow-heif tokenizers numpy<2
+          python scripts/export_model.py
+          python scripts/download_aux_models.py
+      - name: Build macOS portable archives (arm64)
+        shell: bash
+        run: |
+          ARGS="--version ${{ steps.meta.outputs.version }} --arch arm64"
+          if [ "${{ steps.meta.outputs.include_full }}" != "true" ]; then
+            ARGS="$ARGS --skip-full"
+          fi
+          python scripts/build_macos_release.py $ARGS
+      - name: Upload macOS archives as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aperdex-macos-${{ steps.meta.outputs.version }}
+          path: dist/aperdex-*-macos-*.tar.gz
+      - name: Attach archives to existing GitHub Release (on tag push)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "${{ steps.meta.outputs.version }}" >/dev/null 2>&1; then
+            gh release upload "${{ steps.meta.outputs.version }}" dist/aperdex-*-macos-*.tar.gz --clobber
+          else
+            echo "No release found for ${{ steps.meta.outputs.version }}; skipping asset upload."
+          fi

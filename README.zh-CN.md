@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/Yanmouren-27/aperdex?style=flat-square&color=111827)](https://github.com/Yanmouren-27/aperdex/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Yanmouren-27/aperdex/ci.yml?branch=main&style=flat-square)](https://github.com/Yanmouren-27/aperdex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)
+![Platform: Windows x64 | macOS](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS-0078D6?style=flat-square)
 
 <br />
 
@@ -17,7 +17,7 @@
 
 </div>
 
-Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视频搜索引擎。无需配置 Python、不用装 Docker、不用租服务器，也不上传任何原图——支持用大白话搜照片、按截图或发票里的文字精确找图、搜视频画面直接跳到对应秒数、人脸自动归类、筛选模糊/过暗/过曝/闭眼废片，以及自动折叠 RAW+JPEG 同组拍摄文件。
+Aperdex 让你的 Windows 电脑或 Mac 秒变高速、完全离线的本地图片与视频搜索引擎。无需配置 Docker、不用租服务器，也不上传任何原图——支持用大白话搜照片、按截图或发票里的文字精确找图、搜视频画面直接跳到对应秒数、人脸自动归类、筛选模糊/过暗/过曝/闭眼废片，以及直接解码 iPhone/Mac 的 HEIC 照片与自动折叠 RAW+JPEG 同组拍摄文件。
 
 ---
 
@@ -30,7 +30,7 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 | **以文搜图** | 支持中英文自然语言 + 时间/人物/编号组合 | 内置智能搜图 | 仅支持文件名与基础属性 |
 | **截图与发票 OCR** | 内置离线中英文识别，支持搜截图/课件/票据文字 | 支持有限或需额外组件 | 仅依赖系统有限索引 |
 | **视频按内容跳秒** | 自动抽帧检索，点击直达对应秒数播放 | 需转码或仅文件浏览 | 仅支持按文件名查找 |
-| **硬件加速** | 自动识别 AMD 锐龙 NPU、DirectML 显卡与 CPU | 依赖服务器显卡或 CPU | 仅 CPU |
+| **硬件加速** | 自动识别 AMD 锐龙 NPU、DirectML 显卡、Apple CoreML 与 CPU | 依赖服务器显卡或 CPU | 仅 CPU |
 | **原片安全性** | 绝对只读——绝不移动、改名或删除本地原文件 | 会接管或整理图库目录 | 需人工操作 |
 
 ---
@@ -42,8 +42,8 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 - **人物面孔归类**：本地自动检测并聚类人脸，支持自定义人物备注名，并可直接在搜索框用人名找图。
 - **本地视频画面搜索与跳秒**：自动抽取视频关键帧建库，输入描述直接定位到视频里的对应秒数播放。
 - **无损瑕疵筛查**：自动标记模糊虚焦、画面过暗、高光过曝与疑似闭眼照片，支持一键「保留正常」移出清单，**绝不删除硬盘原片**。
-- **同片折叠**：自动识别同一次拍摄生成的 RAW 原片（`.ARW`、`.CR2`、`.NEF`、`.DNG` 等）与 JPEG 副本及重复文件，浏览时默认只展示最清晰的一张。
-- **多硬件兼容与热切换**：自动按 **AMD 锐龙 AI NPU → Windows DirectML 显卡（NVIDIA / Intel / AMD 独显与核显，免装 CUDA）→ 处理器模式** 择优加速，网页左上角可随时一键切换并记忆。
+- **HEIC 与 RAW + JPEG 同片折叠**：原生支持苹果 `.HEIC` / `.HEIF` 照片解码与预览，自动识别同一次拍摄生成的 RAW 原片（`.ARW`、`.CR2`、`.NEF`、`.DNG` 等）与 JPEG 副本及重复文件，浏览时默认只展示最清晰的一张。
+- **多硬件兼容与热切换**：自动按 **AMD 锐龙 AI NPU → Windows DirectML 显卡（NVIDIA / Intel / AMD 独显与核显，免装 CUDA）→ Apple CoreML（神经引擎与 GPU）→ 处理器模式** 择优加速，网页左上角可随时一键切换并记忆。
 
 ---
 
@@ -91,6 +91,18 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 
 ---
 
+## macOS 快速上手（Apple Silicon & Intel）
+
+原生支持 **Apple Silicon（M1–M4 芯片 CoreML 神经引擎 + GPU 加速）** 与 **Intel Mac（处理器模式）**，内置访达（Finder）选目录/定位原片以及 iPhone `.HEIC`/`.HEIF` 照片直接识别：
+
+1. 前往 [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases) 下载 **`aperdex-*-macos-arm64-full.tar.gz`** 离线包（或按下方「从源码运行」用 Python 3.12 启动）。
+2. 解压后双击根目录下的 **`启动照片搜索.command`**（首次打开如遇 macOS 未签名安全拦截，可右键该文件选择「打开」，或在解压目录终端执行一次 `xattr -dr com.apple.quarantine .` 放行）。
+3. 浏览器会自动打开 `http://127.0.0.1:8765`，点击右上角 **`+ 添加文件夹`** 即可直接调用访达选择相册目录。
+
+> 提示：在 Mac 上也可运行 `python3 scripts/build_macos_release.py` 本地打出自包含的 `.tar.gz` 便携包。
+
+---
+
 ## 升级版本时如何保留已有索引？
 
 所有已建立的图片向量、缩略图、人物聚类和命名备注、OCR 文字均保存在程序根目录的 **`data/`** 文件夹中（包含 `photos.db`、`thumbs/`、`faces/`、`video_thumbs/`）。
@@ -98,7 +110,7 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 升级到新版本时只需三步，不必重新扫图：
 1. 关掉正在运行的旧版 Aperdex 终端窗口。
 2. 将新版压缩包解压到一个新文件夹。
-3. 把旧目录里的整个 **`data/`** 文件夹复制到新目录中，再双击 `启动照片搜索.bat` 即可无缝续用。
+3. 把旧目录里的整个 **`data/`** 文件夹复制到新目录中，再双击 `启动照片搜索.bat`（Windows）或 `启动照片搜索.command`（macOS）即可无缝续用。
 
 ---
 
@@ -106,7 +118,7 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 
 启动时程序会自动按以下顺序选择本地最快的计算设备：
 
-**AMD 锐龙 AI NPU → Windows DirectML 显卡（NVIDIA / Intel / AMD 独显与核显）→ 处理器（CPU）**
+**AMD 锐龙 AI NPU → Windows DirectML 显卡（NVIDIA / Intel / AMD 独显与核显）→ Apple Silicon CoreML（神经引擎与 GPU）→ 处理器（CPU）**
 
 - **网页一键切换**：点击左上角硬件状态胶囊，即可随时在自动选择、NPU、具体独显/核显或处理器之间热切换并自动保存。
 - **环境变量指定（可选）**：启动前可设置 `PHOTO_GPU_PREF`（支持 `auto`、`nvidia`、`iris`、`amd`、`integrated`、`discrete`、`cpu`）。
@@ -137,16 +149,16 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 <details>
 <summary><b>目前支持 macOS（Apple Silicon）或 Linux 吗？</b></summary>
 
-当前发布包面向 **Windows x64**（DirectML 可覆盖绝大多数主流显卡与核显，免装驱动工具链）。对 **macOS（M 系列芯片）** 的原生适配已经列入路线图，欢迎在 Issue 中留言或关注后续版本。
+已经支持！**macOS（M1–M4 芯片）** 会自动启用 Apple CoreML 神经引擎与 GPU 加速，Intel Mac 会平稳使用处理器模式，同时支持访达选目录/在访达中显示原文件、`.HEIC`/`.HEIF` 照片解码以及双击 `启动照片搜索.command` 一键启动；Linux 可通过源码在 Python 3.12 环境下运行并纳入日常自动化测试。
 </details>
 
 ---
 
 ## 后续路线图（Roadmap）
 
+- [x] 适配 **macOS（Apple Silicon）** CoreML 硬件加速、访达集成、HEIC 支持与便携打包
 - [ ] 网页端一键切换 **中 / 英文界面**
 - [ ] 提供标准 Windows 安装包与 Winget 安装源，进一步减少首次安全提示
-- [ ] 适配 **macOS（Apple Silicon）** CoreML / Metal 硬件加速
 - [ ] 提供更高精度的可选检索模型预设（如 `SigLIP 2`）
 
 遇到问题或有好点子，欢迎通过 [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE) 提交反馈或直接参与贡献！
@@ -155,7 +167,7 @@ Aperdex 让你的 Windows 电脑秒变高速、完全离线的本地图片与视
 
 ## 从源码运行与二次开发
 
-需在 Windows（或用于纯 CPU 开发测试的 Linux）环境下安装 **Python 3.12**：
+需在 Windows、macOS 或 Linux 环境下安装 **Python 3.12**：
 
 ```powershell
 # 1. 创建并激活虚拟环境（Windows 默认安装 DirectML 加速包）

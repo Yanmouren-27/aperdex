@@ -15,7 +15,7 @@ from PIL import Image
 from app.face_analyzer import cluster_face_embeddings
 from app.indexer import PhotoIndexer, scan_folder_images
 from app.quality_analyzer import analyze_photo_quality
-from app.raw_utils import extract_arw_preview_bytes, load_photo_and_meta
+from app.raw_utils import extract_arw_preview_bytes, load_photo_and_meta, load_preview_jpeg_bytes
 from app.server import app, get_indexer
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -767,6 +767,7 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
         repo_root / "README.zh-CN.md",
         repo_root / "CHANGELOG.md",
         repo_root / "启动照片搜索.bat",
+        repo_root / "启动照片搜索.command",
     ]
     issue_tpl_dir = repo_root / ".github" / "ISSUE_TEMPLATE"
     if issue_tpl_dir.is_dir():
@@ -1245,6 +1246,202 @@ def test_native_windows_explorer_folder_picker_and_api(
         assert 'id="addFolderModal"' not in home_html
 
     srv._indexer = orig_idx
+
+
+def test_coreml_device_selection_and_engine_routing(tmp_path: Path, monkeypatch) -> None:
+    import onnxruntime as ort_real
+
+    import app.face_analyzer as fa
+    import app.npu_engine as ne
+    import app.npu_telemetry as nt
+
+    if sys.platform == "darwin":
+        chip_real = ne.get_apple_chip_name()
+        assert isinstance(chip_real, str) and len(chip_real.strip()) > 0
+        assert "CPUExecutionProvider" in ort_real.get_available_providers()
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    for fname in (
+        "vision_encoder.onnx",
+        "text_encoder.onnx",
+        "tokenizer.json",
+        "face_det_yunet.onnx",
+        "face_rec_arcface.onnx",
+        "face_landmark_106.onnx",
+    ):
+        (models_dir / fname).write_bytes(b"stub")
+
+    seen_providers: list[object] = []
+
+    class FakeSessionOptions:
+        def __init__(self) -> None:
+            self.enable_mem_pattern = True
+            self.log_severity_level = 0
+
+    class FakeIO:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class FakeInferenceSession:
+        def __init__(self, path: str, sess_options=None, providers=None) -> None:
+            seen_providers.append((Path(path).name, providers))
+            self._is_text = "text_encoder" in path
+
+        def get_inputs(self):
+            return [FakeIO("input_ids" if self._is_text else "pixel_values")]
+
+        def run(self, _outputs, _feeds):
+            return [np.ones((1, 512), dtype=np.float32)]
+
+    monkeypatch.setattr(ne, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(ne, "Tokenizer", type("Tok", (), {"from_file": lambda _p: _DummyTok()}))
+    monkeypatch.setattr(ne, "get_apple_chip_name", lambda: "Apple M3 Pro")
+    monkeypatch.setattr(
+        nt, "find_driver_store_dir", lambda: (_ for _ in ()).throw(FileNotFoundError("no npu"))
+    )
+    monkeypatch.setattr(ort_real, "SessionOptions", FakeSessionOptions, raising=False)
+    monkeypatch.setattr(ort_real, "InferenceSession", FakeInferenceSession, raising=False)
+    monkeypatch.setattr(
+        ort_real,
+        "get_available_providers",
+        lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+    )
+    monkeypatch.delenv("PHOTO_GPU_PREF", raising=False)
+
+    opts = ne.list_device_options(ort_real)
+    assert [o["id"] for o in opts] == ["auto", "coreml", "cpu"]
+    assert opts[1]["label"] == "Apple M3 Pro 硬件加速"
+
+    eng = ne.NpuClipEngine()
+    assert eng.accel_mode == "coreml"
+    assert eng.accel_label == "Apple M3 Pro 硬件加速"
+    assert eng.active_device_name == "Apple M3 Pro"
+    assert any("CoreMLExecutionProvider" in str(p) for _, p in seen_providers)
+
+    eng_cpu = ne.NpuClipEngine(device_pref="cpu")
+    assert eng_cpu.accel_mode == "cpu_fallback"
+    assert eng_cpu.active_device_name == "CPU"
+
+    monkeypatch.setattr(fa.cv2.FaceDetectorYN, "create", lambda *_a, **_kw: object())
+    face_calls: list[object] = []
+
+    class FakeFaceSession:
+        def __init__(self, _path: str, sess_options=None, providers=None) -> None:
+            face_calls.append(providers)
+            if providers and "CoreMLExecutionProvider" in str(providers[0]):
+                raise RuntimeError("Simulated CoreML unsupported shape")
+
+        def get_inputs(self):
+            return [FakeIO("data")]
+
+    monkeypatch.setattr(ort_real, "InferenceSession", FakeFaceSession, raising=False)
+    analyzer = fa.FaceAnalyzer(models_dir=models_dir)
+    assert analyzer.rec_sess is not None
+    assert any("CoreMLExecutionProvider" in str(p) for p in face_calls)
+    assert any(p == ["CPUExecutionProvider"] for p in face_calls)
+
+
+def test_macos_finder_picker_and_reveal_in_finder(tmp_path: Path, monkeypatch) -> None:
+    import app.folder_picker as fp
+    import app.server as srv
+
+    picked = tmp_path / "Pictures" / "Vacation"
+    picked.mkdir(parents=True, exist_ok=True)
+    calls: list[list[str]] = []
+
+    def _fake_osascript(cmd, **_kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{picked}/\n", stderr="")
+
+    monkeypatch.setattr(fp, "_IS_WINDOWS", False)
+    monkeypatch.setattr(fp, "_IS_DARWIN", True)
+    monkeypatch.setattr(fp.subprocess, "run", _fake_osascript)
+
+    chosen = fp.pick_folder_subprocess()
+    assert chosen == str(picked)
+    assert calls and calls[0][0] == "osascript"
+    assert "System Events" in calls[0][2]
+    assert "choose folder" in calls[0][2]
+
+    monkeypatch.setattr(
+        fp.subprocess,
+        "run",
+        lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr=""),
+    )
+    assert fp.pick_folder_subprocess() is None
+
+    def _fake_timeout(cmd, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=300)
+
+    monkeypatch.setattr(fp.subprocess, "run", _fake_timeout)
+    assert fp.pick_folder_subprocess() is None
+
+    popen_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        srv.subprocess,
+        "Popen",
+        lambda cmd, **_kwargs: popen_calls.append(list(cmd)),
+    )
+    sample = picked / "IMG_0001.HEIC"
+    sample.write_bytes(b"heic")
+
+    monkeypatch.setattr(srv, "_PLATFORM", "darwin")
+    srv._reveal_in_file_manager(sample)
+    assert popen_calls[-1] == ["open", "-R", str(sample)]
+
+    monkeypatch.setattr(srv, "_PLATFORM", "linux")
+    srv._reveal_in_file_manager(sample)
+    assert popen_calls[-1] == ["xdg-open", str(sample.parent)]
+
+
+def test_heic_loading_and_jpeg_preview_transcode(tmp_path: Path) -> None:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+
+    album = tmp_path / "iphone_photos"
+    album.mkdir(parents=True, exist_ok=True)
+    heic_path = album / "IMG_1001.HEIC"
+    # Textured pixels ensure the compressed HEIC exceeds MIN_FILE_BYTES (4 KB) like real photos.
+    rng = np.random.default_rng(7)
+    arr = rng.integers(20, 235, size=(240, 320, 3), dtype=np.uint8)
+    heif_file = pillow_heif.from_pillow(Image.fromarray(arr, mode="RGB"))
+    heif_file.save(str(heic_path), quality=92)
+    assert heic_path.stat().st_size >= 4096
+
+    found = [p.name for p in scan_folder_images(album)]
+    assert found == ["IMG_1001.HEIC"]
+
+    img, meta = load_photo_and_meta(heic_path)
+    assert img.mode == "RGB"
+    assert img.size == (320, 240)
+    assert meta["width"] == 320
+    assert meta["height"] == 240
+
+    jpeg_bytes = load_preview_jpeg_bytes(heic_path)
+    assert jpeg_bytes[:2] == b"\xff\xd8"
+
+
+def test_macos_command_launcher_uses_lf_and_valid_syntax() -> None:
+    import shutil
+
+    gitattributes = (ROOT_DIR / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.command text eol=lf" in gitattributes
+
+    cmd_path = ROOT_DIR / "启动照片搜索.command"
+    assert cmd_path.exists()
+    raw = cmd_path.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf"), "macOS .command launcher must not have UTF-8 BOM"
+    assert b"\r" not in raw, "macOS .command launcher must use pure LF line endings"
+    assert raw.startswith(b"#!/usr/bin/env bash\n")
+
+    if sys.platform != "win32":
+        bash_bin = shutil.which("bash")
+        if bash_bin:
+            res = subprocess.run([bash_bin, "-n", str(cmd_path)], capture_output=True, text=True)
+            assert res.returncode == 0, f"bash -n failed: {res.stderr}"
+
 
 
 

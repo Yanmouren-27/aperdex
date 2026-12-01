@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -22,7 +22,7 @@ from app.folder_picker import pick_folder_subprocess
 from app.indexer import PhotoIndexer, normalize_dir_path
 from app.npu_engine import NpuClipEngine, list_device_options
 from app.ocr_analyzer import LocalOcrAnalyzer
-from app.raw_utils import RAW_IMAGE_EXTS, load_preview_jpeg_bytes
+from app.raw_utils import TRANSCODE_PREVIEW_EXTS, load_preview_jpeg_bytes
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
@@ -33,6 +33,20 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DB_PATH = DATA_DIR / "photos.db"
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_PLATFORM = sys.platform
+
+
+def _reveal_in_file_manager(target: Path) -> None:
+    """Reveal a local photo or video file in Windows Explorer, macOS Finder, or Linux FM."""
+    if _PLATFORM == "win32":
+        subprocess.Popen(
+            ["explorer.exe", f'/select,"{target}"'],
+            creationflags=_NO_WINDOW,
+        )
+    elif _PLATFORM == "darwin":
+        subprocess.Popen(["open", "-R", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent)])
 
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
@@ -310,7 +324,7 @@ def api_photo(photo_id: int, thumb: int = Query(default=1)) -> Response:
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="原图文件已被移动或删除")
 
-    if file_path.suffix.lower() in RAW_IMAGE_EXTS:
+    if file_path.suffix.lower() in TRANSCODE_PREVIEW_EXTS:
         jpeg_bytes = load_preview_jpeg_bytes(file_path)
         return Response(
             content=jpeg_bytes,
@@ -329,11 +343,7 @@ def api_reveal(photo_id: int) -> dict[str, str]:
     target = Path(photo["path"])
     if not target.exists():
         raise HTTPException(status_code=404, detail="文件已不在原路径")
-    if os.name == "nt":
-        subprocess.Popen(
-            ["explorer.exe", f'/select,"{target}"'],
-            creationflags=_NO_WINDOW,
-        )
+    _reveal_in_file_manager(target)
     return {"status": "ok"}
 
 
@@ -460,11 +470,7 @@ def api_video_reveal(video_id: int) -> dict[str, str]:
     target = Path(video["path"])
     if not target.exists():
         raise HTTPException(status_code=404, detail="文件已不在原路径")
-    if os.name == "nt":
-        subprocess.Popen(
-            ["explorer.exe", f'/select,"{target}"'],
-            creationflags=_NO_WINDOW,
-        )
+    _reveal_in_file_manager(target)
     return {"status": "ok"}
 
 

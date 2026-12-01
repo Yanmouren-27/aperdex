@@ -23,6 +23,7 @@ RUNTIME_PACKAGES = [
     "fastapi",
     "uvicorn",
     "pillow",
+    "pillow-heif",
     "tokenizers",
     "onnxruntime-directml>=1.22.0",
     "av",

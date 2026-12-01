@@ -1,4 +1,4 @@
-"""Image and Sony ARW RAW photo loading, metadata extraction, and JPEG preview helpers."""
+"""Image, HEIC/HEIF, and Sony ARW RAW photo loading, metadata extraction & preview helpers."""
 
 from __future__ import annotations
 
@@ -10,8 +10,19 @@ from typing import Optional
 
 from PIL import Image, ImageOps
 
-STANDARD_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"})
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    HEIF_AVAILABLE = True
+except Exception:
+    HEIF_AVAILABLE = False
+
+HEIF_IMAGE_EXTS = frozenset({".heic", ".heif"})
+_BASE_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"})
+STANDARD_IMAGE_EXTS = _BASE_IMAGE_EXTS | HEIF_IMAGE_EXTS if HEIF_AVAILABLE else _BASE_IMAGE_EXTS
 RAW_IMAGE_EXTS = frozenset({".arw"})
+TRANSCODE_PREVIEW_EXTS = RAW_IMAGE_EXTS | HEIF_IMAGE_EXTS
 SUPPORTED_IMAGE_EXTS = STANDARD_IMAGE_EXTS | RAW_IMAGE_EXTS
 
 _MIN_EMBEDDED_JPEG_BYTES = 24 * 1024
@@ -192,8 +203,9 @@ def load_photo_and_meta(
 
 
 def load_preview_jpeg_bytes(path: Path) -> bytes:
-    """Return JPEG bytes for serving a browser-viewable full preview (especially for .ARW)."""
-    if path.suffix.lower() in RAW_IMAGE_EXTS:
+    """Return JPEG bytes for serving a browser-viewable full preview (.ARW / .HEIC / .HEIF)."""
+    ext = path.suffix.lower()
+    if ext in RAW_IMAGE_EXTS:
         exif_taken, orientation = _extract_exif_taken_at_and_orientation(path)
         _ = exif_taken
         raw_bytes = extract_arw_preview_bytes(path)
@@ -206,4 +218,10 @@ def load_preview_jpeg_bytes(path: Path) -> bytes:
                     rotated.save(buf, format="JPEG", quality=92)
                     return buf.getvalue()
         return raw_bytes
+    if ext in HEIF_IMAGE_EXTS:
+        with Image.open(path) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
     return path.read_bytes()
