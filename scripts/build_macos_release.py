@@ -245,7 +245,7 @@ def build_macos_release(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build portable macOS Release archives")
-    parser.add_argument("--version", default="v1.1.3", help="Release tag (e.g. v1.1.3)")
+    parser.add_argument("--version", default="v1.2.0", help="Release tag (e.g. v1.2.0)")
     parser.add_argument("--arch", choices=("arm64", "x86_64"), default=_default_arch())
     parser.add_argument(
         "--reuse-runtime",

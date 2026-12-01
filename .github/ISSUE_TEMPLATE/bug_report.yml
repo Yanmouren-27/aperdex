@@ -40,7 +40,7 @@ body:
     attributes:
       label: Aperdex version
       description: Check the GitHub Release tag or latest commit.
-      placeholder: e.g. v1.1.3
+      placeholder: e.g. v1.2.0
     validations:
       required: true
   - type: input

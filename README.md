@@ -188,7 +188,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe scripts\index_folder.py "D:\Photos" "E:\Travel"
 
 # 5. Build portable zips & run lint + tests
-.\.venv\Scripts\python.exe scripts\build_release.py --version v1.1.3
+.\.venv\Scripts\python.exe scripts\build_release.py --version v1.2.0
 .\.venv\Scripts\ruff.exe check app scripts tests
 .\.venv\Scripts\pytest.exe -q
 ```

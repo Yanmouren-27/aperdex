@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -41,10 +42,13 @@ MODEL_SPECS = [
 
 def _download_with_curl(repo_id: str, remote_path: str, dest: Path) -> None:
     tmp = dest.with_suffix(".tmp")
-    urls = [
-        f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}",
-        f"https://huggingface.co/{repo_id}/resolve/main/{remote_path}",
-    ]
+    hf_url = f"https://huggingface.co/{repo_id}/resolve/main/{remote_path}"
+    mirror_url = f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}"
+    urls = (
+        [hf_url, mirror_url]
+        if os.environ.get("GITHUB_ACTIONS") == "true"
+        else [mirror_url, hf_url]
+    )
     curl_bin = shutil.which("curl.exe") or shutil.which("curl") or "curl"
     for url in urls:
         print(f"  curl -> {url}", flush=True)
@@ -54,6 +58,8 @@ def _download_with_curl(repo_id: str, remote_path: str, dest: Path) -> None:
                 "-fSL",
                 "--connect-timeout",
                 "15",
+                "--max-time",
+                "180",
                 "--retry",
                 "5",
                 "--retry-delay",
