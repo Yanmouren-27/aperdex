@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Aperdex · 本地照片检索</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2318181b'/%3E%3Ccircle cx='12' cy='12' r='7.5' fill='none' stroke='%23ffffff' stroke-width='1.7'/%3E%3Cpath d='M14.2 5.4L10.3 12M18.1 9.8L10.4 10.6M16.9 15.8L12.1 10.1M9.8 18.6L13.7 12M5.9 14.2L13.6 13.4M7.1 8.2L11.9 13.9' stroke='%23ffffff' stroke-width='1.45' stroke-linecap='round'/%3E%3C/svg%3E"
+  />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,10 +17,14 @@
       <div class="brand-group">
         <a href="/" class="brand" aria-label="Aperdex">
           <span class="brand-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="3" />
-              <circle cx="9" cy="10" r="1.6" />
-              <path d="M21 15l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <line x1="14.31" y1="3.6" x2="9.6" y2="12.2" />
+              <line x1="19.6" y1="8.7" x2="10.2" y2="10.1" />
+              <line x1="18.2" y1="16.4" x2="12.3" y2="9.4" />
+              <line x1="9.69" y1="20.4" x2="14.4" y2="11.8" />
+              <line x1="4.4" y1="15.3" x2="13.8" y2="13.9" />
+              <line x1="5.8" y1="7.6" x2="11.7" y2="14.6" />
             </svg>
           </span>
           <span class="brand-title">Aperdex</span>
@@ -89,6 +98,10 @@
         <span>视频画面</span>
         <span class="tab-count" id="tabCountVideos">0</span>
       </button>
+      <button type="button" class="mode-tab" data-tab="similar" id="tabSimilar">
+        <span>相似分组</span>
+        <span class="tab-count" id="tabCountSimilar">0</span>
+      </button>
       <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
         <span>瑕疵筛查</span>
         <span class="tab-count" id="tabCountFlaws">0</span>
@@ -146,17 +159,69 @@
         </div>
         <button type="button" class="btn btn-secondary" id="btnExitPerson">返回全部人物</button>
       </div>
+
+      <div class="co-photo-bar hidden" id="coPhotoBar">
+        <div class="co-avatars">
+          <img id="coAvatarA" src="" alt="人物 A" />
+          <img id="coAvatarB" src="" alt="人物 B" />
+        </div>
+        <div class="similar-text">
+          <span class="similar-title" id="coPhotoTitle">共同合照</span>
+          <span class="similar-sub" id="coPhotoSub">同框出现的全部照片</span>
+        </div>
+        <button type="button" class="btn btn-secondary" id="btnExitCoPhotos">返回关系图谱</button>
+      </div>
+    </section>
+
+    <section class="people-toolbar hidden" id="peopleToolbar" aria-label="人物视图切换">
+      <div class="segmented" role="group" aria-label="人物查看方式">
+        <button type="button" class="seg-btn active" id="btnPeopleListView" data-pview="list">人物列表</button>
+        <button type="button" class="seg-btn" id="btnPeopleGraphView" data-pview="graph">关系图谱</button>
+      </div>
+      <div class="people-toolbar-right">
+        <span class="result-stats" id="peopleViewHint">按共同出场次数与相似度整理人物分组</span>
+        <button type="button" class="pill-control" id="btnToggleMergeMode">批量合并</button>
+      </div>
+    </section>
+
+    <section class="person-merge-bar hidden" id="personMergeBar" aria-live="polite">
+      <div class="merge-selected-info">
+        <span class="merge-count-label" id="mergeCountLabel">已选 0 位人物</span>
+        <div class="merge-avatars" id="mergeAvatars"></div>
+      </div>
+      <div class="merge-actions-row">
+        <input type="text" id="mergeNameInput" class="person-rename-input" maxlength="40" placeholder="合并后名称（可留空沿用）…" aria-label="合并后人物名称" />
+        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmMerge" disabled>合并选中人物</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCancelMerge">取消</button>
+      </div>
+    </section>
+
+    <section class="similar-people-wrap hidden" id="similarPeopleWrap" aria-label="疑似同一人建议">
+      <div class="similar-people-header">
+        <span class="similar-people-title">疑似同一人，可一键合并</span>
+        <span class="similar-sub">合并后同一人的照片与名称会自动同步，重新整理也不会拆散</span>
+      </div>
+      <div class="similar-people-list" id="similarPeopleList"></div>
+    </section>
+
+    <section class="people-graph-wrap hidden" id="peopleGraphWrap">
+      <div class="graph-topbar">
+        <span class="similar-sub" id="graphHint">拖动头像可调整位置 · 点击连线可查看两人共同合照 · 点击头像查看个人照片</span>
+      </div>
+      <div class="graph-canvas-box" id="graphCanvasBox">
+        <svg id="peopleGraphSvg" class="people-graph-svg" aria-label="人物合照关系图谱"></svg>
+      </div>
     </section>
 
     <section class="flaw-bar hidden" id="flawBar" aria-label="瑕疵分类筛选">
       <div class="flaw-pills" id="flawPills">
-        <button type="button" class="flaw-pill active" data-kind="all">全部疑似瑕疵 <span class="album-count" id="flawCntAll">0</span></button>
+        <button type="button" class="flaw-pill active" data-kind="all">全部疑似异常 <span class="album-count" id="flawCntAll">0</span></button>
         <button type="button" class="flaw-pill" data-kind="blur">模糊虚焦 <span class="album-count" id="flawCntBlur">0</span></button>
         <button type="button" class="flaw-pill" data-kind="underexposed">画面过暗 <span class="album-count" id="flawCntUnder">0</span></button>
         <button type="button" class="flaw-pill" data-kind="overexposed">高光过曝 <span class="album-count" id="flawCntOver">0</span></button>
         <button type="button" class="flaw-pill" data-kind="blink">疑似闭眼 <span class="album-count" id="flawCntBlink">0</span></button>
       </div>
-      <p class="flaw-hint">仅作画质参考，点击“保留正常”可移出筛查清单，绝不会删除本地原片。</p>
+      <p class="flaw-hint">仅作画质参考，点击“忽略”即可不再提示，绝不会删除本地原片。</p>
     </section>
 
     <section class="controls-bar" id="controlsBar">
@@ -177,7 +242,12 @@
     </section>
 
     <section class="people-grid hidden" id="peopleGrid" aria-live="polite"></section>
+    <section class="similar-groups-list hidden" id="similarGroupsList" aria-live="polite"></section>
     <section class="gallery aspect-natural density-comfortable" id="gallery" aria-live="polite"></section>
+
+    <div class="load-more-sentinel hidden" id="loadMoreSentinel">
+      <span id="loadMoreText">向下滚动加载更多…</span>
+    </div>
 
     <div class="empty-state hidden" id="emptyState">
       <div class="empty-icon" aria-hidden="true">
@@ -192,6 +262,17 @@
       <button type="button" class="btn btn-secondary" id="btnEmptyReset">返回默认浏览</button>
     </div>
   </main>
+
+  <div class="modal-backdrop hidden" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="confirm-dialog">
+      <h3 id="confirmTitle">确认从索引移除文件夹？</h3>
+      <p id="confirmDesc">仅清理本地检索记录与缩略图缓存，绝不会删除或修改硬盘里的原始照片与视频。</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-secondary" id="btnConfirmCancel">取消</button>
+        <button type="button" class="btn btn-warn" id="btnConfirmOk">移除索引</button>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="媒体预览">
     <div class="lightbox-shell">
@@ -229,7 +310,7 @@
         </div>
         <div class="lightbox-actions">
           <button type="button" class="btn btn-primary" id="btnLbSimilar">查找相似画面</button>
-          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw">保留正常（移出瑕疵）</button>
+          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw">忽略此提醒</button>
           <button type="button" class="btn btn-secondary" id="btnLbReveal">打开所在文件夹</button>
           <button type="button" class="btn btn-secondary" id="btnLbCopyPath">复制文件路径</button>
         </div>

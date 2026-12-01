@@ -39,9 +39,10 @@ Aperdex turns any Windows PC or Mac into a fast, completely offline visual searc
 
 - **Hybrid Semantic & Similarity Search**: Describe a scene in plain English or Chinese (*"black puppy"*, *"city night lights"*, *"last summer sunset"*), combine time ranges, named people, or camera codes/filenames, or find visually similar shots from any image. Low-confidence noise is filtered automatically.
 - **Offline Text Search inside Images (OCR)**: Automatically extracts Chinese and English text from screenshots, chat logs, slides, receipts, tickets, and street signs using local ONNX models so exact keywords jump right to the top.
-- **Face Clustering & People Browsing**: Detects and groups recurring faces locally (`YuNet` + `ArcFace`). Name anyone once and combine their name directly in search queries.
+- **Face Clustering, Merge & Relationship Graph**: Detects and groups recurring faces locally (`YuNet` + `ArcFace`), suggests similar people to merge (persisted across re-indexing), and builds an interactive co-occurrence graph from group photos — click any connection to view shared photos.
 - **Video Frame Search & Timestamp Jump**: Samples keyframes from local videos so you can search inside footage and seek straight to the matching moment in the built-in player.
-- **Non-Destructive Flaw Screening**: Surfaces blurry, underexposed, overexposed, or eyes-closed shots with one-click *"Keep / Dismiss"* curation — originals on disk are never touched or deleted.
+- **Non-Destructive Flaw Screening & Near-Duplicate Groups**: Surfaces blurry, underexposed, overexposed (with white-background document protection), or eyes-closed shots with one-click *"Ignore"* curation, alongside near-duplicate burst groups with sharpest-frame picks — originals on disk are never touched.
+- **Folder Management & Infinite Scroll**: Add or cleanly remove indexed folders without leaving stale data behind, with smooth infinite-scroll browsing across every view.
 - **HEIC / RAW + JPEG & Duplicate Folding**: Supports iPhone/Mac `.HEIC`/`.HEIF` photos out of the box, automatically stacks matching camera RAW files (`.ARW`, `.CR2`, `.NEF`, `.DNG`, etc.) with their JPEG pairs, and folds duplicate copies to show the sharpest frame.
 - **Auto Hardware Acceleration + Live Switcher**: Automatically picks **AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD, no CUDA needed) → Apple Silicon CoreML → CPU**, with one-click switching right from the top-left pill.
 
@@ -187,8 +188,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe scripts\index_folder.py "D:\Photos" "E:\Travel"
 
-# 5. Build portable zips & run lint + tests
+# 5. Build portable zips, Electron desktop app, & run lint + tests
 .\.venv\Scripts\python.exe scripts\build_release.py --version v1.2.0
+cd desktop && npm install && npm start
 .\.venv\Scripts\ruff.exe check app scripts tests
 .\.venv\Scripts\pytest.exe -q
 ```

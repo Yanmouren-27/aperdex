@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aperdex</title>
+  <style>
+    :root {
+      --bg: #f6f6f7;
+      --card: #ffffff;
+      --fg: #18181b;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111113;
+        --card: #18181b;
+        --fg: #f4f4f5;
+        --muted: #9ca3af;
+        --border: #27272a;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      padding: 32px 40px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+      text-align: center;
+      max-width: 340px;
+    }
+    .logo {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      background: #18181b;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      animation: spin 3.2s linear infinite;
+    }
+    @media (prefers-color-scheme: dark) {
+      .logo {
+        background: #f4f4f5;
+        color: #18181b;
+      }
+    }
+    .logo svg { width: 28px; height: 28px; }
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <line x1="14.31" y1="3.6" x2="9.6" y2="12.2" />
+        <line x1="19.6" y1="8.7" x2="10.2" y2="10.1" />
+        <line x1="18.2" y1="16.4" x2="12.3" y2="9.4" />
+        <line x1="9.69" y1="20.4" x2="14.4" y2="11.8" />
+        <line x1="4.4" y1="15.3" x2="13.8" y2="13.9" />
+        <line x1="5.8" y1="7.6" x2="11.7" y2="14.6" />
+      </svg>
+    </div>
+    <h1>Aperdex</h1>
+    <p id="bootMsg">正在启动本地检索服务与硬件加速，请稍候…</p>
+  </div>
+</body>
+</html>

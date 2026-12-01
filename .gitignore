@@ -12,3 +12,6 @@ models/
 .xrt-sdk/
 dist/
 build/
+desktop/node_modules/
+desktop/dist/
+desktop/bundle/

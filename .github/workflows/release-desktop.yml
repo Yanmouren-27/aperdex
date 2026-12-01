@@ -1,0 +1,98 @@
+name: Build Desktop Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v1.3.0)"
+        required: true
+        default: "v1.3.0"
+      include_models:
+        description: "Bundle ONNX models inside installers (recommended)"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            arch: x64
+          - os: macos-latest
+            platform: mac
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Export and download ONNX models
+        if: inputs.include_models
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch transformers onnx huggingface_hub pillow pillow-heif tokenizers "numpy<2"
+          python scripts/export_model.py
+          python scripts/download_aux_models.py
+
+      - name: Stage standalone Python backend bundle
+        shell: bash
+        run: |
+          ARGS="--arch ${{ matrix.arch }}"
+          if [ "${{ inputs.include_models }}" != "true" ]; then
+            ARGS="$ARGS --no-models"
+          fi
+          python desktop/scripts/stage_backend.py $ARGS
+
+      - name: Sync package version & build desktop icons
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          npm --prefix desktop version "$VER" --no-git-tag-version --allow-same-version
+
+      - name: Install Electron dependencies and package installer
+        shell: bash
+        run: |
+          cd desktop
+          npm install --no-audit --no-fund
+          if [ "${{ matrix.platform }}" = "win" ]; then
+            npm run dist:win
+          else
+            npm run dist:mac
+          fi
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aperdex-desktop-${{ matrix.platform }}-${{ matrix.arch }}-${{ inputs.version }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.dmg
+            desktop/dist/*-mac.zip
+
+      - name: Attach installers to GitHub Release if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
+            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip; do
+              [ -e "$f" ] && gh release upload "${{ inputs.version }}" "$f" --clobber
+            done
+          else
+            echo "Release ${{ inputs.version }} not created yet; skipping upload."
+          fi

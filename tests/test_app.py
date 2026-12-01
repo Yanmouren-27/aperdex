@@ -761,7 +761,12 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
         r"E:\CLIP",
         r"E:\DJI",
     )
-    scan_dirs = [repo_root / "app", repo_root / "scripts", repo_root / "tests"]
+    scan_dirs = [
+        repo_root / "app",
+        repo_root / "scripts",
+        repo_root / "tests",
+        repo_root / "desktop",
+    ]
     files_to_check: list[Path] = [
         repo_root / "README.md",
         repo_root / "README.zh-CN.md",
@@ -775,7 +780,9 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
     for folder in scan_dirs:
         if folder.is_dir():
             for p in folder.rglob("*"):
-                if p.is_file() and p.suffix.lower() in {".py", ".js", ".html", ".css"}:
+                if any(part in {"node_modules", "dist", "bundle"} for part in p.parts):
+                    continue
+                if p.is_file() and p.suffix.lower() in {".py", ".js", ".html", ".css", ".json"}:
                     files_to_check.append(p)
 
     for file_path in files_to_check:
@@ -1441,6 +1448,245 @@ def test_macos_command_launcher_uses_lf_and_valid_syntax() -> None:
         if bash_bin:
             res = subprocess.run([bash_bin, "-n", str(cmd_path)], capture_output=True, text=True)
             assert res.returncode == 0, f"bash -n failed: {res.stderr}"
+
+
+def test_white_background_not_flagged_overexposed_and_migration(tmp_path: Path) -> None:
+    from PIL import ImageDraw
+
+    # White-background UI card/receipt with crisp dark ink should NOT be flagged overexposed
+    white_card = Image.new("RGB", (480, 360), (255, 255, 255))
+    draw = ImageDraw.Draw(white_card)
+    draw.rectangle([40, 40, 440, 88], fill=(32, 41, 59))
+    draw.rectangle([40, 120, 320, 146], fill=(15, 23, 42))
+    draw.rectangle([40, 170, 260, 196], fill=(71, 85, 105))
+    card_flaw = analyze_photo_quality(white_card, [])
+    assert card_flaw is None or "overexposed" not in card_flaw["flaw_tags"]
+
+    # Genuinely washed-out blown highlights (smooth blown ramp across bright regions) still flagged
+    grad_x = np.linspace(175, 310, 480, dtype=np.float32).clip(0, 255)
+    washed = np.tile(grad_x, (360, 1))
+    washed_rgb = np.stack([washed, washed, washed], axis=-1).astype(np.uint8)
+    washed_im = Image.fromarray(washed_rgb, mode="RGB")
+    washed_flaw = analyze_photo_quality(washed_im, [])
+    assert washed_flaw is not None and "overexposed" in washed_flaw["flaw_tags"]
+
+    # Migration cleans legacy false-positive overexposed rows while preserving dismissed=1
+    album = tmp_path / "shots"
+    album.mkdir()
+    p_card = album / "white_doc.png"
+    p_washed = album / "washed_sky.jpg"
+    p_dismissed = album / "ignored_doc.png"
+    white_card.save(p_card, compress_level=0)
+    washed_im.save(p_washed, quality=98)
+    dismissed_card = white_card.copy()
+    ImageDraw.Draw(dismissed_card).rectangle([40, 220, 220, 246], fill=(15, 23, 42))
+    dismissed_card.save(p_dismissed, compress_level=0)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+    rows_p = {p["filename"]: p["id"] for p in idx.browse(limit=20)}
+    with idx._db_lock, idx._connect() as conn:
+        for fn, dis in (("white_doc.png", 0), ("washed_sky.jpg", 0), ("ignored_doc.png", 1)):
+            conn.execute(
+                "INSERT OR REPLACE INTO photo_flaws "
+                "(photo_id, flaw_type, flaw_tags, flaw_score, detail_label, dismissed) "
+                "VALUES (?, 'overexposed', 'overexposed', 0.88, '高光过曝', ?)",
+                (rows_p[fn], dis),
+            )
+        conn.execute("DELETE FROM meta WHERE key = 'quality_rules_version'")
+        conn.commit()
+    idx.reload_memory_index()
+
+    fixed = idx.recheck_overexposed_flaws()
+    assert fixed == 1
+    remaining = {r["filename"] for r in idx.list_flaws()["results"]}
+    assert "white_doc.png" not in remaining
+    assert "washed_sky.jpg" in remaining
+    assert idx.dismiss_flaw(rows_p["washed_sky.jpg"]) == 1
+
+
+def test_pagination_offset_and_similar_groups(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    album = tmp_path / "burst"
+    album.mkdir()
+    for k in range(5):
+        (album / f"IMG_{k:04d}.jpg").write_bytes(
+            _make_jpeg_bytes((190 + k * 2, 40, 40), (320, 240))
+        )
+    (album / "BLUE_0001.jpg").write_bytes(_make_jpeg_bytes((30, 50, 220), (320, 240)))
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+
+    page1 = idx.browse(limit=2, offset=0)
+    page2 = idx.browse(limit=2, offset=2)
+    assert len(page1) == 2 and len(page2) == 2
+    assert {p["id"] for p in page1}.isdisjoint({p["id"] for p in page2})
+
+    groups_res = idx.list_similar_groups(limit=10, offset=0)
+    assert groups_res["total_groups"] >= 1
+    first_grp = groups_res["groups"][0]
+    assert first_grp["count"] >= 2
+    assert first_grp["photos"][0]["recommended"] is True
+
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    try:
+        with TestClient(app) as client:
+            r1 = client.get("/api/search", params={"limit": 3, "offset": 0}).json()
+            assert len(r1["results"]) == 3
+            assert r1["has_more"] is True
+            assert r1["total_in_scope"] == 6
+
+            r2 = client.get("/api/search", params={"limit": 3, "offset": 3}).json()
+            assert len(r2["results"]) == 3
+            assert r2["has_more"] is False
+
+            sg = client.get("/api/similar-groups").json()
+            assert len(sg["groups"]) >= 1
+            dis = client.post(
+                "/api/similar-groups/dismiss", json={"group_key": first_grp["group_key"]}
+            )
+            assert dis.status_code == 200
+            sg_after = client.get("/api/similar-groups").json()
+            assert all(
+                g["group_key"] != first_grp["group_key"] for g in sg_after["groups"]
+            )
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_people_merge_persistence_and_co_occurrence_graph(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import app.server as srv
+
+    album = tmp_path / "party"
+    album.mkdir()
+    for i in range(6):
+        (album / f"party_{i}.jpg").write_bytes(
+            _make_jpeg_bytes((145 + i * 6, 120, 100), (320, 240))
+        )
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+    pids = [p["id"] for p in idx.browse(limit=10)]
+
+    v_a1 = np.zeros(512, dtype=np.float32)
+    v_a1[0] = 1.0
+    v_a2 = np.zeros(512, dtype=np.float32)
+    v_a2[0] = 0.46
+    v_a2[1] = float(np.sqrt(1.0 - 0.46**2))
+    v_b = np.zeros(512, dtype=np.float32)
+    v_b[10] = 1.0
+
+    with idx._db_lock, idx._connect() as conn:
+        for pid in pids[:3]:
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, person_id, det_score, bbox_json, face_size_px, "
+                "sharpness, is_blink, embedding) VALUES (?, NULL, 0.96, ?, 95.0, 55.0, 0, ?)",
+                (pid, "[0.1,0.1,0.3,0.3]", v_a1.tobytes()),
+            )
+        for pid in pids[3:]:
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, person_id, det_score, bbox_json, face_size_px, "
+                "sharpness, is_blink, embedding) VALUES (?, NULL, 0.95, ?, 92.0, 52.0, 0, ?)",
+                (pid, "[0.2,0.1,0.4,0.3]", v_a2.tobytes()),
+            )
+        for pid in pids[1:5]:
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, person_id, det_score, bbox_json, face_size_px, "
+                "sharpness, is_blink, embedding) VALUES (?, NULL, 0.94, ?, 90.0, 50.0, 0, ?)",
+                (pid, "[0.5,0.1,0.7,0.3]", v_b.tobytes()),
+            )
+        conn.commit()
+
+    idx.recluster_faces()
+    people = idx.list_people()
+    assert len(people) == 3
+
+    suggestions = idx.suggest_similar_people(min_sim=0.45)
+    assert len(suggestions) >= 1
+
+    # Merge the two similar Person A clusters into one named Person
+    c1, c2 = suggestions[0]["person_a"]["id"], suggestions[0]["person_b"]["id"]
+    merged = idx.merge_persons([c2], c1, new_name="小李")
+    assert merged is not None and merged["display_name"] == "小李"
+    assert len(idx.list_people()) == 2
+
+    # Persisted merge survives re-clustering!
+    idx.recluster_faces()
+    names_after = {p["display_name"] for p in idx.list_people()}
+    assert "小李" in names_after and len(idx.list_people()) == 2
+
+    # Co-occurrence graph reflects all shared photos between 小李 and the other person
+    graph = idx.get_people_graph(min_shared=1)
+    assert len(graph["nodes"]) == 2
+    assert len(graph["edges"]) == 1
+    assert graph["edges"][0]["shared_photos"] >= 3
+
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    try:
+        with TestClient(app) as client:
+            edge = graph["edges"][0]
+            co = client.get(
+                "/api/people/co-photos",
+                params={"person_a": edge["source"], "person_b": edge["target"]},
+            ).json()
+            assert co["total_in_scope"] == edge["shared_photos"]
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_windows_reveal_command_and_aperture_logo_copy(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import app.server as srv
+
+    sample = tmp_path / "D_drive_sim" / "photo.jpg"
+    sample.parent.mkdir(parents=True, exist_ok=True)
+    sample.write_bytes(b"jpg")
+
+    popen_cmds: list[object] = []
+    monkeypatch.setattr(srv, "_PLATFORM", "win32")
+    monkeypatch.setattr(srv, "_reveal_windows_native", lambda _p: False)
+    monkeypatch.setattr(
+        srv.subprocess,
+        "Popen",
+        lambda cmd, **_kw: popen_cmds.append(cmd),
+    )
+    srv._reveal_in_file_manager(sample)
+    assert len(popen_cmds) == 1
+    assert isinstance(popen_cmds[0], str)
+    assert f'explorer.exe /select,"{sample.resolve()}"' == popen_cmds[0]
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert '<circle cx="12" cy="12" r="9"' in html
+    assert "忽略此提醒" in html
+    assert "移除索引" in html
+    assert "相似分组" in html
+    assert "关系图谱" in html
+    assert "保留正常" not in html
+    assert "保留正常" not in js
+
 
 
 

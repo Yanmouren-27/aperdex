@@ -10,6 +10,7 @@ from PIL import Image
 
 ANALYSIS_MAX_EDGE = 480
 BLINK_EAR_THRESHOLD = 0.185
+QUALITY_RULES_VERSION = "2"
 
 # Tuned against real E: Sony photos with shallow-DOF bokeh and sky-dominant compositions.
 BLUR_TOP3_LAP_THRESH = 500.0
@@ -33,7 +34,7 @@ FLAW_LABELS = {
 
 
 def compute_quality_metrics(pil_rgb: Image.Image) -> dict[str, float]:
-    """Compute grid sharpness, edge acutance, and exposure percentiles on a normalized image."""
+    """Compute sharpness, edge acutance, exposure percentiles, and white-bg signals."""
     img = pil_rgb if pil_rgb.mode == "RGB" else pil_rgb.convert("RGB")
     if max(img.size) > ANALYSIS_MAX_EDGE:
         img = img.copy()
@@ -42,6 +43,7 @@ def compute_quality_metrics(pil_rgb: Image.Image) -> dict[str, float]:
     rgb = np.asarray(img, dtype=np.uint8)
     gray_u8 = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     gray = gray_u8.astype(np.float32)
+    h, w = gray.shape
 
     p5, p10, p50, p95, p99 = [
         float(v) for v in np.percentile(gray, [5, 10, 50, 95, 99])
@@ -58,8 +60,22 @@ def compute_quality_metrics(pil_rgb: Image.Image) -> dict[str, float]:
     lap_p99 = float(np.percentile(np.abs(lap), 99))
     acutance = lap_p99 / (sobel_p99 + 1.0)
 
+    # Outer 6% border frame whiteness & flat uniform canvas vs smooth highlight roll-off.
+    bh = max(1, int(round(h * 0.06)))
+    bw = max(1, int(round(w * 0.06)))
+    border_pixels = np.concatenate(
+        [
+            gray[:bh, :].ravel(),
+            gray[max(0, h - bh) :, :].ravel(),
+            gray[:, :bw].ravel(),
+            gray[:, max(0, w - bw) :].ravel(),
+        ]
+    )
+    border_white_ratio = float(np.mean(border_pixels >= 245.0)) if border_pixels.size else 0.0
+    flat_white_ratio = float(np.mean((gray >= 252.0) & (sobel_mag < 3.0)))
+    highlight_ramp_ratio = float(np.mean((gray >= 215.0) & (gray < 250.0)))
+
     # 8x8 grid top-decile sharpness protects shallow-DOF portraits with blurred bokeh backgrounds.
-    h, w = lap.shape
     gh, gw = max(1, h // 8), max(1, w // 8)
     patch_vars: list[float] = []
     for r in range(8):
@@ -84,6 +100,9 @@ def compute_quality_metrics(pil_rgb: Image.Image) -> dict[str, float]:
         "p95": p95,
         "p99": p99,
         "clipped_white_ratio": clipped_white_ratio,
+        "border_white_ratio": border_white_ratio,
+        "flat_white_ratio": flat_white_ratio,
+        "highlight_ramp_ratio": highlight_ramp_ratio,
         "top3_lap": top3_lap,
         "median_lap": median_lap,
         "acutance": acutance,
@@ -93,6 +112,8 @@ def compute_quality_metrics(pil_rgb: Image.Image) -> dict[str, float]:
 def analyze_photo_quality(
     pil_rgb: Image.Image,
     faces_info: Optional[list[dict[str, Any]]] = None,
+    *,
+    has_ocr_text: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Infer whether a photo is blurry, underexposed, overexposed, or shows closed eyes."""
     m = compute_quality_metrics(pil_rgb)
@@ -113,8 +134,18 @@ def analyze_photo_quality(
         and float(f.get("det_score", 0.0)) >= 0.82
         for f in faces
     )
+    # Guard against white-background screenshots, receipts, PPT slides, and studio product shots:
+    # they pair bright margins or flat white canvas with crisp high-contrast edges/text (whereas
+    # genuinely blown-out photos are washed out with low Laplacian edge energy).
+    has_crisp_content = m["top3_lap"] >= 800.0 or (m["acutance"] >= 0.85 and m["p10"] < 140.0)
+    is_white_bg_graphic = (
+        (m["border_white_ratio"] >= 0.45 and has_crisp_content)
+        or (m["flat_white_ratio"] >= 0.30 and m["p10"] < 135.0 and m["highlight_ramp_ratio"] < 0.14)
+        or (has_ocr_text and m["border_white_ratio"] >= 0.30)
+    )
     if (
         not healthy_face
+        and not is_white_bg_graphic
         and m["clipped_white_ratio"] >= OVEREXPOSED_CLIP_RATIO
         and m["mean_y"] >= OVEREXPOSED_MEAN_Y
         and m["p10"] >= OVEREXPOSED_P10_Y

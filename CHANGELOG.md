@@ -4,6 +4,21 @@ All notable milestone releases of **Aperdex** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Folder removal & index lifecycle maintenance**: remove indexed folders cleanly (`×` on folder pills with non-destructive confirmation) and prune orphaned photos, videos, face crops, empty people clusters, similar groups, and thumbnails automatically.
+- **Infinite scroll pagination**: incremental `IntersectionObserver` loading across Photos, People, Co-occurrence photos, Videos, Flaws, and Similar Groups.
+- **Near-duplicate photo grouping (`相似分组`)**: surface ultra-similar / burst shots grouped together with automatic sharpest-frame recommendation and one-click `"忽略此提醒"`.
+- **People co-occurrence graph & merge workflows**: interactive force-directed relationship graph (`关系图谱`) built from group photos (click any link to inspect shared photos), plus `"疑似同一人"` suggestions and manual batch person merging with persistent replay across re-clustering.
+- **Electron desktop packaging (`desktop/`)**: native desktop wrapper with Aperture app icons, splash bootstrap, native folder/file dialogs, and automated Windows `.exe` / macOS `.dmg` workflow (`.github/workflows/release-desktop.yml`).
+
+### Fixed & Improved
+- Fixed Windows Explorer `"打开所在文件夹"` targeting Desktop / flashing in taskbar via native `SHOpenFolderAndSelectItems` + foreground window focus.
+- Click-again toggle to deselect active Quick Search chips, folder pills, and flaw filter pills.
+- Eliminated white-background false-positive overexposure warnings on receipts/documents/screenshots (with automatic rule-v2 recheck migration on upgrade) and updated flaw dismiss wording to `"忽略"`.
+- Updated top-left brand logo and favicon to a minimalist aperture icon.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

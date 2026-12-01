@@ -26,7 +26,7 @@ from app.search_query import build_query_prompts
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
-DATA_DIR = ROOT_DIR / "data"
+DATA_DIR = Path(os.environ.get("APERDEX_DATA_DIR") or (ROOT_DIR / "data"))
 NPU_CACHE_DIR = DATA_DIR / "npu_cache"
 NPU_PY = ROOT_DIR / ".npu-py313" / "python.exe"
 XRT_PYXRT = ROOT_DIR / ".xrt-sdk" / "xrt" / "python" / "pyxrt.pyd"

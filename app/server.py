@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -25,7 +26,11 @@ from app.ocr_analyzer import LocalOcrAnalyzer
 from app.raw_utils import TRANSCODE_PREVIEW_EXTS, load_preview_jpeg_bytes
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
+DATA_DIR = (
+    Path(os.environ["APERDEX_DATA_DIR"]).resolve()
+    if os.environ.get("APERDEX_DATA_DIR", "").strip()
+    else ROOT_DIR / "data"
+)
 THUMBS_DIR = DATA_DIR / "thumbs"
 FACES_DIR = DATA_DIR / "faces"
 VIDEO_THUMBS_DIR = DATA_DIR / "video_thumbs"
@@ -36,13 +41,82 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PLATFORM = sys.platform
 
 
+def _reveal_windows_native(target: Path) -> bool:
+    """Open Explorer and highlight exact file via Shell COM API with foreground focus."""
+    import ctypes
+    import ctypes.wintypes
+
+    resolved = target.resolve()
+    user32 = ctypes.windll.user32
+    ole32 = ctypes.windll.ole32
+    shell32 = ctypes.windll.shell32
+
+    try:
+        user32.AllowSetForegroundWindow(ctypes.c_uint(0xFFFFFFFF))
+    except Exception:
+        pass
+
+    shell32.ILCreateFromPathW.argtypes = [ctypes.c_wchar_p]
+    shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell32.ILFree.argtypes = [ctypes.c_void_p]
+    shell32.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    ]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+
+    hr_init = ole32.CoInitializeEx(None, 0x2)
+    pidl = shell32.ILCreateFromPathW(str(resolved))
+    if not pidl:
+        if hr_init in (0, 1):
+            ole32.CoUninitialize()
+        return False
+
+    try:
+        hr = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+    finally:
+        shell32.ILFree(pidl)
+        if hr_init in (0, 1):
+            ole32.CoUninitialize()
+
+    if hr != 0:
+        return False
+
+    folder_hint = resolved.parent.name.lower()
+    enum_t = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    matched: list[int] = []
+
+    def _find_explorer(hwnd: int, _lp: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        cls_buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls_buf, 64)
+        if cls_buf.value == "CabinetWClass":
+            title_buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title_buf, 256)
+            if not folder_hint or folder_hint in title_buf.value.lower():
+                matched.append(hwnd)
+        return True
+
+    user32.EnumWindows(enum_t(_find_explorer), 0)
+    if matched:
+        hwnd = matched[0]
+        user32.ShowWindow(hwnd, 9)
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    return True
+
+
 def _reveal_in_file_manager(target: Path) -> None:
     """Reveal a local photo or video file in Windows Explorer, macOS Finder, or Linux FM."""
     if _PLATFORM == "win32":
-        subprocess.Popen(
-            ["explorer.exe", f'/select,"{target}"'],
-            creationflags=_NO_WINDOW,
-        )
+        if _reveal_windows_native(target):
+            return
+        resolved = target.resolve()
+        # Pass unescaped string so /select,"path" is never corrupted by CreateProcess list quoting.
+        subprocess.Popen(f'explorer.exe /select,"{resolved}"', creationflags=_NO_WINDOW)
     elif _PLATFORM == "darwin":
         subprocess.Popen(["open", "-R", str(target)])
     else:
@@ -152,6 +226,21 @@ class SwitchDeviceRequest(BaseModel):
     device: str
 
 
+class SimilarGroupDismissRequest(BaseModel):
+    group_key: str
+
+
+class PersonMergeRequest(BaseModel):
+    source_ids: list[int]
+    target_id: int
+    name: Optional[str] = None
+
+
+class PersonRejectMergeRequest(BaseModel):
+    person_a_id: int
+    person_b_id: int
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     global _engine, _face_analyzer
@@ -241,6 +330,7 @@ def api_status() -> dict[str, Any]:
         "total_people": idx.total_people,
         "total_flaws": idx.total_flaws,
         "total_ocr_photos": idx.total_ocr_photos,
+        "total_similar_groups": idx.total_similar_groups,
         "folders": idx.get_folders(),
         "indexing": idx.get_progress(),
         "benchmark": bench,
@@ -252,6 +342,7 @@ def api_search(
     q: str = Query(default=""),
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     mode: str = Query(default="latest"),
 ) -> dict[str, Any]:
     idx = get_indexer()
@@ -260,26 +351,27 @@ def api_search(
     query_text = q.strip()
 
     if not query_text:
-        results = idx.browse(folder=norm_folder, limit=limit, mode=mode)
-        folders = idx.get_folders()
-        scope_count = (
-            next((f["count"] for f in folders if f["folder"] == norm_folder), 0)
-            if norm_folder
-            else idx.total_photos
-        )
+        results = idx.browse(folder=norm_folder, limit=limit, mode=mode, offset=offset)
+        scope_count = idx.count_dedup_photos(folder=norm_folder)
         return {
             "query": "",
             "results": results,
             "total_in_scope": scope_count,
+            "has_more": (mode != "random") and ((offset + len(results)) < scope_count),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
 
     eng = get_engine()
-    results = idx.search_photos(query_text, eng, folder=norm_folder, limit=limit)
+    raw_hits = idx.search_photos(
+        query_text, eng, folder=norm_folder, limit=limit + 1, offset=offset
+    )
+    has_more = len(raw_hits) > limit
+    results = raw_hits[:limit]
     return {
         "query": query_text,
         "results": results,
-        "total_in_scope": len(results),
+        "total_in_scope": offset + len(results) + (1 if has_more else 0),
+        "has_more": has_more,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
@@ -353,12 +445,76 @@ def api_people() -> dict[str, Any]:
     return {"people": idx.list_people()}
 
 
+@app.get("/api/people/similar")
+def api_people_similar(
+    min_sim: float = Query(default=0.42, ge=0.30, le=0.95),
+    limit: int = Query(default=12, ge=1, le=50),
+) -> dict[str, Any]:
+    idx = get_indexer()
+    return {"suggestions": idx.suggest_similar_people(min_sim=min_sim, limit=limit)}
+
+
+@app.post("/api/people/merge")
+def api_people_merge(req: PersonMergeRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    merged = idx.merge_persons(
+        source_ids=req.source_ids,
+        target_id=req.target_id,
+        new_name=req.name,
+    )
+    if merged is None:
+        raise HTTPException(status_code=404, detail="找不到对应的人物分组")
+    return {"person": merged, "total_people": idx.total_people}
+
+
+@app.post("/api/people/reject-merge")
+def api_people_reject_merge(req: PersonRejectMergeRequest) -> dict[str, bool]:
+    idx = get_indexer()
+    ok = idx.reject_person_merge(req.person_a_id, req.person_b_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到对应的人物分组")
+    return {"rejected": True}
+
+
+@app.get("/api/people/graph")
+def api_people_graph(min_shared: int = Query(default=1, ge=1, le=50)) -> dict[str, Any]:
+    idx = get_indexer()
+    return idx.get_people_graph(min_shared=min_shared)
+
+
+@app.get("/api/people/co-photos")
+def api_people_co_photos(
+    person_a: int = Query(...),
+    person_b: int = Query(...),
+    folder: Optional[str] = Query(default=None),
+    limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    idx = get_indexer()
+    norm_folder = normalize_dir_path(folder) if folder else None
+    t0 = time.perf_counter()
+    payload = idx.co_occurrence_photos(
+        person_a=person_a,
+        person_b=person_b,
+        folder=norm_folder,
+        limit=limit,
+        offset=offset,
+    )
+    if payload["person_a"] is None or payload["person_b"] is None:
+        raise HTTPException(status_code=404, detail="找不到对应的人物分组")
+    return {
+        **payload,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }
+
+
 @app.get("/api/people/{person_id}/photos")
 def api_person_photos(
     person_id: int,
     q: str = Query(default=""),
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
     idx = get_indexer()
     person = idx.get_person(person_id)
@@ -368,17 +524,28 @@ def api_person_photos(
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
     query_text = q.strip()
-    results = idx.person_photos(
+    raw_results = idx.person_photos(
         person_id=person_id,
         query_text=query_text,
         engine=get_engine() if query_text else None,
         folder=norm_folder,
-        limit=limit,
+        limit=limit + 1 if query_text else limit,
+        offset=offset,
     )
+    if query_text:
+        has_more = len(raw_results) > limit
+        results = raw_results[:limit]
+        total_scope = offset + len(results) + (1 if has_more else 0)
+    else:
+        results = raw_results
+        total_scope = idx.count_person_photos(person_id, folder=norm_folder)
+        has_more = (offset + len(results)) < total_scope
     return {
         "person": person,
         "query": query_text,
         "results": results,
+        "total_in_scope": total_scope,
+        "has_more": has_more,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
@@ -409,6 +576,7 @@ def api_videos_search(
     q: str = Query(default=""),
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -419,11 +587,13 @@ def api_videos_search(
         engine=get_engine() if query_text else None,
         folder=norm_folder,
         limit=limit,
+        offset=offset,
     )
     return {
         "query": query_text,
         "results": payload["results"],
         "total_in_scope": payload["total_in_scope"],
+        "has_more": payload.get("has_more", False),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
@@ -479,17 +649,45 @@ def api_flaws(
     kind: str = Query(default="all"),
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
-    payload = idx.list_flaws(kind=kind, folder=norm_folder, limit=limit)
+    payload = idx.list_flaws(kind=kind, folder=norm_folder, limit=limit, offset=offset)
     return {
         "kind": kind,
         "results": payload["results"],
         "counts": payload["counts"],
+        "total_in_scope": payload.get("total_matching", len(payload["results"])),
+        "has_more": payload.get("has_more", False),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
+
+
+@app.get("/api/similar-groups")
+def api_similar_groups(
+    folder: Optional[str] = Query(default=None),
+    limit: int = Query(default=15, ge=1, le=60),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    idx = get_indexer()
+    norm_folder = normalize_dir_path(folder) if folder else None
+    t0 = time.perf_counter()
+    payload = idx.list_similar_groups(folder=norm_folder, limit=limit, offset=offset)
+    return {
+        **payload,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }
+
+
+@app.post("/api/similar-groups/dismiss")
+def api_similar_groups_dismiss(req: SimilarGroupDismissRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    ok = idx.dismiss_similar_group(req.group_key)
+    if not ok:
+        raise HTTPException(status_code=400, detail="无效的分组标识")
+    return {"dismissed": True, "total_similar_groups": idx.total_similar_groups}
 
 
 @app.post("/api/flaws/{photo_id}/dismiss")
@@ -534,7 +732,7 @@ def api_folders_add(req: FolderRequest) -> dict[str, Any]:
 def api_folders_remove(req: FolderRequest) -> dict[str, Any]:
     idx = get_indexer()
     removed = idx.remove_folder(req.folder)
-    return {"removed_photos": removed}
+    return {"removed_photos": removed, "folders": idx.get_folders()}
 
 
 @app.post("/api/folders/pick")

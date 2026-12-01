@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -10,6 +11,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -18,7 +20,7 @@ from PIL import Image
 
 from app.face_analyzer import cluster_face_embeddings, save_face_avatar
 from app.npu_engine import preprocess_image
-from app.quality_analyzer import analyze_photo_quality
+from app.quality_analyzer import QUALITY_RULES_VERSION, analyze_photo_quality
 from app.raw_utils import RAW_IMAGE_EXTS, STANDARD_IMAGE_EXTS, load_photo_and_meta
 from app.search_query import ParsedQuery, parse_search_query
 from app.video_utils import extract_video_keyframes, scan_folder_videos
@@ -292,6 +294,8 @@ class PhotoIndexer:
         self._video_frames: list[dict[str, Any]] = []
         self._video_id_to_frame_indices: dict[int, list[int]] = {}
         self._video_emb_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+        self._similar_groups_cache: Optional[list[dict[str, Any]]] = None
+        self._dismissed_similar_groups: set[str] = set()
 
         self._progress: dict[str, Any] = {
             "indexing": False,
@@ -305,6 +309,7 @@ class PhotoIndexer:
 
         self._init_db()
         self.reload_memory_index()
+        self.recheck_overexposed_flaws()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
@@ -409,6 +414,23 @@ class PhotoIndexer:
                     photo_id INTEGER PRIMARY KEY,
                     mtime_ns INTEGER NOT NULL,
                     ocr_text TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS person_merges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rep_a BLOB NOT NULL,
+                    rep_b BLOB NOT NULL,
+                    target_name TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS person_splits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    rep_a BLOB NOT NULL,
+                    rep_b BLOB NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS dismissed_similar_groups (
+                    group_key TEXT PRIMARY KEY,
+                    dismissed_at INTEGER NOT NULL
                 );
                 """
             )
@@ -566,6 +588,9 @@ class PhotoIndexer:
                 FROM video_frames
                 ORDER BY video_id ASC, frame_index ASC
                 """
+            ).fetchall()
+            dismissed_sg_rows = conn.execute(
+                "SELECT group_key FROM dismissed_similar_groups"
             ).fetchall()
 
         rows_sorted = list(photo_rows)
@@ -749,6 +774,8 @@ class PhotoIndexer:
             self._video_frames = video_frames
             self._video_id_to_frame_indices = vid_to_fidxs
             self._video_emb_matrix = v_matrix
+            self._dismissed_similar_groups = {str(r["group_key"]) for r in dismissed_sg_rows}
+            self._similar_groups_cache = None
             if avg_ms > 0:
                 self._avg_image_ms = avg_ms
 
@@ -816,6 +843,10 @@ class PhotoIndexer:
     def total_ocr_photos(self) -> int:
         with self._mem_lock:
             return len(self._photo_to_ocr)
+
+    @property
+    def total_similar_groups(self) -> int:
+        return len(self._get_similar_groups())
 
     @property
     def avg_image_ms(self) -> float:
@@ -1085,6 +1116,8 @@ class PhotoIndexer:
                 and getattr(self.ocr_analyzer, "available", True)
             ):
                 ocr_analyzed = self.analyze_pending_ocr(progress_cb=progress_cb)
+                if ocr_analyzed > 0:
+                    self.recheck_overexposed_flaws(force=True)
 
             self.reload_memory_index()
             with self._progress_lock:
@@ -1243,7 +1276,9 @@ class PhotoIndexer:
                         faces = self.face_analyzer.detect_and_encode(img)
                     except Exception:
                         faces = []
-                flaw = analyze_photo_quality(img, faces)
+                with self._mem_lock:
+                    has_ocr = bool(self._photo_to_ocr.get(pid))
+                flaw = analyze_photo_quality(img, faces, has_ocr_text=has_ocr)
 
             pending_batch.append(
                 {
@@ -1286,6 +1321,86 @@ class PhotoIndexer:
         else:
             self.reload_memory_index()
         return analyzed
+
+    def recheck_overexposed_flaws(self, force: bool = False) -> int:
+        """Re-evaluate existing overexposed flags under v2 white-background rules."""
+        if not force and self.get_meta("quality_rules_version", "") == QUALITY_RULES_VERSION:
+            return 0
+
+        with self._db_lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT pf.photo_id, pf.flaw_type, pf.flaw_tags, pf.flaw_score,
+                       pf.detail_label, p.path, COALESCE(po.ocr_text, '') AS ocr_text
+                FROM photo_flaws pf
+                JOIN photos p ON p.id = pf.photo_id
+                LEFT JOIN photo_ocr po ON po.photo_id = pf.photo_id
+                WHERE pf.dismissed = 0 AND pf.flaw_tags LIKE '%overexposed%'
+                """
+            ).fetchall()
+
+        label_map = {
+            "blur": "疑似模糊虚焦",
+            "underexposed": "画面过暗",
+            "overexposed": "高光过曝",
+            "blink": "疑似闭眼",
+        }
+        updated_rows: list[tuple[int, str, str, float, str]] = []
+        delete_ids: list[int] = []
+
+        for r in rows:
+            pid = int(r["photo_id"])
+            img: Optional[Image.Image] = None
+            thumb_path = self.thumbs_dir / f"{pid}.webp"
+            try:
+                if thumb_path.exists():
+                    with Image.open(thumb_path) as im:
+                        img = im.convert("RGB")
+                else:
+                    src = Path(r["path"])
+                    if src.exists():
+                        img, _ = load_photo_and_meta(src, max_decode_edge=480)
+            except Exception:
+                img = None
+            if img is None:
+                continue
+
+            has_ocr = bool(str(r["ocr_text"] or "").strip())
+            re_eval = analyze_photo_quality(img, has_ocr_text=has_ocr)
+            new_tags = (
+                set(str(re_eval["flaw_tags"]).split(",")) if re_eval is not None else set()
+            )
+            if "overexposed" in new_tags:
+                continue
+
+            old_tags = [t for t in str(r["flaw_tags"]).split(",") if t and t != "overexposed"]
+            if not old_tags:
+                delete_ids.append(pid)
+            else:
+                new_primary = old_tags[0]
+                new_label = " · ".join(label_map.get(t, t) for t in old_tags)
+                score_val = float(re_eval["flaw_score"]) if re_eval else float(r["flaw_score"])
+                updated_rows.append((pid, new_primary, ",".join(old_tags), score_val, new_label))
+
+        if delete_ids or updated_rows:
+            with self._db_lock, self._connect() as conn:
+                if delete_ids:
+                    ph = ",".join("?" for _ in delete_ids)
+                    conn.execute(f"DELETE FROM photo_flaws WHERE photo_id IN ({ph})", delete_ids)
+                for pid, ptype, ptags, pscore, plabel in updated_rows:
+                    conn.execute(
+                        """
+                        UPDATE photo_flaws
+                        SET flaw_type = ?, flaw_tags = ?, flaw_score = ?, detail_label = ?
+                        WHERE photo_id = ?
+                        """,
+                        (ptype, ptags, pscore, plabel, pid),
+                    )
+                conn.commit()
+            self.reload_memory_index()
+
+        self.set_meta("quality_rules_version", QUALITY_RULES_VERSION)
+        return len(delete_ids) + len(updated_rows)
 
     def _commit_ocr_batch(self, batch: list[tuple[int, int, str]]) -> None:
         if not batch:
@@ -1391,6 +1506,9 @@ class PhotoIndexer:
             name_rows = conn.execute(
                 "SELECT name, rep_embedding FROM person_names ORDER BY updated_at DESC"
             ).fetchall()
+            merge_rows = conn.execute(
+                "SELECT rep_a, rep_b, target_name FROM person_merges ORDER BY created_at ASC"
+            ).fetchall()
 
         faces_payload: list[dict[str, Any]] = []
         face_meta_by_id: dict[int, tuple[int, str, float]] = {}
@@ -1424,6 +1542,48 @@ class PhotoIndexer:
         ]
 
         clusters = cluster_face_embeddings(faces_payload, saved_names)
+
+        # Replay persisted manual person merges so re-clustering never splits merged people again.
+        if clusters and merge_rows:
+            face_vec_by_id = {int(f["face_id"]): f["embedding"] for f in faces_payload}
+            face_sig_by_id = {int(f["face_id"]): f["dedup_sig"] for f in faces_payload}
+            for mr in merge_rows:
+                ra = np.frombuffer(mr["rep_a"], dtype=np.float32)
+                rb = np.frombuffer(mr["rep_b"], dtype=np.float32)
+                t_name = str(mr["target_name"] or "").strip()
+                best_a = max(
+                    range(len(clusters)),
+                    key=lambda idx: float(clusters[idx]["rep_embedding"] @ ra),
+                )
+                best_b = max(
+                    range(len(clusters)),
+                    key=lambda idx: float(clusters[idx]["rep_embedding"] @ rb),
+                )
+                if (
+                    best_a != best_b
+                    and float(clusters[best_a]["rep_embedding"] @ ra) >= 0.62
+                    and float(clusters[best_b]["rep_embedding"] @ rb) >= 0.62
+                ):
+                    keep_idx, drop_idx = (
+                        (best_a, best_b)
+                        if clusters[best_a]["photo_count"] >= clusters[best_b]["photo_count"]
+                        else (best_b, best_a)
+                    )
+                    keep = clusters[keep_idx]
+                    drop = clusters.pop(drop_idx)
+                    merged_fids = list(dict.fromkeys([*keep["face_ids"], *drop["face_ids"]]))
+                    keep["face_ids"] = merged_fids
+                    keep["photo_count"] = len(
+                        {face_sig_by_id[fid] for fid in merged_fids if fid in face_sig_by_id}
+                    )
+                    vecs = [face_vec_by_id[fid] for fid in merged_fids if fid in face_vec_by_id]
+                    if vecs:
+                        rep = np.mean(vecs, axis=0).astype(np.float32)
+                        rn = float(np.linalg.norm(rep))
+                        keep["rep_embedding"] = (rep / rn) if rn > 0 else rep
+                    if not keep["name"]:
+                        keep["name"] = str(drop["name"] or "").strip() or t_name
+            clusters.sort(key=lambda c: c["photo_count"], reverse=True)
 
         with self._db_lock, self._connect() as conn:
             conn.execute("UPDATE photo_faces SET person_id = NULL")
@@ -1757,11 +1917,22 @@ class PhotoIndexer:
                     self._save_thumb(int(pid_row["id"]), pil_img)
             conn.commit()
 
+    def count_dedup_photos(self, folder: Optional[str] = None) -> int:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        with self._mem_lock:
+            for i, p in enumerate(self._photos):
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                seen_sigs.add(self._dedup_sigs[i])
+        return len(seen_sigs)
+
     def browse(
         self,
         folder: Optional[str] = None,
         limit: int = 80,
         mode: str = "latest",
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
@@ -1778,7 +1949,8 @@ class PhotoIndexer:
             if mode == "random":
                 items = random.sample(items, min(limit, len(items)))
             else:
-                items = items[:limit]
+                start = max(0, int(offset))
+                items = items[start : start + limit]
             return [{**self._enrich_photo(p), "score": None} for p in items]
 
     def search_by_vector(
@@ -1843,6 +2015,7 @@ class PhotoIndexer:
         folder: Optional[str] = None,
         limit: int = 60,
         person_id_whitelist: Optional[set[int]] = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Hybrid search using parsed time/person filters, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
@@ -1902,9 +2075,8 @@ class PhotoIndexer:
                         continue
                     seen_sigs.add(sig)
                     results.append({**self._enrich_photo(self._photos[orig_idx]), "score": None})
-                    if len(results) >= limit:
-                        break
-                return results
+                start = max(0, int(offset))
+                return results[start : start + limit]
 
             if not parsed.semantic_text and has_lex:
                 lex_hits: list[tuple[bool, float, str, int]] = []
@@ -1934,9 +2106,8 @@ class PhotoIndexer:
                                 "match_pct": 99 if is_exact else 90,
                             }
                         )
-                        if len(results) >= limit:
-                            break
-                    return results
+                    start = max(0, int(offset))
+                    return results[start : start + limit]
 
             sem_query = parsed.semantic_text or parsed.raw
             if self._emb_matrix.size == 0:
@@ -1998,9 +2169,8 @@ class PhotoIndexer:
                         ),
                     }
                 )
-                if len(results) >= limit:
-                    break
-            return results
+            start = max(0, int(offset))
+            return results[start : start + limit]
 
     def similar_photos(
         self,
@@ -2049,6 +2219,19 @@ class PhotoIndexer:
         self.reload_memory_index()
         return self.get_person(person_id)
 
+    def count_person_photos(self, person_id: int, folder: Optional[str] = None) -> int:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        with self._mem_lock:
+            target_ids = self._person_to_photo_ids.get(person_id, set())
+            for i, p in enumerate(self._photos):
+                if p["id"] not in target_ids:
+                    continue
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                seen_sigs.add(self._dedup_sigs[i])
+        return len(seen_sigs)
+
     def person_photos(
         self,
         person_id: int,
@@ -2057,6 +2240,7 @@ class PhotoIndexer:
         limit: int = 80,
         query_text: str = "",
         engine: Any = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         with self._mem_lock:
             if person_id not in self._person_by_id:
@@ -2073,6 +2257,7 @@ class PhotoIndexer:
                 folder=folder,
                 limit=limit,
                 person_id_whitelist=target_ids,
+                offset=offset,
             )
 
         if query_vec is not None:
@@ -2094,15 +2279,15 @@ class PhotoIndexer:
                     continue
                 seen_sigs.add(sig)
                 results.append({**self._enrich_photo(p), "score": None})
-                if len(results) >= limit:
-                    break
-        return results
+        start = max(0, int(offset))
+        return results[start : start + limit]
 
     def list_flaws(
         self,
         kind: str = "all",
         folder: Optional[str] = None,
         limit: int = 80,
+        offset: int = 0,
     ) -> dict[str, Any]:
         norm_folder = normalize_dir_path(folder) if folder else None
         counts = {"all": 0, "blur": 0, "underexposed": 0, "overexposed": 0, "blink": 0}
@@ -2130,9 +2315,13 @@ class PhotoIndexer:
                     candidates.append((float(flaw["flaw_score"]), p["taken_at"], item))
 
         candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        start = max(0, int(offset))
+        page = candidates[start : start + limit]
         return {
-            "results": [c[2] for c in candidates[:limit]],
+            "results": [c[2] for c in page],
             "counts": counts,
+            "total_matching": len(candidates),
+            "has_more": (start + limit) < len(candidates),
         }
 
     def dismiss_flaw(self, photo_id: int) -> int:
@@ -2164,6 +2353,7 @@ class PhotoIndexer:
         limit: int = 60,
         query_text: str = "",
         engine: Any = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_text = query_text.strip()
@@ -2357,7 +2547,427 @@ class PhotoIndexer:
             else:
                 ranked.sort(key=lambda x: x[1], reverse=True)
 
+            start = max(0, int(offset))
             return {
-                "results": [r[2] for r in ranked[:limit]],
-                "total_in_scope": scope_total,
+                "results": [r[2] for r in ranked[start : start + limit]],
+                "total_in_scope": len(ranked) if q is not None or clean_text else scope_total,
+                "has_more": (start + limit) < len(ranked),
             }
+
+    @staticmethod
+    def _parse_ts(taken_at: str) -> Optional[float]:
+        try:
+            return datetime.strptime(taken_at[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except Exception:
+            return None
+
+    def _get_similar_groups(self) -> list[dict[str, Any]]:
+        """Lazily group visually near-identical and burst-sequence photos."""
+        with self._mem_lock:
+            if self._similar_groups_cache is not None:
+                return self._similar_groups_cache
+            if len(self._photos) < 2 or self._emb_matrix.size == 0:
+                self._similar_groups_cache = []
+                return self._similar_groups_cache
+
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            dedup_indices: list[int] = []
+            for i, _p in enumerate(self._photos):
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                dedup_indices.append(i)
+
+            n = len(dedup_indices)
+            if n < 2:
+                self._similar_groups_cache = []
+                return self._similar_groups_cache
+
+            mat = self._emb_matrix[np.asarray(dedup_indices, dtype=np.int64)]
+            ts_arr = [self._parse_ts(self._photos[i]["taken_at"]) for i in dedup_indices]
+            folders = [self._photos[i]["folder"] for i in dedup_indices]
+
+            used = [False] * n
+            groups: list[dict[str, Any]] = []
+            chunk = 128
+
+            for start in range(0, n, chunk):
+                end = min(n, start + chunk)
+                sims_block = mat[start:end] @ mat.T
+                for local_r in range(end - start):
+                    anchor = start + local_r
+                    if used[anchor]:
+                        continue
+                    row_sims = sims_block[local_r]
+                    cand_idxs = np.where(row_sims >= 0.895)[0]
+                    if len(cand_idxs) < 2:
+                        continue
+
+                    members: list[int] = [anchor]
+                    anchor_ts = ts_arr[anchor]
+                    anchor_folder = folders[anchor]
+                    max_sim = 0.0
+                    for c_raw in cand_idxs:
+                        c = int(c_raw)
+                        if c == anchor or used[c]:
+                            continue
+                        sim_val = float(row_sims[c])
+                        is_dup = sim_val >= 0.935
+                        is_burst = (
+                            not is_dup
+                            and folders[c] == anchor_folder
+                            and anchor_ts is not None
+                            and ts_arr[c] is not None
+                            and abs(ts_arr[c] - anchor_ts) <= 180.0
+                        )
+                        if is_dup or is_burst:
+                            members.append(c)
+                            if sim_val > max_sim:
+                                max_sim = sim_val
+
+                    if len(members) < 2:
+                        continue
+                    for m in members:
+                        used[m] = True
+
+                    orig_ids = sorted(self._photos[dedup_indices[m]]["id"] for m in members)
+                    digest = hashlib.sha1(
+                        ",".join(str(pid) for pid in orig_ids).encode("ascii")
+                    ).hexdigest()[:16]
+                    group_key = f"sg:{digest}"
+                    if group_key in self._dismissed_similar_groups:
+                        continue
+
+                    enriched_members = []
+                    for m in members:
+                        orig_i = dedup_indices[m]
+                        ph = self._photos[orig_i]
+                        has_flaw = ph["id"] in self._photo_to_flaw
+                        px = int(ph.get("width", 0)) * int(ph.get("height", 0))
+                        rank_key = (0 if has_flaw else 1, px, int(ph.get("size_bytes", 0)))
+                        enriched_members.append(
+                            (rank_key, {**self._enrich_photo(ph), "score": None})
+                        )
+                    enriched_members.sort(key=lambda x: x[0], reverse=True)
+                    photos_out: list[dict[str, Any]] = []
+                    for pos, (_rk, item) in enumerate(enriched_members):
+                        item["recommended"] = pos == 0
+                        photos_out.append(item)
+
+                    groups.append(
+                        {
+                            "group_key": group_key,
+                            "count": len(photos_out),
+                            "similarity_pct": max(85, min(99, int(round(max_sim * 100)))),
+                            "taken_at": photos_out[0]["taken_at"],
+                            "folders": sorted({ph["folder"] for ph in photos_out}),
+                            "photos": photos_out,
+                        }
+                    )
+
+            groups.sort(key=lambda g: (g["similarity_pct"], g["taken_at"]), reverse=True)
+            self._similar_groups_cache = groups
+            return self._similar_groups_cache
+
+    def list_similar_groups(
+        self, folder: Optional[str] = None, limit: int = 20, offset: int = 0
+    ) -> dict[str, Any]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        all_groups = self._get_similar_groups()
+        filtered = (
+            [g for g in all_groups if norm_folder in g["folders"]]
+            if norm_folder
+            else all_groups
+        )
+        start = max(0, int(offset))
+        return {
+            "groups": filtered[start : start + limit],
+            "total_groups": len(filtered),
+            "has_more": (start + limit) < len(filtered),
+        }
+
+    def dismiss_similar_group(self, group_key: str) -> bool:
+        key = group_key.strip()
+        if not key:
+            return False
+        with self._db_lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO dismissed_similar_groups (group_key, dismissed_at) "
+                "VALUES (?, ?)",
+                (key, int(time.time())),
+            )
+            conn.commit()
+        self.reload_memory_index()
+        return True
+
+    def get_people_graph(self, min_shared: int = 1) -> dict[str, Any]:
+        """Build co-occurrence people graph from deduplicated group photos."""
+        with self._mem_lock:
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            edge_counts: dict[tuple[int, int], int] = {}
+            for i, p in enumerate(self._photos):
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                plist = self._photo_to_people.get(p["id"], ())
+                if len(plist) < 2:
+                    continue
+                pids = sorted({int(per["id"]) for per in plist})
+                for idx_a in range(len(pids)):
+                    for idx_b in range(idx_a + 1, len(pids)):
+                        pair = (pids[idx_a], pids[idx_b])
+                        edge_counts[pair] = edge_counts.get(pair, 0) + 1
+
+            edges = [
+                {"source": a, "target": b, "shared_photos": cnt}
+                for (a, b), cnt in edge_counts.items()
+                if cnt >= min_shared
+            ]
+            edges.sort(key=lambda e: e["shared_photos"], reverse=True)
+            nodes = [
+                {
+                    "id": per["id"],
+                    "display_name": per["display_name"],
+                    "cover_face_id": per["cover_face_id"],
+                    "photo_count": per["photo_count"],
+                }
+                for per in self._persons
+            ]
+            return {"nodes": nodes, "edges": edges}
+
+    def co_occurrence_photos(
+        self,
+        person_a: int,
+        person_b: int,
+        folder: Optional[str] = None,
+        limit: int = 80,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        with self._mem_lock:
+            pa = self._person_by_id.get(person_a)
+            pb = self._person_by_id.get(person_b)
+            if pa is None or pb is None:
+                return {
+                    "person_a": None,
+                    "person_b": None,
+                    "results": [],
+                    "total_in_scope": 0,
+                    "has_more": False,
+                }
+            ids_a = self._person_to_photo_ids.get(person_a, set())
+            ids_b = self._person_to_photo_ids.get(person_b, set())
+            shared_ids = ids_a & ids_b
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            results: list[dict[str, Any]] = []
+            for i, p in enumerate(self._photos):
+                if p["id"] not in shared_ids:
+                    continue
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                results.append({**self._enrich_photo(p), "score": None})
+            start = max(0, int(offset))
+            return {
+                "person_a": dict(pa),
+                "person_b": dict(pb),
+                "results": results[start : start + limit],
+                "total_in_scope": len(results),
+                "has_more": (start + limit) < len(results),
+            }
+
+    def suggest_similar_people(
+        self, min_sim: float = 0.42, limit: int = 12
+    ) -> list[dict[str, Any]]:
+        """Find pairs of separate person clusters with high centroid similarity."""
+        with self._db_lock, self._connect() as conn:
+            p_rows = conn.execute(
+                "SELECT id, rep_embedding FROM persons ORDER BY photo_count DESC, id ASC"
+            ).fetchall()
+            split_rows = conn.execute("SELECT rep_a, rep_b FROM person_splits").fetchall()
+
+        if len(p_rows) < 2:
+            return []
+
+        reps: dict[int, np.ndarray] = {}
+        ordered_ids: list[int] = []
+        for r in p_rows:
+            pid = int(r["id"])
+            vec = np.frombuffer(r["rep_embedding"], dtype=np.float32)
+            n = float(np.linalg.norm(vec))
+            reps[pid] = (vec / n) if n > 0 else vec
+            ordered_ids.append(pid)
+
+        splits: list[tuple[np.ndarray, np.ndarray]] = [
+            (
+                np.frombuffer(sr["rep_a"], dtype=np.float32),
+                np.frombuffer(sr["rep_b"], dtype=np.float32),
+            )
+            for sr in split_rows
+        ]
+
+        candidates: list[tuple[float, int, int]] = []
+        with self._mem_lock:
+            p_map = {p["id"]: dict(p) for p in self._persons}
+
+        for i in range(len(ordered_ids)):
+            for j in range(i + 1, len(ordered_ids)):
+                ida, idb = ordered_ids[i], ordered_ids[j]
+                if ida not in p_map or idb not in p_map:
+                    continue
+                va, vb = reps[ida], reps[idb]
+                sim = float(va @ vb)
+                if sim < min_sim:
+                    continue
+                is_split = any(
+                    (float(va @ ra) >= 0.65 and float(vb @ rb) >= 0.65)
+                    or (float(va @ rb) >= 0.65 and float(vb @ ra) >= 0.65)
+                    for ra, rb in splits
+                )
+                if is_split:
+                    continue
+                candidates.append((sim, ida, idb))
+
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return [
+            {
+                "person_a": p_map[ida],
+                "person_b": p_map[idb],
+                "similarity_pct": max(50, min(99, int(round(sim * 100)))),
+            }
+            for sim, ida, idb in candidates[:limit]
+        ]
+
+    def merge_persons(
+        self,
+        source_ids: list[int],
+        target_id: int,
+        new_name: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Merge source person clusters into target person and persist merge history."""
+        clean_sources = sorted({int(sid) for sid in source_ids if int(sid) != int(target_id)})
+        if not clean_sources:
+            return self.get_person(target_id)
+
+        with self._mem_lock:
+            sig_by_pid = {p["id"]: self._dedup_sigs[i] for i, p in enumerate(self._photos)}
+
+        with self._db_lock, self._connect() as conn:
+            target_row = conn.execute(
+                "SELECT id, name, cover_face_id, rep_embedding FROM persons WHERE id = ?",
+                (target_id,),
+            ).fetchone()
+            if target_row is None:
+                return None
+
+            ph_src = ",".join("?" for _ in clean_sources)
+            src_rows = conn.execute(
+                f"SELECT id, name, rep_embedding FROM persons WHERE id IN ({ph_src})",
+                clean_sources,
+            ).fetchall()
+            if not src_rows:
+                return self.get_person(target_id)
+
+            resolved_name = (new_name or "").strip()[:40]
+            if not resolved_name:
+                resolved_name = str(target_row["name"] or "").strip()
+            if not resolved_name:
+                for sr in src_rows:
+                    nm = str(sr["name"] or "").strip()
+                    if nm:
+                        resolved_name = nm
+                        break
+
+            now_ts = int(time.time())
+            target_rep_old = target_row["rep_embedding"]
+            for sr in src_rows:
+                conn.execute(
+                    "INSERT INTO person_merges (rep_a, rep_b, target_name, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (sr["rep_embedding"], target_rep_old, resolved_name, now_ts),
+                )
+
+            conn.execute(
+                f"UPDATE photo_faces SET person_id = ? WHERE person_id IN ({ph_src})",
+                [target_id, *clean_sources],
+            )
+
+            face_rows = conn.execute(
+                """
+                SELECT id, photo_id, det_score, face_size_px, sharpness, embedding
+                FROM photo_faces WHERE person_id = ?
+                """,
+                (target_id,),
+            ).fetchall()
+
+            if face_rows:
+                vecs: list[np.ndarray] = []
+                unique_sigs: set[Any] = set()
+                best_face_id = int(target_row["cover_face_id"])
+                best_score = -1.0
+                for fr in face_rows:
+                    fid = int(fr["id"])
+                    pid = int(fr["photo_id"])
+                    unique_sigs.add(sig_by_pid.get(pid, (pid,)))
+                    vec = np.frombuffer(fr["embedding"], dtype=np.float32)
+                    norm = float(np.linalg.norm(vec))
+                    if norm > 0:
+                        vec = vec / norm
+                    vecs.append(vec)
+                    q_score = (
+                        float(fr["det_score"])
+                        * (max(1.0, float(fr["face_size_px"])) ** 0.7)
+                        * (min(120.0, max(1.0, float(fr["sharpness"]))) ** 0.3)
+                    )
+                    if q_score > best_score:
+                        best_score = q_score
+                        best_face_id = fid
+
+                new_rep = np.mean(vecs, axis=0).astype(np.float32)
+                rn = float(np.linalg.norm(new_rep))
+                if rn > 0:
+                    new_rep = new_rep / rn
+                new_rep_bytes = new_rep.tobytes()
+
+                conn.execute(
+                    """
+                    UPDATE persons
+                    SET name = ?, cover_face_id = ?, photo_count = ?, rep_embedding = ?
+                    WHERE id = ?
+                    """,
+                    (resolved_name, best_face_id, len(unique_sigs), new_rep_bytes, target_id),
+                )
+                if resolved_name:
+                    conn.execute(
+                        "INSERT INTO person_names (name, rep_embedding, updated_at) "
+                        "VALUES (?, ?, ?)",
+                        (resolved_name, new_rep_bytes, now_ts),
+                    )
+
+            conn.execute(f"DELETE FROM persons WHERE id IN ({ph_src})", clean_sources)
+            conn.commit()
+
+        self.reload_memory_index()
+        return self.get_person(target_id)
+
+    def reject_person_merge(self, person_a_id: int, person_b_id: int) -> bool:
+        with self._db_lock, self._connect() as conn:
+            ra = conn.execute(
+                "SELECT rep_embedding FROM persons WHERE id = ?", (person_a_id,)
+            ).fetchone()
+            rb = conn.execute(
+                "SELECT rep_embedding FROM persons WHERE id = ?", (person_b_id,)
+            ).fetchone()
+            if ra is None or rb is None:
+                return False
+            conn.execute(
+                "INSERT INTO person_splits (rep_a, rep_b, created_at) VALUES (?, ?, ?)",
+                (ra["rep_embedding"], rb["rep_embedding"], int(time.time())),
+            )
+            conn.commit()
+        return True
