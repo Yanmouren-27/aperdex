@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a crash, incorrect search result, or UI/packaging issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please keep personal paths or private album names redacted.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Briefly describe what went wrong and what you expected instead.
+      placeholder: e.g. Clicking "+ Add Folder" did not open the folder dialog...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can someone else reproduce this?
+      placeholder: |
+        1. Double-click 启动照片搜索.bat
+        2. Click '...'
+        3. See error '...'
+  - type: dropdown
+    id: package-type
+    attributes:
+      label: How are you running Aperdex?
+      options:
+        - Windows Portable Full Zip (win64-full)
+        - Windows Portable Lite Zip (win64-lite)
+        - From source (.venv / Python 3.12)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Aperdex version
+      description: Check the GitHub Release tag or latest commit.
+      placeholder: e.g. v1.1.3
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows version & hardware backend
+      description: Look at the top-left hardware pill (e.g. DirectML GPU, AMD NPU, CPU).
+      placeholder: e.g. Windows 11 24H2, RTX 4060 DirectML / Ryzen 7 8845H NPU
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console output or screenshots
+      description: Paste any terminal error or drag-and-drop screenshots if helpful.
+      render: text

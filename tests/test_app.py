@@ -764,8 +764,13 @@ def test_no_personal_paths_or_albums_in_repo() -> None:
     scan_dirs = [repo_root / "app", repo_root / "scripts", repo_root / "tests"]
     files_to_check: list[Path] = [
         repo_root / "README.md",
+        repo_root / "README.zh-CN.md",
+        repo_root / "CHANGELOG.md",
         repo_root / "启动照片搜索.bat",
     ]
+    issue_tpl_dir = repo_root / ".github" / "ISSUE_TEMPLATE"
+    if issue_tpl_dir.is_dir():
+        files_to_check.extend(sorted(issue_tpl_dir.glob("*.yml")))
     for folder in scan_dirs:
         if folder.is_dir():
             for p in folder.rglob("*"):

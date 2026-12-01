@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest an improvement, new capability, or platform target
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the real workflow or frustration you hit when searching local photos/videos.
+      placeholder: e.g. When browsing screenshots, I want to filter by folder + date together...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should it work from a user's perspective?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: Hardware, collection size, OS, or links to similar tools if relevant.

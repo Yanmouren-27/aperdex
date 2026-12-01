@@ -1,77 +1,189 @@
-# Aperdex — 本地照片智能检索
+<div align="center">
 
-完全离线运行在个人电脑上的本地照片、人物与视频智能检索工具——支持以文搜图、以图找相似、人脸自动聚类、视频按画面跳秒定位、模糊/过暗/过曝/闭眼废片筛查，以及相机原片（如 `.ARW`、`.CR2`、`.NEF`、`.DNG` 等）与 JPEG 同名自动折叠。所有计算与数据完全留在本地，不上传任何照片或隐私信息。
+# Aperdex
 
-## 主要功能
+**Zero-cloud desktop AI search for local photos, screenshots, faces, and videos.**
 
-- **以文搜图 / 以图搜图（含时间与人物混合检索）**：支持中英文自然语言描述搜图、以图找相似，并可按拍摄年月/季节（如 `2025年7月`、`去年夏天`）、已命名人物及相机编号/文件名组合精确筛选，自动过滤低相关结果。
-- **离线画面文字识别（OCR）**：自动识别并索引照片、聊天截图、PPT、门票、发票与路牌里的中英文文字，可直接按图中文字精确搜图。
-- **人物归类**：自动检测照片中的人脸并聚类分组，支持按人物浏览、手动命名与搜索联动。
-- **本地视频画面搜索**：自动抽帧建立视频画面索引，直接按内容搜索本地视频并跳转到对应秒数播放。
-- **瑕疵照片筛选**：自动识别模糊虚焦、曝光不足、高光过曝及疑似闭眼照片，支持一键移出清单，绝不删除本地原片。
-- **同片折叠**：自动识别同一组拍摄的 RAW 原片与 JPEG 副本以及重复文件，浏览时默认只展示最清晰的一张。
-- **多硬件兼容与一键切换**：自动识别本地 **AMD 锐龙 NPU**、**Windows DirectML 显卡（NVIDIA / Intel / AMD 独显与核显）** 及 **处理器模式**，无需安装 CUDA，网页左上角菜单可随时热切换设备并自动保存。
+**English** · [简体中文](README.zh-CN.md)
 
-## 开箱即用（Windows Release 版，推荐普通用户）
+[![Release](https://img.shields.io/github/v/release/Yanmouren-27/aperdex?style=flat-square&color=111827)](https://github.com/Yanmouren-27/aperdex/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Yanmouren-27/aperdex/ci.yml?branch=main&style=flat-square)](https://github.com/Yanmouren-27/aperdex/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)
 
-1. 前往 [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases) 下载最新绿色免安装压缩包：
-   - **完整离线包（`aperdex-*-win64-full.zip`，推荐）**：已内置全部本地运行环境与基础视觉/人脸模型，解压即可使用，无需联网或配置 Python；
-   - **轻量运行包（`aperdex-*-win64-lite.zip`）**：已内置绿色 Python 与硬件加速环境，体积更小，解压后运行 `runtime\python.exe scripts\export_model.py` 与 `runtime\python.exe scripts\download_aux_models.py` 即可补齐模型。
-2. 解压后直接双击根目录下的 `启动照片搜索.bat`，会自动在默认浏览器打开 `http://127.0.0.1:8765`。
-3. 首次打开点击「选择照片文件夹」或右上角「+ 添加文件夹」，等待后台整理完毕即可开始检索。
+<br />
 
-## 硬件加速说明
+![Aperdex Demo](docs/assets/demo.gif)
 
-程序启动时自动按 **AMD NPU → Windows DirectML 显卡 → 处理器** 的顺序选择最优硬件：
+</div>
 
-- **通用 Windows 电脑（Intel / AMD 处理器，NVIDIA / Intel / AMD 独显与核显）**：开箱默认启用 DirectML 显卡加速（免装 CUDA），无独显时自动使用集成核显，无独立 GPU 也可平稳退回处理器模式。
-- **网页端一键切换设备**：点击页面顶部左上角硬件状态胶囊，即可在下拉菜单中直接切换「自动选择（推荐）」、NPU、具体独立显卡 / 集成核显或处理器模式。
-- **环境变量偏好（可选）**：启动前也可通过 `PHOTO_GPU_PREF` 指定默认偏好（如 `auto`、`nvidia`、`iris`、`amd`、`integrated`、`discrete`、`cpu`）。
-- **AMD 锐龙 7840 / 8845 NPU 机型（进阶可选）**：如需开启 12 核 NPU + 核显低功耗协同加速，可在源码环境下依次运行下方 NPU 工具链脚本完成本地编译。
+Aperdex turns any Windows PC into a fast, completely offline visual search engine for your local folders. Search tens of thousands of photos by plain description, pull up screenshots and receipts by the text inside them, jump straight to matching timestamps in local videos, group people by face, screen out blurry or overexposed shots, and browse RAW+JPEG pairs folded cleanly together — with zero cloud uploads, zero Docker containers, and zero Python setup required.
 
-## 从源码运行与二次开发
+---
 
-1. 创建并激活 Python 3.12 虚拟环境，安装项目依赖（Windows 默认自动安装 DirectML 加速包）：
+## Why Aperdex?
+
+| Capability | **Aperdex** | **Self-Hosted Suites** *(Immich / PhotoPrism)* | **File Explorers** *(Windows Explorer / Everything)* |
+| :--- | :--- | :--- | :--- |
+| **Setup** | Unzip & double-click portable bundle | Server, Docker, database & background services | Built-in / instant filename scan |
+| **100% Offline & Local-Only** | Runs on `127.0.0.1` with zero network calls | Runs on your own server | Local disk only |
+| **Semantic Photo Search** | Natural-language CN/EN + time, person & camera filters | Smart search included | Filenames & metadata only |
+| **Offline Screenshot OCR** | Built-in bilingual text search inside receipts, slides & chats | Limited / external plugins | Partial Windows Search index |
+| **Video Timestamp Jump** | Search frames & jump straight to the matching second | Video transcoding/playback | File-level only |
+| **Hardware Acceleration** | AMD Ryzen AI NPU, DirectML GPU (NVIDIA/Intel/AMD) & CPU | Server GPU / CPU | CPU only |
+| **Original File Safety** | Strictly read-only — never moves, renames, or deletes originals | Manages library storage | Manual file operations |
+
+---
+
+## Key Features
+
+- **Hybrid Semantic & Similarity Search**: Describe a scene in plain English or Chinese (*"black puppy"*, *"city night lights"*, *"last summer sunset"*), combine time ranges, named people, or camera codes/filenames, or find visually similar shots from any image. Low-confidence noise is filtered automatically.
+- **Offline Text Search inside Images (OCR)**: Automatically extracts Chinese and English text from screenshots, chat logs, slides, receipts, tickets, and street signs using local ONNX models so exact keywords jump right to the top.
+- **Face Clustering & People Browsing**: Detects and groups recurring faces locally (`YuNet` + `ArcFace`). Name anyone once and combine their name directly in search queries.
+- **Video Frame Search & Timestamp Jump**: Samples keyframes from local videos so you can search inside footage and seek straight to the matching moment in the built-in player.
+- **Non-Destructive Flaw Screening**: Surfaces blurry, underexposed, overexposed, or eyes-closed shots with one-click *"Keep / Dismiss"* curation — originals on disk are never touched or deleted.
+- **RAW + JPEG & Duplicate Folding**: Automatically stacks matching camera RAW files (`.ARW`, `.CR2`, `.NEF`, `.DNG`, etc.) with their JPEG pairs and folds duplicate copies to show the sharpest frame.
+- **Auto Hardware Acceleration + Live Switcher**: Automatically picks **AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD, no CUDA needed) → CPU**, with one-click switching right from the top-left pill.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-light.png" alt="Aperdex Light Mode Gallery" />
+      <br /><sub><b>Light Mode Gallery</b> — clean responsive grid with album & hardware pills</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-dark.png" alt="Aperdex Dark Mode Gallery" />
+      <br /><sub><b>Dark Mode Gallery</b> — one-click theme switch persisted locally</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-search.png" alt="Semantic Search Results" />
+      <br /><sub><b>Natural-Language Search</b> — sub-millisecond vector ranking with match scores</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-ocr.png" alt="Offline OCR Search Results" />
+      <br /><sub><b>Local Offline OCR</b> — exact keyword matching inside screenshots & receipts</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Quick Start (Windows Portable Release)
+
+No Python, Git, or CUDA installation is required:
+
+1. Download the latest archive from [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases):
+   - **`aperdex-*-win64-full.zip`** *(Recommended, ~973 MB)* — batteries included: portable Python runtime, DirectML hardware acceleration, and all vision, face, and OCR ONNX models. Works completely offline after unzipping.
+   - **`aperdex-*-win64-lite.zip`** *(~142 MB)* — includes the portable Python runtime and acceleration packages without model weights; after unzipping, run:
+     ```powershell
+     .\runtime\python.exe scripts\export_model.py
+     .\runtime\python.exe scripts\download_aux_models.py
+     ```
+2. Extract the zip file to a folder on your PC (avoiding protected `Program Files` paths).
+3. Double-click **`启动照片搜索.bat`** in the root folder. It starts the local server and opens `http://127.0.0.1:8765` in your browser.
+4. Click **`+ 添加文件夹`** *(Add Folder)* to choose any local photo/video folders using the native Windows Explorer dialog. Wait for the first scan to finish and start searching.
+
+---
+
+## Upgrading Without Losing Your Index
+
+All scanned photo embeddings, thumbnails, face clusters/names, and OCR text live inside the **`data/`** folder next to the launcher (`data/photos.db`, `data/thumbs/`, `data/faces/`, `data/video_thumbs/`).
+
+When upgrading to a newer portable release:
+1. Close any running Aperdex window/terminal.
+2. Unzip the new release into a new folder.
+3. Copy your old **`data/`** directory into the new release root before launching `启动照片搜索.bat`.
+
+---
+
+## Hardware Acceleration
+
+At startup, Aperdex automatically picks the fastest available local backend in this order:
+
+**AMD Ryzen AI NPU → Windows DirectML GPU (NVIDIA / Intel / AMD discrete or integrated) → CPU fallback**
+
+- **Live Switcher**: Click the hardware pill at the top-left of the web UI at any time to switch between Auto, NPU, specific GPUs, or CPU mode (your preference is saved automatically).
+- **Environment Variable (Optional)**: Set `PHOTO_GPU_PREF` before launch (`auto`, `nvidia`, `iris`, `amd`, `integrated`, `discrete`, `cpu`).
+- **AMD Ryzen 7840 / 8845 Phoenix NPU (Advanced / From Source)**: Run the optional XRT/IRON kernel setup scripts under [Run from Source](#run-from-source) to enable 12-core NPU + GPU cooperative inference.
+
+---
+
+## FAQ
+
+<details>
+<summary><b>Windows SmartScreen warns when running the zip or launcher — why?</b></summary>
+
+Open-source releases are not currently code-signed with an expensive commercial EV certificate, so Windows Defender SmartScreen may show *"Windows protected your PC"* on the first launch of `启动照片搜索.bat`. Click **More info → Run anyway** if you downloaded the archive directly from the official [GitHub Releases](https://github.com/Yanmouren-27/aperdex/releases) page, or inspect the entire launcher and Python source code right in this repository.
+</details>
+
+<details>
+<summary><b>Is Aperdex genuinely 100% offline? Does it upload photos or telemetry?</b></summary>
+
+Yes. With `win64-full.zip`, every vision model (`Chinese-CLIP` ONNX), face model (`YuNet` + `ArcFace`), and OCR model (`PP-OCRv4` ONNX) runs locally inside `127.0.0.1:8765`. There is no account system, no analytics, and no outbound request during indexing or search — you can disconnect Wi-Fi completely and verify in Windows Resource Monitor.
+</details>
+
+<details>
+<summary><b>Can Aperdex modify, rename, or delete my original photos?</b></summary>
+
+Never. Aperdex treats source folders as strictly read-only. Thumbnails, cropped face avatars, and the SQLite index are stored inside `data/`. Even dismissing an image in the Flaw Screening tab only hides it from the screening list in `photos.db`.
+</details>
+
+<details>
+<summary><b>What about macOS (Apple Silicon) and Linux?</b></summary>
+
+Aperdex is built for **Windows x64** today so DirectML GPU acceleration works out of the box without CUDA. macOS (Apple Silicon / CoreML) support is scoped on the roadmap — follow releases or upvote the issue tracker if you want to help test it.
+</details>
+
+---
+
+## Roadmap
+
+- [ ] One-click **English / Chinese UI language toggle** in the web interface
+- [ ] Signed Windows installer (`.exe` / Winget manifest) to reduce SmartScreen friction
+- [ ] **macOS (Apple Silicon)** CoreML / Metal build
+- [ ] Optional higher-accuracy retrieval model preset (`SigLIP 2`)
+
+Have an idea or ran into a bug? Open an issue with the templates in [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE) — feedback is always welcome.
+
+---
+
+## Run from Source
+
+Requires **Python 3.12** on Windows (or Linux for CPU development/tests):
 
 ```powershell
+# 1. Create and activate virtual environment (installs DirectML runtime on Windows)
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-```
 
-2. 导出主图像与文本检索模型并下载人脸/辅助模型（模型保存在本地 `models/` 目录，不会提交到仓库）：
-
-```powershell
+# 2. Export search model & download face/OCR ONNX models into ./models/
 .\.venv\Scripts\python.exe scripts\export_model.py
 .\.venv\Scripts\python.exe scripts\download_aux_models.py
-```
 
-3. （可选）仅 AMD 锐龙 Phoenix NPU 机型如需启用 NPU 协同加速：
-
-```powershell
+# 3. (Optional) AMD Ryzen Phoenix 7840/8845 NPU kernel compilation
 .\.venv\Scripts\python.exe scripts\setup_iron_npu.py
 .\.venv\Scripts\python.exe scripts\compile_npu_kernels.py
 .\.venv\Scripts\python.exe scripts\verify_npu.py
-```
 
-4. 命令行批量建立索引或直接启动服务：
-
-```powershell
-# 命令行扫描任意指定照片文件夹
+# 4. Run web server or batch-index via CLI
+.\.venv\Scripts\python.exe -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 .\.venv\Scripts\python.exe scripts\index_folder.py "D:\Photos" "E:\Travel"
 
-# 或双击 启动照片搜索.bat 启动网页服务后在界面中添加文件夹
-.\.venv\Scripts\python.exe -m uvicorn app.server:app --host 127.0.0.1 --port 8765
-```
-
-5. 构建绿色免安装 Release 压缩包与运行本地检查：
-
-```powershell
+# 5. Build portable zips & run lint + tests
 .\.venv\Scripts\python.exe scripts\build_release.py --version v1.1.3
 .\.venv\Scripts\ruff.exe check app scripts tests
 .\.venv\Scripts\pytest.exe -q
 ```
 
-## 隐私与开源许可
+---
 
-- 本项目采用 [MIT License](LICENSE) 开源许可。
-- `.gitignore` 已排除 `.venv/`、`data/`、`models/`、`dist/` 及本地数据库文件，所有个人照片、人脸头像、索引库和模型权重均只保留在用户本机。
+## Changelog & License
+
+- See [CHANGELOG.md](CHANGELOG.md) for release notes across every version.
+- Released under the [MIT License](LICENSE). All local indexes, thumbnails, face crops, and ONNX weights are excluded by `.gitignore`.

@@ -150,7 +150,14 @@ def _copy_app_files(pkg_dir: Path) -> None:
         if src.exists():
             shutil.copy2(src, scripts_dst / script_name)
 
-    for root_file in ("启动照片搜索.bat", "README.md", "LICENSE", "pyproject.toml"):
+    for root_file in (
+        "启动照片搜索.bat",
+        "README.md",
+        "README.zh-CN.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "pyproject.toml",
+    ):
         src = ROOT_DIR / root_file
         if src.exists():
             shutil.copy2(src, pkg_dir / root_file)
