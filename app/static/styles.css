@@ -1105,6 +1105,14 @@ input {
   padding: 22px;
 }
 
+#packsModal {
+  z-index: 100;
+}
+
+#confirmModal {
+  z-index: 120;
+}
+
 .lightbox-shell {
   position: relative;
   width: min(1240px, 100%);
