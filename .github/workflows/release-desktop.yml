@@ -135,7 +135,9 @@ jobs:
         run: |
           if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
             for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip; do
-              [ -e "$f" ] && gh release upload "${{ inputs.version }}" "$f" --clobber
+              if [ -e "$f" ]; then
+                gh release upload "${{ inputs.version }}" "$f" --clobber
+              fi
             done
           else
             echo "Release ${{ inputs.version }} not created yet; skipping upload."
