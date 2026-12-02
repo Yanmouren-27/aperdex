@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import threading
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from app.indexer import SKIP_DIR_NAMES
 from app.raw_utils import RAW_IMAGE_EXTS, STANDARD_IMAGE_EXTS
@@ -16,15 +17,16 @@ from app.video_utils import SUPPORTED_VIDEO_EXTS
 _WATCH_EXTS = STANDARD_IMAGE_EXTS | RAW_IMAGE_EXTS | SUPPORTED_VIDEO_EXTS
 
 
-def compute_folder_fingerprint(folder: str | Path) -> tuple[int, int, int]:
-    """Return (file_count, total_bytes, max_mtime_ns) using fast iterative os.scandir."""
+def compute_folder_fingerprint(folder: str | Path) -> tuple[int, int, int, int]:
+    """Return (file_count, total_bytes, max_mtime_ns, names_xor) using fast os.scandir."""
     root = Path(folder)
     if not root.is_dir():
-        return (0, 0, 0)
+        return (0, 0, 0, 0)
 
     count = 0
     total_bytes = 0
     max_mtime = 0
+    names_xor = 0
     stack = [str(root)]
     while stack:
         cur = stack.pop()
@@ -32,15 +34,17 @@ def compute_folder_fingerprint(folder: str | Path) -> tuple[int, int, int]:
             with os.scandir(cur) as it:
                 for entry in it:
                     name = entry.name
+                    low = name.lower()
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if (
-                                name.lower() not in SKIP_DIR_NAMES
-                                and not name.startswith(".")
+                                low not in SKIP_DIR_NAMES
+                                and not name.startswith((".", "$"))
+                                and not low.endswith("_files")
                             ):
                                 stack.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
-                            if name.startswith("._"):
+                            if name.startswith("."):
                                 continue
                             dot = name.rfind(".")
                             if dot < 0 or name[dot:].lower() not in _WATCH_EXTS:
@@ -50,11 +54,15 @@ def compute_folder_fingerprint(folder: str | Path) -> tuple[int, int, int]:
                             total_bytes += int(st.st_size)
                             if st.st_mtime_ns > max_mtime:
                                 max_mtime = int(st.st_mtime_ns)
+                            names_xor ^= (
+                                zlib.crc32(entry.path.encode("utf-8", "surrogateescape"))
+                                & 0xFFFFFFFF
+                            )
                     except OSError:
                         continue
         except OSError:
             continue
-    return (count, total_bytes, max_mtime)
+    return (count, total_bytes, max_mtime, names_xor)
 
 
 class FolderWatcher:
@@ -66,7 +74,7 @@ class FolderWatcher:
         is_busy: Callable[[], bool],
         on_folders_changed: Callable[[list[str]], None],
         *,
-        interval_sec: float = 10.0,
+        interval_sec: float = 30.0,
         enabled: bool = True,
     ) -> None:
         self._get_folders = get_folders
@@ -77,9 +85,10 @@ class FolderWatcher:
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
-        self._baseline: dict[str, tuple[int, int, int]] = {}
-        self._pending: dict[str, tuple[int, int, int]] = {}
+        self._baseline: dict[str, tuple[int, int, int, int]] = {}
+        self._pending: dict[str, tuple[int, int, int, int]] = {}
         self._last_auto_sync_at = 0
+        self._last_total_files = 0
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -98,6 +107,20 @@ class FolderWatcher:
             self._enabled = bool(enabled)
             if not self._enabled:
                 self._pending.clear()
+
+    def refresh_baseline(self, folders: Optional[list[str]] = None) -> None:
+        """Update watcher baseline after internal mutations to avoid redundant sync."""
+        targets = folders if folders is not None else self._get_folders()
+        for folder in targets:
+            if not folder or not Path(folder).is_dir():
+                with self._lock:
+                    self._baseline.pop(folder, None)
+                    self._pending.pop(folder, None)
+                continue
+            fp = compute_folder_fingerprint(folder)
+            with self._lock:
+                self._baseline[folder] = fp
+                self._pending.pop(folder, None)
 
     def snapshot(self) -> dict[str, Any]:
         folders = self._get_folders()
@@ -119,6 +142,7 @@ class FolderWatcher:
         folders = [f for f in self._get_folders() if Path(f).is_dir()]
         settled: list[str] = []
         active_set = set(folders)
+        total_files = 0
 
         with self._lock:
             for stale in list(self._baseline):
@@ -130,6 +154,7 @@ class FolderWatcher:
             if self._stop_event.is_set():
                 break
             fp = compute_folder_fingerprint(folder)
+            total_files += fp[0]
             with self._lock:
                 if folder not in self._baseline:
                     self._baseline[folder] = fp
@@ -147,6 +172,9 @@ class FolderWatcher:
                 else:
                     self._pending[folder] = fp
 
+        with self._lock:
+            self._last_total_files = total_files
+
         if settled and not self._is_busy():
             with self._lock:
                 self._last_auto_sync_at = int(time.time())
@@ -154,7 +182,13 @@ class FolderWatcher:
         return settled
 
     def _run_loop(self) -> None:
-        while not self._stop_event.wait(self._interval):
+        while True:
+            wait_sec = self._interval
+            with self._lock:
+                if self._last_total_files > 15000 and wait_sec < 60.0:
+                    wait_sec = 60.0
+            if self._stop_event.wait(wait_sec):
+                break
             try:
                 self.scan_once()
             except Exception:

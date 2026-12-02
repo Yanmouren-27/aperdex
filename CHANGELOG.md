@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- **On-demand capability packs & slim desktop readiness (`能力包`)**: `ModelManager` separates core search (`~385 MB`), faces/graph (`~115 MB`), and OCR (`~16 MB`) packs with live streaming progress, mirror fallback, and safe slim startup when optional/core weights aren't bundled yet.
+- **On-demand capability packs & slim desktop readiness (`能力包`)**: `ModelManager` separates core search (`~719 MB`), faces/graph (`~171 MB`), and OCR (`~16 MB`) packs with live streaming progress, mirror fallback, post-install automatic backfill for existing photos, and safe slim startup when optional/core weights aren't bundled yet.
 - **Background folder auto-watch**: pure-Python stdlib `FolderWatcher` silently detects newly added or modified photos/videos with two-tick debounce and runs incremental indexing automatically (toggleable in settings).
 - **One-click English / Chinese UI (`EN / 中文`)**: localized interface, quick search chips, graph toolbar, curation bar, and pack manager in `app/static/i18n.js`.
 - **Curation & library workflow (`v1.4.0` baseline)**: photo favorites (`★ 收藏`), custom tags (`#标签`) with Lightbox editing and filter pills, multi-select batch actions (favorite, tag, collision-safe original export), and safe cross-platform OS Recycle Bin / Trash removal (`移入回收站`, never permanent unlink).

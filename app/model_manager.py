@@ -12,14 +12,14 @@ from typing import Any, Optional
 
 from app.npu_engine import MODELS_DIR, USER_MODELS_DIR, resolve_model_path, writable_models_dir
 
-GITHUB_MODELS_TAG = "v1.3.0"
+GITHUB_MODELS_TAG = "v1.4.0"
 GITHUB_MODELS_BASE = f"https://github.com/Yanmouren-27/aperdex/releases/download/{GITHUB_MODELS_TAG}"
 
 PACK_SPECS: dict[str, dict[str, Any]] = {
     "core": {
         "id": "core",
         "required": True,
-        "size_mb": 385,
+        "size_mb": 719,
         "name_zh": "核心搜图与视频画面",
         "name_en": "Core Search & Video Scenes",
         "desc_zh": "本地自然语言搜图、以图找相似、相似分组及视频画面搜索（必需）。",
@@ -27,14 +27,13 @@ PACK_SPECS: dict[str, dict[str, Any]] = {
         "files": ["vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"],
         "archive_urls": [
             f"{GITHUB_MODELS_BASE}/aperdex-core-models.zip",
-            "https://gh-proxy.com/https://github.com/Yanmouren-27/aperdex/releases/download/"
-            f"{GITHUB_MODELS_TAG}/aperdex-core-models.zip",
+            "https://github.com/Yanmouren-27/aperdex/releases/latest/download/aperdex-core-models.zip",
         ],
     },
     "faces": {
         "id": "faces",
         "required": False,
-        "size_mb": 115,
+        "size_mb": 171,
         "name_zh": "人物面孔与合照图谱",
         "name_en": "People, Faces & Graph",
         "desc_zh": "自动人脸归类、按人物名搜图、疑似同一人合并及合照关系图谱（可选）。",
@@ -134,15 +133,24 @@ class ModelManager:
         last_err: Optional[Exception] = None
         for url in urls:
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Aperdex/1.3"})
+                req = urllib.request.Request(url, headers={"User-Agent": "Aperdex/1.4"})
                 with urllib.request.urlopen(req, timeout=30) as resp:
+                    ctype = str(resp.headers.get("Content-Type") or "").lower()
+                    if "text/html" in ctype:
+                        raise ValueError(f"Unexpected HTML response ({ctype}) from {url}")
                     total = int(resp.headers.get("Content-Length") or 0)
                     done = 0
+                    first_chunk = True
                     with open(tmp, "wb") as f:
                         while True:
                             chunk = resp.read(256 * 1024)
                             if not chunk:
                                 break
+                            if first_chunk:
+                                first_chunk = False
+                                head = chunk[:256].lstrip().lower()
+                                if head.startswith((b"<!doctype html", b"<html")):
+                                    raise ValueError(f"HTML error page returned from {url}")
                             f.write(chunk)
                             done += len(chunk)
                             if total > 0:
@@ -150,6 +158,7 @@ class ModelManager:
                 if tmp.exists() and tmp.stat().st_size > 10_000:
                     tmp.replace(dest)
                     return
+                raise ValueError(f"Downloaded payload too small ({done} bytes)")
             except Exception as exc:
                 last_err = exc
             finally:
@@ -170,23 +179,25 @@ class ModelManager:
         try:
             if pack_id == "core":
                 zip_dest = dest_dir / "aperdex-core-models.zip"
-                self._stream_download(
-                    list(spec["archive_urls"]),
-                    zip_dest,
-                    lambda frac: set_prog(frac * 92.0),
-                )
-                set_prog(94.0)
-                with zipfile.ZipFile(zip_dest, "r") as zf:
-                    for member in zf.namelist():
-                        base = Path(member).name
-                        if not base or member.endswith("/"):
-                            continue
-                        if base.endswith((".onnx", ".onnx.data", ".json")):
-                            tmp = dest_dir / f"{base}.tmp"
-                            with zf.open(member) as src, open(tmp, "wb") as dst:
-                                shutil.copyfileobj(src, dst)
-                            tmp.replace(dest_dir / base)
-                zip_dest.unlink(missing_ok=True)
+                try:
+                    self._stream_download(
+                        list(spec["archive_urls"]),
+                        zip_dest,
+                        lambda frac: set_prog(frac * 92.0),
+                    )
+                    set_prog(94.0)
+                    with zipfile.ZipFile(zip_dest, "r") as zf:
+                        for member in zf.namelist():
+                            base = Path(member).name
+                            if not base or member.endswith("/"):
+                                continue
+                            if base.endswith((".onnx", ".onnx.data", ".json")):
+                                tmp = dest_dir / f"{base}.tmp"
+                                with zf.open(member) as src, open(tmp, "wb") as dst:
+                                    shutil.copyfileobj(src, dst)
+                                tmp.replace(dest_dir / base)
+                finally:
+                    zip_dest.unlink(missing_ok=True)
             else:
                 downloads = list(spec["downloads"])
                 n = len(downloads)
@@ -196,14 +207,16 @@ class ModelManager:
                         set_prog(((i + 1) / n) * 100.0)
                         continue
                     urls = [
-                        f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}",
                         f"https://huggingface.co/{repo_id}/resolve/main/{remote_path}",
+                        f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}",
                     ]
                     self._stream_download(
                         urls,
                         target,
                         lambda frac, idx=i: set_prog(((idx + frac) / n) * 100.0),
                     )
+            if not self.is_pack_installed(pack_id):
+                raise RuntimeError(f"Pack '{pack_id}' files are incomplete after download")
             with self._lock:
                 self._state[pack_id]["downloading"] = False
                 self._state[pack_id]["progress_pct"] = 100.0
@@ -251,10 +264,17 @@ class ModelManager:
             else [USER_MODELS_DIR, MODELS_DIR]
         )
         removed = False
-        for fname in spec["files"]:
-            for d in dirs:
-                for candidate in (d / fname, d / f"{fname}.data"):
-                    if candidate.exists():
-                        candidate.unlink(missing_ok=True)
-                        removed = True
+        try:
+            for fname in spec["files"]:
+                for d in dirs:
+                    for candidate in (d / fname, d / f"{fname}.data"):
+                        if candidate.exists():
+                            candidate.unlink(missing_ok=True)
+                            removed = True
+        except PermissionError as exc:
+            raise ValueError(
+                "Pack files are read-only or currently in use and cannot be removed"
+            ) from exc
+        except OSError as exc:
+            raise ValueError(f"Failed to remove pack files: {exc}") from exc
         return removed

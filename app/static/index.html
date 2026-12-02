@@ -52,7 +52,7 @@
       <div class="toolbar-actions">
         <button type="button" class="btn btn-stress" id="btnBenchmark">
           <span class="btn-progress" id="benchmarkBar"></span>
-          <span class="btn-label" id="benchmarkLabel">性能压测 10 秒</span>
+          <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
         </button>
         <button type="button" class="btn btn-secondary" id="btnAddFolder">
           <span aria-hidden="true">+</span>
@@ -127,7 +127,7 @@
         />
         <kbd class="shortcut-hint" id="shortcutHint">/</kbd>
         <button type="button" class="clear-btn hidden" id="btnClearSearch" aria-label="清空搜索">×</button>
-        <button type="submit" class="search-submit">搜索</button>
+        <button type="submit" class="search-submit" data-i18n="searchBtn">搜索</button>
       </form>
 
       <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
@@ -144,22 +144,22 @@
       <div class="similar-bar hidden" id="similarBar">
         <img id="similarAnchorThumb" src="" alt="参考照片" />
         <div class="similar-text">
-          <span class="similar-title" id="similarTitle">正在查找相似画面</span>
-          <span class="similar-sub" id="similarSub">按构图与色彩相似度由高到低排列</span>
+          <span class="similar-title" id="similarTitle" data-i18n="similarBarTitle">正在查找相似画面</span>
+          <span class="similar-sub" id="similarSub" data-i18n="similarBarSub">按构图与色彩相似度由高到低排列</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitSimilar">返回全部照片</button>
+        <button type="button" class="btn btn-secondary" id="btnExitSimilar" data-i18n="btnExitSimilar">返回全部照片</button>
       </div>
 
       <div class="person-bar hidden" id="personBar">
         <img id="personBarAvatar" src="" alt="人物头像" />
         <div class="person-bar-meta">
           <div class="person-rename-row">
-            <input type="text" id="personRenameInput" class="person-rename-input" maxlength="40" placeholder="输入人物姓名或备注…" aria-label="人物备注名称" />
-            <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonName">保存名称</button>
+            <input type="text" id="personRenameInput" class="person-rename-input" maxlength="40" data-i18n-placeholder="personRenamePlaceholder" placeholder="输入人物姓名或备注…" aria-label="人物备注名称" />
+            <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonName" data-i18n="btnSavePersonName">保存名称</button>
           </div>
           <span class="similar-sub" id="personBarSub">共有 0 张包含该人物的照片</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitPerson">返回全部人物</button>
+        <button type="button" class="btn btn-secondary" id="btnExitPerson" data-i18n="btnExitPerson">返回全部人物</button>
       </div>
 
       <div class="co-photo-bar hidden" id="coPhotoBar">
@@ -168,21 +168,21 @@
           <img id="coAvatarB" src="" alt="人物 B" />
         </div>
         <div class="similar-text">
-          <span class="similar-title" id="coPhotoTitle">共同合照</span>
-          <span class="similar-sub" id="coPhotoSub">同框出现的全部照片</span>
+          <span class="similar-title" id="coPhotoTitle" data-i18n="coPhotoTitle">共同合照</span>
+          <span class="similar-sub" id="coPhotoSub" data-i18n="coPhotoSub">同框出现的全部照片</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitCoPhotos">返回关系图谱</button>
+        <button type="button" class="btn btn-secondary" id="btnExitCoPhotos" data-i18n="btnExitCoPhotos">返回关系图谱</button>
       </div>
     </section>
 
     <section class="people-toolbar hidden" id="peopleToolbar" aria-label="人物视图切换">
       <div class="segmented" role="group" aria-label="人物查看方式">
-        <button type="button" class="seg-btn active" id="btnPeopleListView" data-pview="list">人物列表</button>
-        <button type="button" class="seg-btn" id="btnPeopleGraphView" data-pview="graph">关系图谱</button>
+        <button type="button" class="seg-btn active" id="btnPeopleListView" data-pview="list" data-i18n="btnPeopleListView">人物列表</button>
+        <button type="button" class="seg-btn" id="btnPeopleGraphView" data-pview="graph" data-i18n="btnPeopleGraphView">关系图谱</button>
       </div>
       <div class="people-toolbar-right">
-        <span class="result-stats" id="peopleViewHint">按共同出场次数与相似度整理人物分组</span>
-        <button type="button" class="pill-control" id="btnToggleMergeMode">批量合并</button>
+        <span class="result-stats" id="peopleViewHint" data-i18n="peopleViewHint">按共同出场次数与相似度整理人物分组</span>
+        <button type="button" class="pill-control" id="btnToggleMergeMode" data-i18n="btnToggleMergeMode">批量合并</button>
       </div>
     </section>
 
@@ -192,16 +192,16 @@
         <div class="merge-avatars" id="mergeAvatars"></div>
       </div>
       <div class="merge-actions-row">
-        <input type="text" id="mergeNameInput" class="person-rename-input" maxlength="40" placeholder="合并后名称（可留空沿用）…" aria-label="合并后人物名称" />
-        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmMerge" disabled>合并选中人物</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btnCancelMerge">取消</button>
+        <input type="text" id="mergeNameInput" class="person-rename-input" maxlength="40" data-i18n-placeholder="mergeNamePlaceholder" placeholder="合并后名称（可留空沿用）…" aria-label="合并后人物名称" />
+        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmMerge" data-i18n="btnConfirmMerge" disabled>合并选中人物</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCancelMerge" data-i18n="cancel">取消</button>
       </div>
     </section>
 
     <section class="similar-people-wrap hidden" id="similarPeopleWrap" aria-label="疑似同一人建议">
       <div class="similar-people-header">
-        <span class="similar-people-title">疑似同一人，可一键合并</span>
-        <span class="similar-sub">合并后同一人的照片与名称会自动同步，重新整理也不会拆散</span>
+        <span class="similar-people-title" data-i18n="similarPeopleTitle">疑似同一人，可一键合并</span>
+        <span class="similar-sub" data-i18n="similarPeopleSub">合并后同一人的照片与名称会自动同步，重新整理也不会拆散</span>
       </div>
       <div class="similar-people-list" id="similarPeopleList"></div>
     </section>
@@ -210,21 +210,21 @@
       <div class="graph-topbar">
         <div class="graph-controls-left">
           <div class="segmented" id="graphMinSharedGroup" role="group" aria-label="关系显示门槛">
-            <button type="button" class="seg-btn" data-min="1">全部</button>
-            <button type="button" class="seg-btn active" data-min="2">≥2 合照</button>
-            <button type="button" class="seg-btn" data-min="3">≥3 合照</button>
-            <button type="button" class="seg-btn" data-min="5">≥5 合照</button>
+            <button type="button" class="seg-btn" data-min="1" data-i18n="graphBtnAll">全部</button>
+            <button type="button" class="seg-btn active" data-min="2" data-i18n="graphMin2">≥2 合照</button>
+            <button type="button" class="seg-btn" data-min="3" data-i18n="graphMin3">≥3 合照</button>
+            <button type="button" class="seg-btn" data-min="5" data-i18n="graphMin5">≥5 合照</button>
           </div>
           <select id="graphFolderSelect" class="graph-select" aria-label="按相册筛选图谱">
-            <option value="">全部相册</option>
+            <option value="" data-i18n="graphAllAlbums">全部相册</option>
           </select>
           <select id="graphFocusSelect" class="graph-select" aria-label="以某位人物为中心查看关系">
-            <option value="">全部人物</option>
+            <option value="" data-i18n="graphAllPeople">全部人物</option>
           </select>
           <select id="graphLimitSelect" class="graph-select" aria-label="图谱人数上限">
-            <option value="20" selected>核心 20 人</option>
-            <option value="36">较多 36 人</option>
-            <option value="60">全部 (最多 60 人)</option>
+            <option value="20" selected data-i18n="graphLimit20">核心 20 人</option>
+            <option value="36" data-i18n="graphLimit36">较多 36 人</option>
+            <option value="60" data-i18n="graphLimit60">全部 (最多 60 人)</option>
           </select>
           <span class="similar-sub" id="graphStats"></span>
         </div>
@@ -233,13 +233,13 @@
             <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomOut" title="缩小">−</button>
             <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomReset" title="重置为 100%">100%</button>
             <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomIn" title="放大">+</button>
-            <button type="button" class="pill-control graph-tool-btn" id="btnGraphFit" title="自适应查看全部关系">适应画布</button>
+            <button type="button" class="pill-control graph-tool-btn" id="btnGraphFit" title="自适应查看全部关系" data-i18n="graphFit">适应画布</button>
           </div>
         </div>
       </div>
       <div class="graph-canvas-box" id="graphCanvasBox">
         <svg id="peopleGraphSvg" class="people-graph-svg" aria-label="人物合照关系图谱"></svg>
-        <div class="graph-floating-hint" id="graphHint">
+        <div class="graph-floating-hint" id="graphHint" data-i18n="graphHint">
           拖拽头像移动 · 拖拽空白平移 · 滚轮缩放 · 悬停高亮关系 · 点击连线看合照
         </div>
       </div>
@@ -247,13 +247,13 @@
 
     <section class="flaw-bar hidden" id="flawBar" aria-label="瑕疵分类筛选">
       <div class="flaw-pills" id="flawPills">
-        <button type="button" class="flaw-pill active" data-kind="all">全部疑似异常 <span class="album-count" id="flawCntAll">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="blur">模糊虚焦 <span class="album-count" id="flawCntBlur">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="underexposed">画面过暗 <span class="album-count" id="flawCntUnder">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="overexposed">高光过曝 <span class="album-count" id="flawCntOver">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="blink">疑似闭眼 <span class="album-count" id="flawCntBlink">0</span></button>
+        <button type="button" class="flaw-pill active" data-kind="all"><span data-i18n="flawAll">全部疑似异常</span> <span class="album-count" id="flawCntAll">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blur"><span data-i18n="flawBlur">模糊虚焦</span> <span class="album-count" id="flawCntBlur">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="underexposed"><span data-i18n="flawUnder">画面过暗</span> <span class="album-count" id="flawCntUnder">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="overexposed"><span data-i18n="flawOver">高光过曝</span> <span class="album-count" id="flawCntOver">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blink"><span data-i18n="flawBlink">疑似闭眼</span> <span class="album-count" id="flawCntBlink">0</span></button>
       </div>
-      <p class="flaw-hint">仅作画质参考，点击“忽略”即可不再提示，绝不会删除本地原片。</p>
+      <p class="flaw-hint" data-i18n="flawHint">仅作画质参考，点击“忽略”即可不再提示，绝不会删除本地原片。</p>
     </section>
 
     <section class="controls-bar" id="controlsBar">
@@ -325,7 +325,7 @@
       <h3 id="confirmTitle">确认从索引移除文件夹？</h3>
       <p id="confirmDesc">仅清理本地检索记录与缩略图缓存，绝不会删除或修改硬盘里的原始照片与视频。</p>
       <div class="confirm-actions">
-        <button type="button" class="btn btn-secondary" id="btnConfirmCancel">取消</button>
+        <button type="button" class="btn btn-secondary" id="btnConfirmCancel" data-i18n="cancel">取消</button>
         <button type="button" class="btn btn-warn" id="btnConfirmOk">移除索引</button>
       </div>
     </div>
@@ -349,15 +349,15 @@
           <span class="meta-album" id="lbAlbum">相册</span>
           <h3 class="meta-filename" id="lbFilename">文件名</h3>
           <dl class="meta-list">
-            <div><dt id="lbDateLabel">拍摄时间</dt><dd id="lbDate">-</dd></div>
-            <div><dt id="lbDimLabel">图片尺寸</dt><dd id="lbDim">-</dd></div>
-            <div id="lbDurationRow" class="hidden"><dt>视频时长</dt><dd id="lbDuration">-</dd></div>
-            <div><dt>文件大小</dt><dd id="lbSize">-</dd></div>
-            <div><dt>所在路径</dt><dd class="meta-path" id="lbPath">-</dd></div>
+            <div><dt id="lbDateLabel" data-i18n="lbDateLabel">拍摄时间</dt><dd id="lbDate">-</dd></div>
+            <div><dt id="lbDimLabel" data-i18n="lbDimPhoto">图片尺寸</dt><dd id="lbDim">-</dd></div>
+            <div id="lbDurationRow" class="hidden"><dt data-i18n="lbDurationLabel">视频时长</dt><dd id="lbDuration">-</dd></div>
+            <div><dt data-i18n="lbSizeLabel">文件大小</dt><dd id="lbSize">-</dd></div>
+            <div><dt data-i18n="lbPathLabel">所在路径</dt><dd class="meta-path" id="lbPath">-</dd></div>
           </dl>
 
           <div class="lb-people-block hidden" id="lbPeopleBlock">
-            <span class="lb-sub-label">画面人物</span>
+            <span class="lb-sub-label" data-i18n="lbPeopleLabel">画面人物</span>
             <div class="lb-people-chips" id="lbPeopleChips"></div>
           </div>
 
@@ -368,7 +368,7 @@
           </div>
 
           <div class="lb-flaw-box hidden" id="lbFlawBox">
-            <span class="lb-sub-label">画面诊断</span>
+            <span class="lb-sub-label" data-i18n="lbFlawLabel">画面诊断</span>
             <p class="lb-flaw-text" id="lbFlawText">-</p>
           </div>
         </div>

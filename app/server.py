@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -26,7 +27,12 @@ from app.indexer import PhotoIndexer, normalize_dir_path
 from app.model_manager import ModelManager
 from app.npu_engine import NpuClipEngine, list_device_options
 from app.ocr_analyzer import LocalOcrAnalyzer
-from app.raw_utils import TRANSCODE_PREVIEW_EXTS, load_preview_jpeg_bytes
+from app.raw_utils import (
+    RAW_IMAGE_EXTS,
+    STANDARD_IMAGE_EXTS,
+    TRANSCODE_PREVIEW_EXTS,
+    load_preview_jpeg_bytes,
+)
 from app.trash_utils import move_to_trash
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -134,8 +140,32 @@ _model_manager: Optional[ModelManager] = None
 _folder_watcher: Optional[FolderWatcher] = None
 _custom_switched = False
 _engine_lock = threading.Lock()
-_bg_executor = ThreadPoolExecutor(max_workers=1)
+_bg_executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=1)
+_bg_executor_lock = threading.Lock()
 _benchmark_lock = threading.Lock()
+
+_ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
+
+
+def _submit_bg_task(fn: Any, *args: Any) -> Any:
+    global _bg_executor
+    with _bg_executor_lock:
+        if _bg_executor is None:
+            _bg_executor = ThreadPoolExecutor(max_workers=1)
+        return _bg_executor.submit(fn, *args)
+
+
+def _require_core_models() -> None:
+    if not get_model_manager().is_core_ready() and _engine is None:
+        raise HTTPException(
+            status_code=503,
+            detail="核心搜图模型尚未下载，请先在「能力包」中完成下载。",
+        )
+
+
+def _require_not_syncing(idx: PhotoIndexer) -> None:
+    if idx.is_syncing or idx.get_progress().get("indexing"):
+        raise HTTPException(status_code=409, detail="正在后台同步索引中，请稍候再试")
 
 
 def get_model_manager() -> ModelManager:
@@ -296,15 +326,23 @@ def _on_pack_ready(pack_id: str) -> None:
         try:
             idx.face_analyzer = get_face_analyzer()
         except Exception:
-            pass
+            idx.face_analyzer = None
+        if idx.face_analyzer is not None and idx.total_photos > 0 and (
+            get_model_manager().is_core_ready() or _engine is not None
+        ):
+            _submit_bg_task(_run_sync_in_bg, None)
     elif pack_id == "ocr":
         _ocr_analyzer = None
         idx.ocr_analyzer = get_ocr_analyzer()
+        if idx.ocr_analyzer is not None and idx.total_photos > 0 and (
+            get_model_manager().is_core_ready() or _engine is not None
+        ):
+            _submit_bg_task(_run_sync_in_bg, None)
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    global _engine, _face_analyzer, _ocr_analyzer, _folder_watcher
+    global _engine, _face_analyzer, _ocr_analyzer, _folder_watcher, _bg_executor
     idx = get_indexer()
     mm = get_model_manager()
     if mm.is_core_ready():
@@ -312,9 +350,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     auto_enabled = (idx.get_meta("auto_watch_enabled", "1") or "1") != "0"
     _folder_watcher = FolderWatcher(
         get_folders=lambda: [f["folder"] for f in idx.get_folders()],
-        is_busy=lambda: bool(idx.get_progress().get("indexing")) or not mm.is_core_ready(),
-        on_folders_changed=lambda changed: _bg_executor.submit(_run_sync_in_bg, changed),
-        interval_sec=12.0,
+        is_busy=lambda: (
+            idx.is_syncing
+            or bool(idx.get_progress().get("indexing"))
+            or not mm.is_core_ready()
+        ),
+        on_folders_changed=lambda changed: _submit_bg_task(_run_sync_in_bg, changed),
+        interval_sec=30.0,
         enabled=auto_enabled,
     )
     _folder_watcher.start()
@@ -325,6 +367,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if _folder_watcher is not None:
             _folder_watcher.stop()
             _folder_watcher = None
+        with _bg_executor_lock:
+            if _bg_executor is not None:
+                _bg_executor.shutdown(wait=False)
+                _bg_executor = None
         with _engine_lock:
             if _engine is not None:
                 _persist_npu_counter()
@@ -341,8 +387,35 @@ app = FastAPI(title="Aperdex · 本地照片检索", docs_url=None, redoc_url=No
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+def _extract_host_name(raw_host: str) -> str:
+    host = raw_host.strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[: end + 1] if end != -1 else host
+    return host.split(":", 1)[0]
+
+
 @app.middleware("http")
-async def _no_stale_static_cache(request: Request, call_next):
+async def _local_security_and_cache_headers(request: Request, call_next):
+    host_header = request.headers.get("host", "")
+    if host_header:
+        host_name = _extract_host_name(host_header)
+        if host_name not in _ALLOWED_LOCAL_HOSTS:
+            return JSONResponse({"detail": "Forbidden host"}, status_code=403)
+
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+            return JSONResponse({"detail": "Cross-site mutation rejected"}, status_code=403)
+        origin = (request.headers.get("origin") or "").strip()
+        if origin and origin.lower() != "null":
+            parsed_origin = urllib.parse.urlparse(origin)
+            origin_host = (parsed_origin.hostname or "").lower()
+            if origin_host not in _ALLOWED_LOCAL_HOSTS:
+                return JSONResponse({"detail": "Cross-origin mutation rejected"}, status_code=403)
+
     resp = await call_next(request)
     if request.url.path.startswith("/static/"):
         resp.headers.setdefault("Cache-Control", "no-cache")
@@ -415,12 +488,13 @@ def api_status() -> dict[str, Any]:
 
     mm = get_model_manager()
     core_ready = mm.is_core_ready()
+    folders = idx.get_folders()
     watcher_snap = (
         _folder_watcher.snapshot()
         if _folder_watcher is not None
         else {
             "enabled": (idx.get_meta("auto_watch_enabled", "1") or "1") != "0",
-            "watching_count": len(idx.get_folders()),
+            "watching_count": len(folders),
             "last_auto_sync_at": 0,
         }
     )
@@ -446,10 +520,10 @@ def api_status() -> dict[str, Any]:
         "total_people": idx.total_people,
         "total_flaws": idx.total_flaws,
         "total_ocr_photos": idx.total_ocr_photos,
-        "total_similar_groups": idx.total_similar_groups,
+        "total_similar_groups": idx.cached_similar_groups_count,
         "total_favorites": idx.total_favorites,
         "tags": idx.list_tags(),
-        "folders": idx.get_folders(),
+        "folders": folders,
         "indexing": idx.get_progress(),
         "benchmark": bench,
     }
@@ -495,11 +569,7 @@ def api_search(
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
 
-    if not get_model_manager().is_core_ready() and _engine is None:
-        raise HTTPException(
-            status_code=503,
-            detail="核心搜图模型尚未下载，请先在「能力包」中完成下载。",
-        )
+    _require_core_models()
 
     eng = get_engine()
     raw_hits = idx.search_photos(
@@ -564,7 +634,10 @@ def api_photo(photo_id: int, thumb: int = Query(default=1)) -> Response:
         raise HTTPException(status_code=404, detail="原图文件已被移动或删除")
 
     if file_path.suffix.lower() in TRANSCODE_PREVIEW_EXTS:
-        jpeg_bytes = load_preview_jpeg_bytes(file_path)
+        try:
+            jpeg_bytes = load_preview_jpeg_bytes(file_path)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"无法解码照片预览：{exc}") from exc
         return Response(
             content=jpeg_bytes,
             media_type="image/jpeg",
@@ -675,6 +748,8 @@ def api_person_photos(
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
     query_text = q.strip()
+    if query_text:
+        _require_core_models()
     raw_results = idx.person_photos(
         person_id=person_id,
         query_text=query_text,
@@ -736,6 +811,8 @@ def api_videos_search(
     norm_folder = normalize_dir_path(folder) if folder else None
     t0 = time.perf_counter()
     query_text = q.strip()
+    if query_text:
+        _require_core_models()
     payload = idx.search_videos(
         query_text=query_text,
         engine=get_engine() if query_text else None,
@@ -870,6 +947,7 @@ def _run_sync_in_bg(folders: Optional[list[str]] = None) -> None:
 
 @app.post("/api/folders/add")
 def api_folders_add(req: FolderRequest) -> dict[str, Any]:
+    _require_core_models()
     raw = req.folder.strip().strip('"').strip("'")
     if not raw:
         raise HTTPException(status_code=400, detail="请输入有效的文件夹路径")
@@ -878,19 +956,23 @@ def api_folders_add(req: FolderRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="文件夹不存在或无法访问")
     idx = get_indexer()
     norm = idx.register_folder(target)
-    _bg_executor.submit(_run_sync_in_bg, [norm])
+    if _folder_watcher is not None:
+        _folder_watcher.refresh_baseline([norm])
+    _submit_bg_task(_run_sync_in_bg, [norm])
     return {"folder": norm, "name": Path(norm).name or norm}
 
 
 @app.post("/api/folders/remove")
 def api_folders_remove(req: FolderRequest) -> dict[str, Any]:
     idx = get_indexer()
+    _require_not_syncing(idx)
     removed = idx.remove_folder(req.folder)
     return {"removed_photos": removed, "folders": idx.get_folders()}
 
 
 @app.post("/api/folders/pick")
 def api_folders_pick() -> dict[str, Any]:
+    _require_core_models()
     try:
         chosen = pick_folder_subprocess()
     except OSError as exc:
@@ -902,18 +984,22 @@ def api_folders_pick() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="所选文件夹不存在或无法访问")
     idx = get_indexer()
     norm = idx.register_folder(target)
-    _bg_executor.submit(_run_sync_in_bg, [norm])
+    if _folder_watcher is not None:
+        _folder_watcher.refresh_baseline([norm])
+    _submit_bg_task(_run_sync_in_bg, [norm])
     return {"cancelled": False, "folder": norm, "name": Path(norm).name or norm}
 
 
 @app.post("/api/reindex")
 def api_reindex() -> dict[str, str]:
-    _bg_executor.submit(_run_sync_in_bg, None)
+    _require_core_models()
+    _submit_bg_task(_run_sync_in_bg, None)
     return {"status": "started"}
 
 
 @app.post("/api/benchmark")
 def api_benchmark() -> JSONResponse:
+    _require_core_models()
     if not _benchmark_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="正在压测中，请稍候")
     try:
@@ -928,8 +1014,9 @@ def api_benchmark() -> JSONResponse:
 @app.post("/api/device")
 def api_switch_device(req: SwitchDeviceRequest) -> dict[str, Any]:
     global _engine, _face_analyzer, _custom_switched
+    _require_core_models()
     idx = get_indexer()
-    if idx.get_progress().get("indexing") or _benchmark_lock.locked():
+    if idx.is_syncing or idx.get_progress().get("indexing") or _benchmark_lock.locked():
         raise HTTPException(status_code=409, detail="正在后台扫描或压测中，请稍候再切换计算设备")
 
     target = req.device.strip()
@@ -988,6 +1075,7 @@ def api_model_pack_remove(pack_id: str) -> dict[str, Any]:
     global _face_analyzer, _ocr_analyzer
     mm = get_model_manager()
     idx = get_indexer()
+    _require_not_syncing(idx)
     if pack_id == "faces":
         with _engine_lock:
             _face_analyzer = None
@@ -1051,9 +1139,19 @@ def api_photos_export(req: ExportPhotosRequest) -> dict[str, Any]:
         raw_dest = picked
 
     dest_root = Path(raw_dest)
-    dest_root.mkdir(parents=True, exist_ok=True)
+    if not dest_root.is_absolute():
+        raise HTTPException(status_code=400, detail="导出目录必须是绝对路径")
+    resolved_dest = dest_root.resolve()
+    if resolved_dest == resolved_dest.parent:
+        raise HTTPException(status_code=400, detail="不能直接导出到磁盘根目录")
+    try:
+        resolved_dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"无法创建导出目录：{exc}") from exc
+
     exported = 0
     missing = 0
+    failed: list[str] = []
     for pid in ids:
         photo = idx.get_photo(pid)
         if photo is None:
@@ -1063,34 +1161,73 @@ def api_photos_export(req: ExportPhotosRequest) -> dict[str, Any]:
         if not src.exists():
             missing += 1
             continue
-        target = dest_root / src.name
+        target = resolved_dest / src.name
         counter = 1
         while target.exists():
-            target = dest_root / f"{src.stem}_{counter}{src.suffix}"
+            target = resolved_dest / f"{src.stem}_{counter}{src.suffix}"
             counter += 1
-        shutil.copy2(src, target)
-        exported += 1
+        try:
+            shutil.copy2(src, target)
+            exported += 1
+        except OSError as exc:
+            failed.append(f"{src.name}: {exc}")
+
+    if _folder_watcher is not None and exported > 0:
+        norm_dest = normalize_dir_path(resolved_dest)
+        watched = [f["folder"] for f in idx.get_folders()]
+        hit_watched = [wf for wf in watched if norm_dest == wf or norm_dest.startswith(wf + os.sep)]
+        if hit_watched:
+            _folder_watcher.refresh_baseline(hit_watched)
+
     return {
         "cancelled": False,
-        "dest_dir": str(dest_root),
+        "dest_dir": str(resolved_dest),
         "exported": exported,
         "missing": missing,
+        "failed": failed,
     }
+
+
+def _find_paired_raw_siblings(photo_path: Path) -> list[Path]:
+    """Return same-stem RAW files alongside a standard JPEG/HEIC/PNG photo."""
+    if photo_path.suffix.lower() not in STANDARD_IMAGE_EXTS:
+        return []
+    parent = photo_path.parent
+    if not parent.is_dir():
+        return []
+    stem_low = photo_path.stem.lower()
+    siblings: list[Path] = []
+    try:
+        with os.scandir(parent) as it:
+            for entry in it:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                cand = Path(entry.path)
+                if cand.stem.lower() == stem_low and cand.suffix.lower() in RAW_IMAGE_EXTS:
+                    siblings.append(cand)
+    except OSError:
+        return []
+    return siblings
 
 
 @app.post("/api/photos/trash")
 def api_photos_trash(req: TrashPhotosRequest) -> dict[str, Any]:
     idx = get_indexer()
+    _require_not_syncing(idx)
     ids = sorted({int(pid) for pid in req.photo_ids if int(pid) > 0})
     if not ids:
         raise HTTPException(status_code=400, detail="请先选择要移入回收站的照片")
 
     trashed_ids: list[int] = []
+    paired_trashed = 0
     failed: list[str] = []
+    touched_folders: set[str] = set()
     for pid in ids:
         photo = idx.get_photo(pid)
         if photo is None:
             continue
+        if photo.get("folder"):
+            touched_folders.add(str(photo["folder"]))
         p = Path(photo["path"])
         if not p.exists():
             trashed_ids.append(pid)
@@ -1100,12 +1237,23 @@ def api_photos_trash(req: TrashPhotosRequest) -> dict[str, Any]:
             trashed_ids.append(pid)
         except Exception as exc:
             failed.append(f"{p.name}: {exc}")
+            continue
+
+        for raw_sib in _find_paired_raw_siblings(p):
+            try:
+                move_to_trash(raw_sib)
+                paired_trashed += 1
+            except Exception as exc:
+                failed.append(f"{raw_sib.name}: {exc}")
 
     removed_index = idx.remove_photo_ids(trashed_ids) if trashed_ids else 0
+    if _folder_watcher is not None and touched_folders:
+        _folder_watcher.refresh_baseline(list(touched_folders))
     if not trashed_ids and failed:
         raise HTTPException(status_code=500, detail=failed[0])
     return {
         "trashed": len(trashed_ids),
+        "paired_trashed": paired_trashed,
         "removed_index": removed_index,
         "failed": failed,
         "total_photos": idx.total_photos,

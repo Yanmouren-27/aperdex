@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v1.3.0)"
+        description: "Release version tag (e.g. v1.4.0)"
         required: true
-        default: "v1.3.0"
+        default: "v1.4.0"
       include_models:
         description: "Bundle ONNX models inside installers (uncheck for slim installer)"
         type: boolean
@@ -17,6 +17,47 @@ permissions:
   contents: write
 
 jobs:
+  build-core-models:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Export core ONNX models for slim installer on-demand download
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch transformers onnx huggingface_hub pillow pillow-heif tokenizers "numpy<2"
+          python scripts/export_model.py
+      - name: Package aperdex-core-models.zip
+        shell: python
+        run: |
+          import zipfile
+          from pathlib import Path
+          dist = Path("dist")
+          dist.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(dist / "aperdex-core-models.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for name in ("vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"):
+                  for cand in (name, f"{name}.data"):
+                      p = Path("models") / cand
+                      if p.exists():
+                          zf.write(p, f"models/{cand}")
+      - name: Upload core models artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aperdex-core-models-${{ inputs.version }}
+          path: dist/aperdex-core-models.zip
+      - name: Attach core models zip to GitHub Release if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.version }}" dist/aperdex-core-models.zip --clobber
+          else
+            echo "Release ${{ inputs.version }} not created yet; skipping upload."
+          fi
+
   build-desktop:
     strategy:
       fail-fast: false
@@ -47,21 +88,6 @@ jobs:
           pip install torch transformers onnx huggingface_hub pillow pillow-heif tokenizers "numpy<2"
           python scripts/export_model.py
           python scripts/download_aux_models.py
-
-      - name: Package core models zip for slim installer downloads
-        if: inputs.include_models && matrix.platform == 'win'
-        shell: python
-        run: |
-          import zipfile
-          from pathlib import Path
-          dist = Path("dist")
-          dist.mkdir(parents=True, exist_ok=True)
-          with zipfile.ZipFile(dist / "aperdex-core-models.zip", "w", zipfile.ZIP_DEFLATED) as zf:
-              for name in ("vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"):
-                  for cand in (name, f"{name}.data"):
-                      p = Path("models") / cand
-                      if p.exists():
-                          zf.write(p, f"models/{cand}")
 
       - name: Stage standalone Python backend bundle
         shell: bash
@@ -98,7 +124,6 @@ jobs:
             desktop/dist/*.exe
             desktop/dist/*.dmg
             desktop/dist/*-mac.zip
-            dist/aperdex-core-models.zip
 
       - name: Attach installers to GitHub Release if present
         env:
@@ -106,7 +131,7 @@ jobs:
         shell: bash
         run: |
           if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
-            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip dist/aperdex-core-models.zip; do
+            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip; do
               [ -e "$f" ] && gh release upload "${{ inputs.version }}" "$f" --clobber
             done
           else

@@ -25,6 +25,11 @@ STATIC_DIR = ROOT_DIR / "app" / "static"
 class _StubEngine:
     """Deterministic unit-test stub embedding red-dominant vs blue-dominant images."""
 
+    accel_mode = "cpu"
+
+    def close(self) -> None:
+        return None
+
     def encode_image(self, pil_img: Image.Image) -> tuple[np.ndarray, float]:
         arr = np.asarray(pil_img.resize((16, 16)), dtype=np.float32)
         mean_rgb = arr.mean(axis=(0, 1))
@@ -448,7 +453,10 @@ def test_live_server_endpoints_and_e_drive_index() -> None:
         assert thumb.headers["content-type"].startswith("image/")
 
         # Also verify Sony .ARW full preview decoding serves browser-friendly JPEG
-        arw_sample = next((p for p in idx.browse(limit=5000) if p["ext"] == ".arw"), None)
+        arw_sample = next(
+            (p for p in idx.browse(limit=5000) if p["ext"] == ".arw" and Path(p["path"]).exists()),
+            None,
+        )
         if arw_sample is not None:
             arw_full = client.get(f"/api/photo/{arw_sample['id']}?thumb=0")
             assert arw_full.status_code == 200
@@ -1215,8 +1223,9 @@ def test_native_windows_explorer_folder_picker_and_api(
     )
     orig_idx = srv._indexer
     monkeypatch.setattr(srv, "_indexer", idx)
+    monkeypatch.setattr(srv, "_engine", _StubEngine())
     monkeypatch.setattr(fp, "_IS_WINDOWS", True)
-    monkeypatch.setattr(srv._bg_executor, "submit", lambda *_args, **_kw: None)
+    monkeypatch.setattr(srv, "_submit_bg_task", lambda *_args, **_kw: None)
 
     def _fake_run(cmd, **_kwargs):
         Path(cmd[2]).write_text(str(picked_dir), encoding="utf-8")
@@ -1912,6 +1921,225 @@ def test_folder_watcher_debounce_and_model_packs_api(tmp_path: Path, monkeypatch
     finally:
         srv._model_manager = orig_mm
         srv._folder_watcher = orig_fw
+
+
+def test_post_index_faces_pack_backfill(tmp_path: Path) -> None:
+    album = tmp_path / "portraits"
+    album.mkdir()
+    for i in range(2):
+        img_bytes = _make_jpeg_bytes((150 + i * 10, 120, 100), (320, 240))
+        (album / f"face_{i}.jpg").write_bytes(img_bytes)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        faces_dir=tmp_path / "data" / "faces",
+        engine=_StubEngine(),
+        face_analyzer=None,
+    )
+    # Initial sync runs WITHOUT face_analyzer -> records faces_done = 0
+    idx.sync_folders([album], analyze_photos=True, index_videos=False, index_ocr=False)
+    assert idx.total_photos == 2
+    assert idx.total_people == 0
+
+    class _StubFaceAnalyzer:
+        def detect_and_encode(self, _img: Image.Image) -> list[dict]:
+            vec = np.zeros(512, dtype=np.float32)
+            vec[3] = 1.0
+            return [
+                {
+                    "det_score": 0.96,
+                    "bbox_norm": [0.2, 0.2, 0.5, 0.5],
+                    "face_size_px": 90.0,
+                    "sharpness": 55.0,
+                    "is_blink": False,
+                    "embedding": vec,
+                }
+            ]
+
+    # Attach face analyzer later (simulating optional Faces pack download)
+    idx.face_analyzer = _StubFaceAnalyzer()
+    analyzed = idx.analyze_pending_photos()
+    assert analyzed == 2
+    assert idx.total_people == 1
+    # Running again now sees faces_done = 1 and does 0 redundant work
+    assert idx.analyze_pending_photos() == 0
+
+
+def test_localhost_csrf_and_origin_guard(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    try:
+        with TestClient(app) as client:
+            r_bad_host = client.get("/api/status", headers={"Host": "evil.example:8765"})
+            assert r_bad_host.status_code == 403
+
+            r_bad_origin = client.post(
+                "/api/settings/auto-watch",
+                json={"enabled": True},
+                headers={"Origin": "https://evil.example"},
+            )
+            assert r_bad_origin.status_code == 403
+
+            r_cross_site = client.post(
+                "/api/settings/auto-watch",
+                json={"enabled": True},
+                headers={"Sec-Fetch-Site": "cross-site"},
+            )
+            assert r_cross_site.status_code == 403
+
+            r_ok = client.post(
+                "/api/settings/auto-watch",
+                json={"enabled": True},
+                headers={
+                    "Origin": "http://127.0.0.1:8765",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            assert r_ok.status_code == 200
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_paired_raw_trash_and_person_id_stability(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    album = tmp_path / "shoot"
+    album.mkdir()
+    (album / "DSC0001.JPG").write_bytes(_make_jpeg_bytes((180, 90, 90), (320, 240)))
+    (album / "DSC0001.ARW").write_bytes(b"fake-raw-bytes")
+    (album / "DSC0002.JPG").write_bytes(_make_jpeg_bytes((90, 180, 90), (324, 240)))
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        faces_dir=tmp_path / "data" / "faces",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+    by_name = {p["filename"]: p["id"] for p in idx.browse(limit=10)}
+    assert "DSC0001.JPG" in by_name and "DSC0002.JPG" in by_name
+
+    vec = np.zeros(512, dtype=np.float32)
+    vec[5] = 1.0
+    with idx._db_lock, idx._connect() as conn:
+        for pid in (by_name["DSC0001.JPG"], by_name["DSC0002.JPG"]):
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, person_id, det_score, bbox_json, face_size_px, "
+                "sharpness, is_blink, embedding) VALUES (?, NULL, 0.96, ?, 90.0, 50.0, 0, ?)",
+                (pid, "[0.2,0.2,0.4,0.4]", vec.tobytes()),
+            )
+        conn.commit()
+    idx.recluster_faces()
+    people_before = idx.list_people()
+    assert len(people_before) == 1
+    orig_person_id = people_before[0]["id"]
+
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    trashed_paths: list[Path] = []
+    monkeypatch.setattr(srv, "move_to_trash", lambda p: trashed_paths.append(p))
+    try:
+        with TestClient(app) as client:
+            res = client.post("/api/photos/trash", json={"photo_ids": [by_name["DSC0001.JPG"]]})
+            assert res.status_code == 200
+            payload = res.json()
+            assert payload["trashed"] == 1
+            assert payload["paired_trashed"] == 1
+            trashed_names = {p.name for p in trashed_paths}
+            assert trashed_names == {"DSC0001.JPG", "DSC0001.ARW"}
+
+            people_after = idx.list_people()
+            assert len(people_after) == 1
+            assert people_after[0]["id"] == orig_person_id
+            assert people_after[0]["photo_count"] == 1
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_folder_watcher_rename_and_skip_rules(tmp_path: Path) -> None:
+    from app.folder_watcher import FolderWatcher, compute_folder_fingerprint
+
+    root = tmp_path / "photos"
+    root.mkdir()
+    (root / "a.jpg").write_bytes(_make_jpeg_bytes((120, 120, 120), (320, 240)))
+    # Ignored system/web/hidden folders & files
+    (root / "$RECYCLE.BIN").mkdir()
+    (root / "$RECYCLE.BIN" / "trash.jpg").write_bytes(b"x" * 200)
+    (root / "page_files").mkdir()
+    (root / "page_files" / "icon.jpg").write_bytes(b"x" * 200)
+    (root / ".hidden.jpg").write_bytes(b"x" * 200)
+
+    fp1 = compute_folder_fingerprint(root)
+    assert fp1[0] == 1
+
+    triggered: list[list[str]] = []
+    watcher = FolderWatcher(
+        get_folders=lambda: [str(root)],
+        is_busy=lambda: False,
+        on_folders_changed=lambda dirs: triggered.append(dirs),
+        interval_sec=0.05,
+        enabled=True,
+    )
+    assert watcher.scan_once() == []
+
+    # Pure rename (same size, same mtime, same count) must still change fingerprint
+    (root / "a.jpg").rename(root / "b.jpg")
+    fp2 = compute_folder_fingerprint(root)
+    assert fp2[0] == 1 and fp2 != fp1
+    assert watcher.scan_once() == []
+    assert watcher.scan_once() == [str(root)]
+    assert len(triggered) == 1
+
+
+def test_model_manager_rejects_html_error_page_and_handles_readonly(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pytest
+
+    from app.model_manager import ModelManager
+
+    class _FakeHtmlResp:
+        headers = {"Content-Type": "text/html; charset=utf-8", "Content-Length": "20000"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self, _n: int = -1) -> bytes:
+            return b"<!DOCTYPE html><html><body>Not Found</body></html>" * 500
+
+    monkeypatch.setattr(
+        "app.model_manager.urllib.request.urlopen", lambda *_a, **_kw: _FakeHtmlResp()
+    )
+    dest = tmp_path / "dl.onnx"
+    with pytest.raises(RuntimeError):
+        ModelManager._stream_download(["https://example.invalid/model.onnx"], dest, lambda _p: None)
+    assert not dest.exists()
+
+    mdir = tmp_path / "ro_models"
+    mdir.mkdir()
+    for fname in ("ocr_det_v4.onnx", "ocr_rec_v4.onnx"):
+        (mdir / fname).write_bytes(b"stub")
+    mm = ModelManager(target_dir=mdir)
+
+    def _raise_perm(*_a, **_kw):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", _raise_perm)
+    with pytest.raises(ValueError):
+        mm.remove_pack("ocr")
+
 
 
 

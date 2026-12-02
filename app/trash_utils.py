@@ -51,10 +51,11 @@ def _win_move_to_trash(resolved: Path) -> None:
     fof_no_error_ui = 0x0400
     flags = fof_allow_undo | fof_no_confirmation | fof_no_error_ui | fof_silent
 
+    from_buf = ctypes.create_unicode_buffer(str(resolved) + "\0\0")
     op = _SHFILEOPSTRUCTW(
         hwnd=None,
         wFunc=fo_delete,
-        pFrom=str(resolved) + "\0\0",
+        pFrom=ctypes.cast(from_buf, wintypes.LPCWSTR),
         pTo=None,
         fFlags=flags,
         fAnyOperationsAborted=False,
@@ -67,12 +68,17 @@ def _win_move_to_trash(resolved: Path) -> None:
 
 
 def _mac_move_to_trash(resolved: Path) -> None:
-    escaped = str(resolved).replace("\\", "\\\\").replace('"', '\\"')
     proc = subprocess.run(
         [
             "osascript",
             "-e",
-            f'tell application "Finder" to delete POSIX file "{escaped}"',
+            "on run argv",
+            "-e",
+            'tell application "Finder" to delete POSIX file (item 1 of argv)',
+            "-e",
+            "end run",
+            "--",
+            str(resolved),
         ],
         capture_output=True,
         text=True,

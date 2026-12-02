@@ -301,6 +301,7 @@ class PhotoIndexer:
         self._favorite_photo_ids: set[int] = set()
         self._photo_to_tags: dict[int, list[str]] = {}
         self._tag_to_photo_ids: dict[str, set[int]] = {}
+        self._sync_active: bool = False
 
         self._progress: dict[str, Any] = {
             "indexing": False,
@@ -357,7 +358,8 @@ class PhotoIndexer:
                 );
                 CREATE TABLE IF NOT EXISTS photo_analysis_state (
                     photo_id INTEGER PRIMARY KEY,
-                    mtime_ns INTEGER NOT NULL
+                    mtime_ns INTEGER NOT NULL,
+                    faces_done INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS photo_faces (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -456,6 +458,15 @@ class PhotoIndexer:
                     ON photo_tags(tag);
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(photo_analysis_state)").fetchall()
+            }
+            if "faces_done" not in cols:
+                conn.execute(
+                    "ALTER TABLE photo_analysis_state "
+                    "ADD COLUMN faces_done INTEGER NOT NULL DEFAULT 1"
+                )
             conn.commit()
 
     def get_meta(self, key: str, default: str = "") -> str:
@@ -553,47 +564,104 @@ class PhotoIndexer:
         if removed_fids:
             self.recluster_faces()
 
+    def _prune_persons_after_photo_delete_tx(self, conn: sqlite3.Connection) -> None:
+        """Update remaining persons counts & covers in place without breaking person IDs."""
+        rows = conn.execute("SELECT id, cover_face_id FROM persons").fetchall()
+        for pr in rows:
+            per_id = int(pr["id"])
+            old_cover = int(pr["cover_face_id"])
+            cnt_row = conn.execute(
+                "SELECT COUNT(DISTINCT photo_id) AS c FROM photo_faces WHERE person_id = ?",
+                (per_id,),
+            ).fetchone()
+            cnt = int(cnt_row["c"]) if cnt_row is not None else 0
+            if cnt <= 0:
+                conn.execute("DELETE FROM persons WHERE id = ?", (per_id,))
+                continue
+            cover_exists = conn.execute(
+                "SELECT 1 FROM photo_faces WHERE id = ? AND person_id = ?",
+                (old_cover, per_id),
+            ).fetchone()
+            new_cover = old_cover
+            if cover_exists is None:
+                best = conn.execute(
+                    """
+                    SELECT id FROM photo_faces
+                    WHERE person_id = ?
+                    ORDER BY (det_score * 0.5 + sharpness * 0.5) DESC, id ASC
+                    LIMIT 1
+                    """,
+                    (per_id,),
+                ).fetchone()
+                if best is not None:
+                    new_cover = int(best["id"])
+            conn.execute(
+                "UPDATE persons SET photo_count = ?, cover_face_id = ? WHERE id = ?",
+                (cnt, new_cover, per_id),
+            )
+
     def remove_photo_ids(self, photo_ids: list[int]) -> int:
         clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
         if not clean_ids:
             return 0
-        with self._db_lock, self._connect() as conn:
-            ph = ",".join("?" for _ in clean_ids)
-            existing = [
-                int(r["id"])
-                for r in conn.execute(
-                    f"SELECT id FROM photos WHERE id IN ({ph})", clean_ids
-                ).fetchall()
-            ]
-            removed_fids = self._delete_photo_rows_tx(conn, existing)
-            conn.commit()
-        if existing:
-            self._cleanup_deleted_media(existing, removed_fids)
+        with self._index_lock:
+            existing: list[int] = []
+            with self._db_lock, self._connect() as conn:
+                chunk = 400
+                for start in range(0, len(clean_ids), chunk):
+                    part = clean_ids[start : start + chunk]
+                    ph = ",".join("?" for _ in part)
+                    existing.extend(
+                        int(r["id"])
+                        for r in conn.execute(
+                            f"SELECT id FROM photos WHERE id IN ({ph})", part
+                        ).fetchall()
+                    )
+                removed_fids = self._delete_photo_rows_tx(conn, existing)
+                if removed_fids:
+                    self._prune_persons_after_photo_delete_tx(conn)
+                conn.commit()
+            if existing:
+                for pid in existing:
+                    (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
+                for fid in removed_fids:
+                    (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
+                self.reload_memory_index()
         return len(existing)
 
     def remove_folder(self, folder: str | Path) -> int:
         norm = normalize_dir_path(folder)
-        with self._db_lock, self._connect() as conn:
-            photo_rows = conn.execute("SELECT id FROM photos WHERE folder = ?", (norm,)).fetchall()
-            removed_pids = [int(r["id"]) for r in photo_rows]
-            removed_fids = self._delete_photo_rows_tx(conn, removed_pids)
-
-            vid_rows = conn.execute("SELECT id FROM videos WHERE folder = ?", (norm,)).fetchall()
-            removed_vids = [int(r["id"]) for r in vid_rows]
-            removed_vframe_ids: list[int] = []
-            if removed_vids:
-                vh = ",".join("?" for _ in removed_vids)
-                vf_rows = conn.execute(
-                    f"SELECT id FROM video_frames WHERE video_id IN ({vh})", removed_vids
+        with self._index_lock:
+            with self._db_lock, self._connect() as conn:
+                photo_rows = conn.execute(
+                    "SELECT id FROM photos WHERE folder = ?", (norm,)
                 ).fetchall()
-                removed_vframe_ids = [int(r["id"]) for r in vf_rows]
-                conn.execute(f"DELETE FROM video_frames WHERE video_id IN ({vh})", removed_vids)
-                conn.execute("DELETE FROM videos WHERE folder = ?", (norm,))
+                removed_pids = [int(r["id"]) for r in photo_rows]
+                removed_fids = self._delete_photo_rows_tx(conn, removed_pids)
 
-            conn.execute("DELETE FROM folders WHERE path = ?", (norm,))
-            conn.commit()
+                vid_rows = conn.execute(
+                    "SELECT id FROM videos WHERE folder = ?", (norm,)
+                ).fetchall()
+                removed_vids = [int(r["id"]) for r in vid_rows]
+                removed_vframe_ids: list[int] = []
+                if removed_vids:
+                    chunk = 400
+                    for start in range(0, len(removed_vids), chunk):
+                        part = removed_vids[start : start + chunk]
+                        vh = ",".join("?" for _ in part)
+                        vf_rows = conn.execute(
+                            f"SELECT id FROM video_frames WHERE video_id IN ({vh})", part
+                        ).fetchall()
+                        removed_vframe_ids.extend(int(r["id"]) for r in vf_rows)
+                        conn.execute(
+                            f"DELETE FROM video_frames WHERE video_id IN ({vh})", part
+                        )
+                    conn.execute("DELETE FROM videos WHERE folder = ?", (norm,))
 
-        self._cleanup_deleted_media(removed_pids, removed_fids, removed_vframe_ids)
+                conn.execute("DELETE FROM folders WHERE path = ?", (norm,))
+                conn.commit()
+
+            self._cleanup_deleted_media(removed_pids, removed_fids, removed_vframe_ids)
         return len(removed_pids)
 
     def reload_memory_index(self) -> None:
@@ -882,9 +950,16 @@ class PhotoIndexer:
             if avg_ms > 0:
                 self._avg_image_ms = avg_ms
 
+    @property
+    def is_syncing(self) -> bool:
+        return bool(self._sync_active)
+
     def get_progress(self) -> dict[str, Any]:
         with self._progress_lock:
-            return dict(self._progress)
+            snap = dict(self._progress)
+            if self._sync_active:
+                snap["indexing"] = True
+            return snap
 
     def _enrich_photo(self, photo: dict[str, Any]) -> dict[str, Any]:
         pid = photo["id"]
@@ -946,10 +1021,12 @@ class PhotoIndexer:
         return out
 
     def set_favorites(self, photo_ids: list[int], favorite: bool) -> int:
-        clean = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
+        with self._mem_lock:
+            clean = sorted({int(pid) for pid in photo_ids if int(pid) in self._id_to_idx})
         if not clean:
             return 0
         now = int(time.time())
+        chunk = 400
         with self._db_lock, self._connect() as conn:
             if favorite:
                 conn.executemany(
@@ -957,14 +1034,17 @@ class PhotoIndexer:
                     [(pid, now) for pid in clean],
                 )
             else:
-                ph = ",".join("?" for _ in clean)
-                conn.execute(f"DELETE FROM photo_favorites WHERE photo_id IN ({ph})", clean)
+                for start in range(0, len(clean), chunk):
+                    part = clean[start : start + chunk]
+                    ph = ",".join("?" for _ in part)
+                    conn.execute(f"DELETE FROM photo_favorites WHERE photo_id IN ({ph})", part)
             conn.commit()
         with self._mem_lock:
             if favorite:
                 self._favorite_photo_ids.update(clean)
             else:
                 self._favorite_photo_ids.difference_update(clean)
+            self._similar_groups_cache = None
         return len(clean)
 
     def update_tags(
@@ -973,13 +1053,15 @@ class PhotoIndexer:
         add_tags: Optional[list[str]] = None,
         remove_tags: Optional[list[str]] = None,
     ) -> dict[str, Any]:
-        clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
+        with self._mem_lock:
+            clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) in self._id_to_idx})
         adds = [t.strip()[:32] for t in (add_tags or []) if t.strip()]
         rems = [t.strip()[:32] for t in (remove_tags or []) if t.strip()]
         if not clean_ids or (not adds and not rems):
             return {"updated": 0, "tags": self.list_tags()}
 
         now = int(time.time())
+        chunk = 400
         with self._db_lock, self._connect() as conn:
             if adds:
                 conn.executemany(
@@ -987,12 +1069,14 @@ class PhotoIndexer:
                     [(pid, tag, now) for pid in clean_ids for tag in adds],
                 )
             if rems:
-                ph = ",".join("?" for _ in clean_ids)
                 rt = ",".join("?" for _ in rems)
-                conn.execute(
-                    f"DELETE FROM photo_tags WHERE photo_id IN ({ph}) AND tag IN ({rt})",
-                    [*clean_ids, *rems],
-                )
+                for start in range(0, len(clean_ids), chunk):
+                    part = clean_ids[start : start + chunk]
+                    ph = ",".join("?" for _ in part)
+                    conn.execute(
+                        f"DELETE FROM photo_tags WHERE photo_id IN ({ph}) AND tag IN ({rt})",
+                        [*part, *rems],
+                    )
             conn.commit()
 
         with self._mem_lock:
@@ -1016,6 +1100,7 @@ class PhotoIndexer:
             for tag in list(self._tag_to_photo_ids):
                 if not self._tag_to_photo_ids[tag]:
                     self._tag_to_photo_ids.pop(tag, None)
+            self._similar_groups_cache = None
 
         return {"updated": len(clean_ids), "tags": self.list_tags()}
 
@@ -1041,6 +1126,16 @@ class PhotoIndexer:
     @property
     def total_similar_groups(self) -> int:
         return len(self._get_similar_groups())
+
+    @property
+    def cached_similar_groups_count(self) -> int:
+        """Non-blocking similar-groups count for status polling."""
+        with self._mem_lock:
+            if self._similar_groups_cache is not None:
+                return len(self._similar_groups_cache)
+            if self._sync_active or len(self._photos) > 3000:
+                return 0
+            return len(self._ensure_similar_clusters_locked())
 
     @property
     def avg_image_ms(self) -> float:
@@ -1084,255 +1179,252 @@ class PhotoIndexer:
             raise RuntimeError("NPU inference engine is not attached to PhotoIndexer")
 
         with self._index_lock:
-            if folders is None:
-                target_folders = [f["folder"] for f in self.get_folders()]
-            else:
-                target_folders = [self.register_folder(f) for f in folders]
+            self._sync_active = True
+            try:
+                if folders is None:
+                    target_folders = [f["folder"] for f in self.get_folders()]
+                else:
+                    target_folders = [self.register_folder(f) for f in folders]
 
-            with self._db_lock, self._connect() as conn:
-                existing_rows = conn.execute(
-                    "SELECT id, path, folder, mtime_ns, size_bytes FROM photos"
-                ).fetchall()
-            existing_map = {
-                r["path"]: (int(r["id"]), int(r["mtime_ns"]), int(r["size_bytes"]), r["folder"])
-                for r in existing_rows
-            }
-
-            to_process: list[tuple[str, Path]] = []
-            seen_in_targets: set[str] = set()
-            for folder in target_folders:
-                for p in scan_folder_images(folder):
-                    norm_p = normalize_file_path(p)
-                    seen_in_targets.add(norm_p)
-                    try:
-                        st = p.stat()
-                    except OSError:
-                        continue
-                    prev = existing_map.get(norm_p)
-                    thumb_ok = prev is not None and (self.thumbs_dir / f"{prev[0]}.webp").exists()
-                    if (
-                        prev is not None
-                        and prev[1] == st.st_mtime_ns
-                        and prev[2] == st.st_size
-                        and prev[3] == folder
-                        and thumb_ok
-                    ):
-                        continue
-                    to_process.append((folder, p))
-
-            deleted_ids: list[int] = []
-            target_set = set(target_folders)
-            for p_str, (pid, _, _, f_str) in existing_map.items():
-                if f_str in target_set and p_str not in seen_in_targets:
-                    deleted_ids.append(pid)
-
-            deleted_fids: list[int] = []
-            if deleted_ids:
                 with self._db_lock, self._connect() as conn:
-                    ph = ",".join("?" for _ in deleted_ids)
-                    deleted_fids = [
-                        int(r["id"])
-                        for r in conn.execute(
-                            f"SELECT id FROM photo_faces WHERE photo_id IN ({ph})", deleted_ids
-                        ).fetchall()
-                    ]
-                    conn.execute(f"DELETE FROM photo_faces WHERE photo_id IN ({ph})", deleted_ids)
-                    conn.execute(f"DELETE FROM photo_flaws WHERE photo_id IN ({ph})", deleted_ids)
-                    conn.execute(
-                        f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", deleted_ids
-                    )
-                    conn.execute(f"DELETE FROM photo_ocr WHERE photo_id IN ({ph})", deleted_ids)
-                    conn.executemany("DELETE FROM photos WHERE id = ?", [(i,) for i in deleted_ids])
-                    conn.commit()
-                for pid in deleted_ids:
-                    (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
-                for fid in deleted_fids:
-                    (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
-
-            total = len(to_process)
-            t_start = time.perf_counter()
-            indexed_count = 0
-            skipped_count = 0
-            ms_accum = 0.0
-
-            with self._progress_lock:
-                self._progress = {
-                    "indexing": total > 0,
-                    "current_album": Path(target_folders[0]).name if target_folders else "",
-                    "processed": 0,
-                    "total": total,
-                    "speed_per_sec": 0.0,
-                    "eta_seconds": 0,
-                    "last_error": None,
+                    existing_rows = conn.execute(
+                        "SELECT id, path, folder, mtime_ns, size_bytes FROM photos"
+                    ).fetchall()
+                existing_map = {
+                    r["path"]: (int(r["id"]), int(r["mtime_ns"]), int(r["size_bytes"]), r["folder"])
+                    for r in existing_rows
                 }
 
-            if total > 0:
-                pending_batch: list[tuple] = []
-                micro_items: list[tuple[int, str, dict[str, Any]]] = []
-                use_batch_api = hasattr(self.engine, "encode_tensors_batch")
-
-                def _build_photo_row(item: dict[str, Any], emb: np.ndarray) -> tuple:
-                    meta = item["meta"]
-                    return (
-                        item["path"],
-                        item["folder"],
-                        item["album_name"],
-                        item["filename"],
-                        item["ext"],
-                        meta["mtime_ns"],
-                        meta["size_bytes"],
-                        meta["width"],
-                        meta["height"],
-                        meta["taken_at"],
-                        emb.astype(np.float32).tobytes(),
-                        item["thumb"],
-                    )
-
-                def _flush_encode_micro(done_count: int) -> None:
-                    nonlocal ms_accum, indexed_count, skipped_count
-                    if not micro_items:
-                        return
-                    try:
-                        vecs, total_ms = self.engine.encode_tensors_batch(  # type: ignore[union-attr]
-                            [m[2]["tensor"] for m in micro_items]
+                to_process: list[tuple[str, Path]] = []
+                seen_in_targets: set[str] = set()
+                for folder in target_folders:
+                    for p in scan_folder_images(folder):
+                        norm_p = normalize_file_path(p)
+                        seen_in_targets.add(norm_p)
+                        try:
+                            st = p.stat()
+                        except OSError:
+                            continue
+                        prev = existing_map.get(norm_p)
+                        thumb_ok = (
+                            prev is not None and (self.thumbs_dir / f"{prev[0]}.webp").exists()
                         )
-                        per_ms = total_ms / max(1, len(vecs))
-                        for (_sidx, _alb, item), emb in zip(micro_items, vecs):
-                            ms_accum += per_ms
-                            indexed_count += 1
-                            pending_batch.append(_build_photo_row(item, emb))
-                    except Exception as batch_exc:
-                        for _sidx, _alb, item in micro_items:
-                            try:
-                                emb, infer_ms = self.engine.encode_tensor(item["tensor"])  # type: ignore[union-attr]
-                                ms_accum += infer_ms
+                        if (
+                            prev is not None
+                            and prev[1] == st.st_mtime_ns
+                            and prev[2] == st.st_size
+                            and prev[3] == folder
+                            and thumb_ok
+                        ):
+                            continue
+                        to_process.append((folder, p))
+
+                deleted_ids: list[int] = []
+                target_set = set(target_folders)
+                for p_str, (pid, _, _, f_str) in existing_map.items():
+                    if f_str in target_set and p_str not in seen_in_targets:
+                        deleted_ids.append(pid)
+
+                deleted_fids: list[int] = []
+                if deleted_ids:
+                    with self._db_lock, self._connect() as conn:
+                        deleted_fids = self._delete_photo_rows_tx(conn, deleted_ids)
+                        conn.commit()
+                    for pid in deleted_ids:
+                        (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
+                    for fid in deleted_fids:
+                        (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
+
+                total = len(to_process)
+                t_start = time.perf_counter()
+                indexed_count = 0
+                skipped_count = 0
+                ms_accum = 0.0
+
+                with self._progress_lock:
+                    self._progress = {
+                        "indexing": True,
+                        "current_album": Path(target_folders[0]).name if target_folders else "",
+                        "processed": 0,
+                        "total": total,
+                        "speed_per_sec": 0.0,
+                        "eta_seconds": 0,
+                        "last_error": None,
+                    }
+
+                if total > 0:
+                    pending_batch: list[tuple] = []
+                    micro_items: list[tuple[int, str, dict[str, Any]]] = []
+                    use_batch_api = hasattr(self.engine, "encode_tensors_batch")
+
+                    def _build_photo_row(item: dict[str, Any], emb: np.ndarray) -> tuple:
+                        meta = item["meta"]
+                        return (
+                            item["path"],
+                            item["folder"],
+                            item["album_name"],
+                            item["filename"],
+                            item["ext"],
+                            meta["mtime_ns"],
+                            meta["size_bytes"],
+                            meta["width"],
+                            meta["height"],
+                            meta["taken_at"],
+                            emb.astype(np.float32).tobytes(),
+                            item["thumb"],
+                        )
+
+                    def _flush_encode_micro(done_count: int) -> None:
+                        nonlocal ms_accum, indexed_count, skipped_count
+                        if not micro_items:
+                            return
+                        try:
+                            vecs, total_ms = self.engine.encode_tensors_batch(  # type: ignore[union-attr]
+                                [m[2]["tensor"] for m in micro_items]
+                            )
+                            per_ms = total_ms / max(1, len(vecs))
+                            for (_sidx, _alb, item), emb in zip(micro_items, vecs):
+                                ms_accum += per_ms
                                 indexed_count += 1
                                 pending_batch.append(_build_photo_row(item, emb))
-                            except Exception as exc:
-                                skipped_count += 1
-                                with self._progress_lock:
-                                    self._progress["last_error"] = str(exc or batch_exc)[:160]
-                    micro_items.clear()
+                        except Exception as batch_exc:
+                            for _sidx, _alb, item in micro_items:
+                                try:
+                                    emb, infer_ms = self.engine.encode_tensor(item["tensor"])  # type: ignore[union-attr]
+                                    ms_accum += infer_ms
+                                    indexed_count += 1
+                                    pending_batch.append(_build_photo_row(item, emb))
+                                except Exception as exc:
+                                    skipped_count += 1
+                                    with self._progress_lock:
+                                        self._progress["last_error"] = str(exc or batch_exc)[:160]
+                        micro_items.clear()
 
-                with ThreadPoolExecutor(max_workers=6) as pool:
-                    prep_iter = pool.map(
-                        lambda pair: self._prepare_item(pair[0], pair[1]), to_process
-                    )
-                    for step_idx, (pair, item) in enumerate(zip(to_process, prep_iter), start=1):
-                        cur_album = Path(pair[0]).name or pair[0]
-                        if item is None:
-                            skipped_count += 1
-                        elif use_batch_api:
-                            micro_items.append((step_idx, cur_album, item))
-                            if len(micro_items) >= 8:
-                                _flush_encode_micro(step_idx)
-                        else:
-                            try:
-                                if hasattr(self.engine, "encode_tensor"):
-                                    emb, infer_ms = self.engine.encode_tensor(item["tensor"])
-                                else:
-                                    emb, infer_ms = self.engine.encode_image(item["thumb"])
-                                ms_accum += infer_ms
-                                indexed_count += 1
-                                meta = item["meta"]
-                                pending_batch.append(
-                                    (
-                                        item["path"],
-                                        item["folder"],
-                                        item["album_name"],
-                                        item["filename"],
-                                        item["ext"],
-                                        meta["mtime_ns"],
-                                        meta["size_bytes"],
-                                        meta["width"],
-                                        meta["height"],
-                                        meta["taken_at"],
-                                        emb.astype(np.float32).tobytes(),
-                                        item["thumb"],
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        prep_iter = pool.map(
+                            lambda pair: self._prepare_item(pair[0], pair[1]), to_process
+                        )
+                        for step_idx, (pair, item) in enumerate(
+                            zip(to_process, prep_iter), start=1
+                        ):
+                            cur_album = Path(pair[0]).name or pair[0]
+                            if item is None:
+                                skipped_count += 1
+                            elif use_batch_api:
+                                micro_items.append((step_idx, cur_album, item))
+                                if len(micro_items) >= 8:
+                                    _flush_encode_micro(step_idx)
+                            else:
+                                try:
+                                    if hasattr(self.engine, "encode_tensor"):
+                                        emb, infer_ms = self.engine.encode_tensor(item["tensor"])
+                                    else:
+                                        emb, infer_ms = self.engine.encode_image(item["thumb"])
+                                    ms_accum += infer_ms
+                                    indexed_count += 1
+                                    meta = item["meta"]
+                                    pending_batch.append(
+                                        (
+                                            item["path"],
+                                            item["folder"],
+                                            item["album_name"],
+                                            item["filename"],
+                                            item["ext"],
+                                            meta["mtime_ns"],
+                                            meta["size_bytes"],
+                                            meta["width"],
+                                            meta["height"],
+                                            meta["taken_at"],
+                                            emb.astype(np.float32).tobytes(),
+                                            item["thumb"],
+                                        )
                                     )
+                                except Exception as exc:
+                                    skipped_count += 1
+                                    with self._progress_lock:
+                                        self._progress["last_error"] = str(exc)[:160]
+
+                            if step_idx == total and micro_items:
+                                _flush_encode_micro(step_idx)
+
+                            if len(pending_batch) >= 24 or step_idx == total:
+                                if pending_batch:
+                                    self._commit_batch(pending_batch)
+                                    pending_batch.clear()
+
+                            elapsed = max(0.05, time.perf_counter() - t_start)
+                            speed = step_idx / elapsed
+                            eta = int((total - step_idx) / speed) if speed > 0 else 0
+                            with self._progress_lock:
+                                self._progress.update(
+                                    {
+                                        "indexing": True,
+                                        "current_album": cur_album,
+                                        "processed": step_idx,
+                                        "total": total,
+                                        "speed_per_sec": round(speed, 1),
+                                        "eta_seconds": eta,
+                                    }
                                 )
-                            except Exception as exc:
-                                skipped_count += 1
-                                with self._progress_lock:
-                                    self._progress["last_error"] = str(exc)[:160]
+                            if progress_cb is not None and (
+                                step_idx % 25 == 0 or step_idx == total
+                            ):
+                                progress_cb(self.get_progress())
 
-                        if step_idx == total and micro_items:
-                            _flush_encode_micro(step_idx)
+                            if step_idx % 120 == 0 and step_idx < total:
+                                self.reload_memory_index()
 
-                        if len(pending_batch) >= 24 or step_idx == total:
-                            if pending_batch:
-                                self._commit_batch(pending_batch)
-                                pending_batch.clear()
+                if indexed_count > 0:
+                    avg_ms = ms_accum / indexed_count
+                    self._avg_image_ms = round(avg_ms, 2)
+                    self.set_meta("avg_image_ms", str(self._avg_image_ms))
 
-                        elapsed = max(0.05, time.perf_counter() - t_start)
-                        speed = step_idx / elapsed
-                        eta = int((total - step_idx) / speed) if speed > 0 else 0
-                        with self._progress_lock:
-                            self._progress.update(
-                                {
-                                    "indexing": step_idx < total,
-                                    "current_album": cur_album,
-                                    "processed": step_idx,
-                                    "total": total,
-                                    "speed_per_sec": round(speed, 1),
-                                    "eta_seconds": eta,
-                                }
-                            )
-                        if progress_cb is not None and (step_idx % 25 == 0 or step_idx == total):
-                            progress_cb(self.get_progress())
+                self.reload_memory_index()
 
-                        if step_idx % 120 == 0 and step_idx < total:
-                            self.reload_memory_index()
+                analyzed_count = 0
+                if analyze_photos:
+                    analyzed_count = self.analyze_pending_photos()
+                elif deleted_fids:
+                    self.recluster_faces()
 
-            if indexed_count > 0:
-                avg_ms = ms_accum / indexed_count
-                self._avg_image_ms = round(avg_ms, 2)
-                self.set_meta("avg_image_ms", str(self._avg_image_ms))
+                video_stats = {"indexed": 0, "deleted": 0}
+                if index_videos and (
+                    hasattr(self.engine, "encode_tensor") or hasattr(self.engine, "encode_image")
+                ):
+                    video_stats = self.sync_videos(target_folders)
 
-            self.reload_memory_index()
+                ocr_analyzed = 0
+                if (
+                    index_ocr
+                    and self.ocr_analyzer is not None
+                    and getattr(self.ocr_analyzer, "available", True)
+                ):
+                    ocr_analyzed = self.analyze_pending_ocr(progress_cb=progress_cb)
+                    if ocr_analyzed > 0:
+                        self.recheck_overexposed_flaws(force=True)
 
-            analyzed_count = 0
-            if analyze_photos:
-                analyzed_count = self.analyze_pending_photos()
-            elif deleted_fids:
-                self.recluster_faces()
+                self.reload_memory_index()
 
-            video_stats = {"indexed": 0, "deleted": 0}
-            if index_videos and (
-                hasattr(self.engine, "encode_tensor") or hasattr(self.engine, "encode_image")
-            ):
-                video_stats = self.sync_videos(target_folders)
-
-            ocr_analyzed = 0
-            if (
-                index_ocr
-                and self.ocr_analyzer is not None
-                and getattr(self.ocr_analyzer, "available", True)
-            ):
-                ocr_analyzed = self.analyze_pending_ocr(progress_cb=progress_cb)
-                if ocr_analyzed > 0:
-                    self.recheck_overexposed_flaws(force=True)
-
-            self.reload_memory_index()
-            with self._progress_lock:
-                self._progress["indexing"] = False
-
-            return {
-                "indexed": indexed_count,
-                "skipped": skipped_count,
-                "deleted": len(deleted_ids),
-                "analyzed": analyzed_count,
-                "ocr_analyzed": ocr_analyzed,
-                "total_ocr_photos": self.total_ocr_photos,
-                "videos_indexed": video_stats["indexed"],
-                "videos_deleted": video_stats["deleted"],
-                "total_photos": self.total_photos,
-                "total_videos": self.total_videos,
-                "total_people": self.total_people,
-                "total_flaws": self.total_flaws,
-                "elapsed_s": round(time.perf_counter() - t_start, 2),
-                "avg_image_ms": self._avg_image_ms,
-            }
+                return {
+                    "indexed": indexed_count,
+                    "skipped": skipped_count,
+                    "deleted": len(deleted_ids),
+                    "analyzed": analyzed_count,
+                    "ocr_analyzed": ocr_analyzed,
+                    "total_ocr_photos": self.total_ocr_photos,
+                    "videos_indexed": video_stats["indexed"],
+                    "videos_deleted": video_stats["deleted"],
+                    "total_photos": self.total_photos,
+                    "total_videos": self.total_videos,
+                    "total_people": self.total_people,
+                    "total_flaws": self.total_flaws,
+                    "elapsed_s": round(time.perf_counter() - t_start, 2),
+                    "avg_image_ms": self._avg_image_ms,
+                }
+            finally:
+                self._sync_active = False
+                with self._progress_lock:
+                    self._progress["indexing"] = False
 
     def _commit_analysis_batch(
         self, batch: list[dict[str, Any]]
@@ -1410,10 +1502,13 @@ class PhotoIndexer:
 
                 conn.execute(
                     """
-                    INSERT INTO photo_analysis_state (photo_id, mtime_ns) VALUES (?, ?)
-                    ON CONFLICT(photo_id) DO UPDATE SET mtime_ns = excluded.mtime_ns
+                    INSERT INTO photo_analysis_state (photo_id, mtime_ns, faces_done)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(photo_id) DO UPDATE SET
+                        mtime_ns = excluded.mtime_ns,
+                        faces_done = excluded.faces_done
                     """,
-                    (pid, mtime_ns),
+                    (pid, mtime_ns, 1 if item.get("faces_done", False) else 0),
                 )
             conn.commit()
         return any_face_change, old_face_ids, avatars_to_save
@@ -1423,13 +1518,19 @@ class PhotoIndexer:
         progress_cb: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> int:
         """Run quality flaw detection and face analysis on photos lacking up-to-date analysis."""
+        has_face_analyzer = self.face_analyzer is not None
+        where_clause = (
+            "s.photo_id IS NULL OR s.mtime_ns != p.mtime_ns OR s.faces_done = 0"
+            if has_face_analyzer
+            else "s.photo_id IS NULL OR s.mtime_ns != p.mtime_ns"
+        )
         with self._db_lock, self._connect() as conn:
             pending_rows = conn.execute(
-                """
+                f"""
                 SELECT p.id, p.path, p.album_name, p.mtime_ns
                 FROM photos p
                 LEFT JOIN photo_analysis_state s ON s.photo_id = p.id
-                WHERE s.photo_id IS NULL OR s.mtime_ns != p.mtime_ns
+                WHERE {where_clause}
                 ORDER BY p.id ASC
                 """
             ).fetchall()
@@ -1481,6 +1582,7 @@ class PhotoIndexer:
                     "img": img,
                     "faces": faces,
                     "flaw": flaw,
+                    "faces_done": has_face_analyzer,
                 }
             )
             analyzed += 1
@@ -1798,11 +1900,13 @@ class PhotoIndexer:
                 person_id = int(cur.lastrowid)
                 fids = cl["face_ids"]
                 if fids:
-                    ph = ",".join("?" for _ in fids)
-                    conn.execute(
-                        f"UPDATE photo_faces SET person_id = ? WHERE id IN ({ph})",
-                        [person_id, *fids],
-                    )
+                    for start in range(0, len(fids), 400):
+                        part = fids[start : start + 400]
+                        ph = ",".join("?" for _ in part)
+                        conn.execute(
+                            f"UPDATE photo_faces SET person_id = ? WHERE id IN ({ph})",
+                            [person_id, *part],
+                        )
             conn.commit()
 
         # Upgrade cover avatars from original full-res images when a cover face was small.
@@ -1897,15 +2001,17 @@ class PhotoIndexer:
         deleted_vfids: list[int] = []
         if deleted_vids:
             with self._db_lock, self._connect() as conn:
-                vh = ",".join("?" for _ in deleted_vids)
-                deleted_vfids = [
-                    int(r["id"])
-                    for r in conn.execute(
-                        f"SELECT id FROM video_frames WHERE video_id IN ({vh})", deleted_vids
-                    ).fetchall()
-                ]
-                conn.execute(f"DELETE FROM video_frames WHERE video_id IN ({vh})", deleted_vids)
-                conn.execute(f"DELETE FROM videos WHERE id IN ({vh})", deleted_vids)
+                for start in range(0, len(deleted_vids), 400):
+                    part = deleted_vids[start : start + 400]
+                    vh = ",".join("?" for _ in part)
+                    deleted_vfids.extend(
+                        int(r["id"])
+                        for r in conn.execute(
+                            f"SELECT id FROM video_frames WHERE video_id IN ({vh})", part
+                        ).fetchall()
+                    )
+                    conn.execute(f"DELETE FROM video_frames WHERE video_id IN ({vh})", part)
+                    conn.execute(f"DELETE FROM videos WHERE id IN ({vh})", part)
                 conn.commit()
             for vfid in deleted_vfids:
                 (self.video_thumbs_dir / f"{vfid}.webp").unlink(missing_ok=True)
@@ -2368,6 +2474,7 @@ class PhotoIndexer:
                 return []
             emb_dim = int(self._emb_matrix.shape[1]) if self._emb_matrix.ndim == 2 else 0
             idx_arr = np.asarray(candidate_indices, dtype=np.int64)
+            cand_photo_ids = [self._photos[i]["id"] for i in candidate_indices]
             cand_matrix = self._emb_matrix[idx_arr]
 
         q_vec = _encode_query_vec(engine, sem_query)
@@ -2379,7 +2486,10 @@ class PhotoIndexer:
 
         with self._mem_lock:
             scored: list[tuple[float, float, float, bool, int]] = []
-            for pos, orig_idx in enumerate(candidate_indices):
+            for pos, pid in enumerate(cand_photo_ids):
+                orig_idx = self._id_to_idx.get(pid)
+                if orig_idx is None:
+                    continue
                 p = self._photos[orig_idx]
                 raw_sim = float(raw_scores[pos])
                 lex_boost, lex_exact = _lexical_boost(p, parsed)

@@ -10,6 +10,7 @@ const path = require("path");
 let mainWindow = null;
 let backendProcess = null;
 let backendPort = null;
+let backendStderrTail = "";
 let isQuitting = false;
 
 const singleLock = app.requestSingleInstanceLock();
@@ -42,34 +43,38 @@ function findFreePort(startPort = 18765) {
 }
 
 function resolveBackendRuntime() {
-  const candidates = [];
   if (app.isPackaged) {
     const resBackend = path.join(process.resourcesPath, "backend");
-    candidates.push(resBackend);
+    const serverPy = path.join(resBackend, "app", "server.py");
+    const bundledPy =
+      process.platform === "win32"
+        ? path.join(resBackend, "python", "python.exe")
+        : path.join(resBackend, "python", "bin", "python3");
+    if (fs.existsSync(serverPy) && fs.existsSync(bundledPy)) {
+      return { rootDir: resBackend, pythonBin: bundledPy };
+    }
+    throw new Error("内置检索运行环境不完整，请重新安装 Aperdex。");
   }
+
   const repoRoot = path.resolve(__dirname, "..");
-  candidates.push(repoRoot);
-
-  for (const rootDir of candidates) {
-    const serverPy = path.join(rootDir, "app", "server.py");
-    if (!fs.existsSync(serverPy)) continue;
-
+  const serverPy = path.join(repoRoot, "app", "server.py");
+  if (fs.existsSync(serverPy)) {
     const pyCandidates =
       process.platform === "win32"
         ? [
-            path.join(rootDir, "python", "python.exe"),
-            path.join(rootDir, ".venv", "Scripts", "python.exe"),
+            path.join(repoRoot, "python", "python.exe"),
+            path.join(repoRoot, ".venv", "Scripts", "python.exe"),
             "python",
           ]
         : [
-            path.join(rootDir, "python", "bin", "python3"),
-            path.join(rootDir, ".venv", "bin", "python"),
+            path.join(repoRoot, "python", "bin", "python3"),
+            path.join(repoRoot, ".venv", "bin", "python"),
             "python3",
           ];
 
     for (const pyBin of pyCandidates) {
       if (pyBin === "python" || pyBin === "python3" || fs.existsSync(pyBin)) {
-        return { rootDir, pythonBin: pyBin };
+        return { rootDir: repoRoot, pythonBin: pyBin };
       }
     }
   }
@@ -95,7 +100,8 @@ async function waitForBackend(port, timeoutMs = 45000) {
   while (Date.now() < deadline) {
     if (isQuitting) return false;
     if (backendProcess && backendProcess.exitCode !== null) {
-      throw new Error(`后台服务提前退出（状态码 ${backendProcess.exitCode}）。`);
+      const detail = backendStderrTail.trim() ? `\n\n${backendStderrTail.trim().slice(-600)}` : "";
+      throw new Error(`后台服务提前退出（状态码 ${backendProcess.exitCode}）。${detail}`);
     }
     if (await probeHealth(port)) return true;
     await new Promise((r) => setTimeout(r, 250));
@@ -111,10 +117,20 @@ function stopBackend() {
 
   try {
     if (process.platform === "win32") {
-      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
+      try {
+        execFileSync("taskkill", ["/PID", String(pid), "/T"], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 2500,
+        });
+      } catch {
+        // Fallback to forced kill if graceful termination timed out or was ignored.
+        execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 3000,
+        });
+      }
     } else {
       process.kill(pid, "SIGTERM");
     }
@@ -132,6 +148,7 @@ function startBackend(port) {
       : path.join(rootDir, "data");
 
   fs.mkdirSync(dataDir, { recursive: true });
+  backendStderrTail = "";
 
   const env = {
     ...process.env,
@@ -161,6 +178,16 @@ function startBackend(port) {
       stdio: ["ignore", "pipe", "pipe"],
     }
   );
+
+  // Continuously drain stdout/stderr so OS pipe buffers never fill and deadlock uvicorn.
+  if (backendProcess.stdout) {
+    backendProcess.stdout.on("data", () => {});
+  }
+  if (backendProcess.stderr) {
+    backendProcess.stderr.on("data", (chunk) => {
+      backendStderrTail = (backendStderrTail + chunk.toString("utf8")).slice(-4096);
+    });
+  }
 
   backendProcess.on("exit", (code) => {
     if (!isQuitting && code !== 0 && code !== null) {
@@ -210,9 +237,13 @@ function createWindow() {
   });
 }
 
-ipcMain.handle("aperdex:pick-folder", async () => {
+ipcMain.handle("aperdex:pick-folder", async (_event, customTitle) => {
+  const title =
+    typeof customTitle === "string" && customTitle.trim()
+      ? customTitle.trim().slice(0, 80)
+      : "选择文件夹";
   const opts = {
-    title: "选择要纳入检索的照片文件夹",
+    title,
     properties: ["openDirectory"],
   };
   const res = mainWindow
@@ -228,9 +259,18 @@ ipcMain.handle("aperdex:reveal-path", async (_event, targetPath) => {
   if (typeof targetPath !== "string" || !targetPath.trim()) {
     throw new Error("文件路径为空");
   }
+  if (!path.isAbsolute(targetPath)) {
+    throw new Error("仅允许定位绝对路径文件");
+  }
   const resolved = path.resolve(targetPath);
-  if (!fs.existsSync(resolved)) {
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
     throw new Error(`找不到文件：${resolved}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error("目标不是常规文件");
   }
   shell.showItemInFolder(resolved);
   return { ok: true, path: resolved };

@@ -83,6 +83,7 @@
 
   let activeLoadToken = 0;
   let confirmCallback = null;
+  let lastShownIndexError = "";
 
   const el = {
     deviceMenuWrap: document.getElementById("deviceMenuWrap"),
@@ -281,7 +282,7 @@
   }
 
   function formatNumber(n) {
-    return Number(n || 0).toLocaleString("zh-CN");
+    return Number(n || 0).toLocaleString(i18n.getLang() === "en" ? "en-US" : "zh-CN");
   }
 
   function formatSize(bytes) {
@@ -357,11 +358,53 @@
       btn.append(nm, cnt);
       btn.addEventListener("click", () => {
         state.activeTag = state.activeTag === item.tag ? "" : item.tag;
+        clearSelectedPhotos();
         refreshView();
       });
       frag.appendChild(btn);
     }
     el.tagPills.replaceChildren(frag);
+  }
+
+  function getAllVisibleSelectablePhotos() {
+    if (state.tab === "similar") {
+      const flat = [];
+      for (const grp of state.similarGroups || []) {
+        for (const ph of grp.photos || []) flat.push(ph);
+      }
+      return flat;
+    }
+    return (state.items || []).filter((it) => it._kind !== "video");
+  }
+
+  function areAllSelectedFavorited() {
+    if (!state.selectedPhotoIds.length) return false;
+    const byId = new Map();
+    for (const ph of getAllVisibleSelectablePhotos()) byId.set(ph.id, ph);
+    let found = 0;
+    for (const pid of state.selectedPhotoIds) {
+      const ph = byId.get(pid);
+      if (ph) {
+        found += 1;
+        if (!ph.is_favorite) return false;
+      }
+    }
+    return found > 0;
+  }
+
+  function togglePhotoSelection(pid) {
+    const exists = state.selectedPhotoIds.includes(pid);
+    state.selectedPhotoIds = exists
+      ? state.selectedPhotoIds.filter((id) => id !== pid)
+      : [...state.selectedPhotoIds, pid];
+    updateBatchBarUI();
+  }
+
+  function clearSelectedPhotos() {
+    if (state.selectedPhotoIds.length > 0) {
+      state.selectedPhotoIds = [];
+      updateBatchBarUI();
+    }
   }
 
   function updateBatchBarUI() {
@@ -372,31 +415,37 @@
       !(state.tab === "people" && !state.personId && !state.coPair);
     el.batchActionBar.classList.toggle("hidden", !showBatch);
     const cnt = state.selectedPhotoIds.length;
-    el.batchCountLabel.textContent =
-      i18n.getLang() === "en" ? `${cnt} selected` : `已选 ${cnt} 张`;
+    el.batchCountLabel.textContent = i18n.t("batchSelectedCount", { n: cnt });
     el.btnBatchFav.disabled = cnt === 0;
+    el.btnBatchFav.textContent = i18n.t(
+      areAllSelectedFavorited() ? "btnBatchUnfav" : "btnBatchFav"
+    );
     el.btnBatchTag.disabled = cnt === 0;
     el.btnBatchExport.disabled = cnt === 0;
     el.btnBatchTrash.disabled = cnt === 0;
 
     const selSet = new Set(state.selectedPhotoIds);
-    el.gallery.querySelectorAll(".photo-card[data-pid]").forEach((card) => {
-      const pid = Number(card.dataset.pid || 0);
-      const isSel = state.selectMode && selSet.has(pid);
-      card.classList.toggle("is-selected", isSel);
-      const chk = card.querySelector(".card-select-check");
-      if (chk) {
-        chk.classList.toggle("hidden", !state.selectMode);
-        chk.textContent = isSel ? "✓" : "";
-      }
-    });
+    const containers = [el.gallery, el.similarGroupsList].filter(Boolean);
+    for (const root of containers) {
+      root.querySelectorAll(".photo-card[data-pid]").forEach((card) => {
+        const pid = Number(card.dataset.pid || 0);
+        const isSel = state.selectMode && selSet.has(pid);
+        card.classList.toggle("in-select-mode", state.selectMode);
+        card.classList.toggle("is-selected", isSel);
+        const chk = card.querySelector(".card-select-check");
+        if (chk) {
+          chk.classList.toggle("hidden", !state.selectMode);
+          chk.textContent = isSel ? "✓" : "";
+        }
+      });
+    }
   }
 
   function confirmRemoveFolder(folderObj) {
     openConfirmDialog(
-      `确认从索引移除「${folderObj.name}」？`,
-      "只会清理该文件夹在本地的检索记录与缩略图缓存，绝不会删除或修改硬盘里的原始照片与视频。",
-      "移除索引",
+      i18n.t("removeFolderTitle", { name: folderObj.name }),
+      i18n.t("removeFolderDesc"),
+      i18n.t("removeFolderOk"),
       async () => {
         try {
           await apiJson("/api/folders/remove", {
@@ -407,10 +456,15 @@
           if (state.folder === folderObj.folder) {
             state.folder = "";
           }
-          showToast(`已从索引移除「${folderObj.name}」，本地原文件保留未动`);
+          clearSelectedPhotos();
+          showToast(
+            i18n.getLang() === "en"
+              ? `Removed "${folderObj.name}" from index (original files untouched)`
+              : `已从索引移除「${folderObj.name}」，本地原文件保留未动`
+          );
           await Promise.all([pollStatus(), refreshView()]);
         } catch (err) {
-          showToast(err.message || "移除文件夹失败");
+          showToast(err.message || (i18n.getLang() === "en" ? "Failed to remove folder" : "移除文件夹失败"));
         }
       }
     );
@@ -419,7 +473,7 @@
   function renderAlbums() {
     const isVideoTab = state.tab === "videos";
     const totalScope = isVideoTab ? state.totals.videos : state.totals.photos;
-    const allLabel = isVideoTab ? "全部视频" : "全部照片";
+    const allLabel = i18n.t(isVideoTab ? "allVideos" : "allPhotos");
 
     const fragment = document.createDocumentFragment();
     const allBtn = document.createElement("button");
@@ -428,6 +482,7 @@
     allBtn.innerHTML = `<span>${allLabel}</span><span class="album-count">${formatNumber(totalScope)}</span>`;
     allBtn.addEventListener("click", () => {
       state.folder = "";
+      clearSelectedPhotos();
       refreshView();
     });
     fragment.appendChild(allBtn);
@@ -453,14 +508,15 @@
       btn.addEventListener("click", () => {
         // Click active folder pill again to toggle back to All.
         state.folder = state.folder === item.folder ? "" : item.folder;
+        clearSelectedPhotos();
         refreshView();
       });
 
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "album-remove-btn";
-      rmBtn.setAttribute("aria-label", `移除文件夹 ${item.name}`);
-      rmBtn.title = `从索引移除「${item.name}」（不删原图）`;
+      rmBtn.setAttribute("aria-label", `Remove ${item.name}`);
+      rmBtn.title = i18n.t("removeFolderTitle", { name: item.name });
       rmBtn.textContent = "×";
       rmBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -533,7 +589,9 @@
       el.btnPeopleGraphView.classList.toggle("active", isPeopleGraph);
       el.btnToggleMergeMode.classList.toggle("hidden", isPeopleGraph);
       el.btnToggleMergeMode.classList.toggle("active", state.personMergeMode);
-      el.btnToggleMergeMode.textContent = state.personMergeMode ? "退出合并" : "批量合并";
+      el.btnToggleMergeMode.textContent = i18n.t(
+        state.personMergeMode ? "btnToggleMergeExit" : "btnToggleMergeMode"
+      );
       el.peopleGraphWrap.classList.toggle("hidden", !isPeopleGraph);
       el.peopleGrid.classList.toggle("hidden", isPeopleGraph);
       el.personMergeBar.classList.toggle("hidden", isPeopleGraph || !state.personMergeMode);
@@ -560,7 +618,7 @@
   function updateMergeBarUI() {
     const selectedSet = new Set(state.selectedMergeIds);
     const chosen = (state.peopleCache || []).filter((p) => selectedSet.has(p.id));
-    el.mergeCountLabel.textContent = `已选 ${chosen.length} 位人物`;
+    el.mergeCountLabel.textContent = i18n.t("mergeSelectedCount", { n: chosen.length });
     el.btnConfirmMerge.disabled = chosen.length < 2;
 
     const frag = document.createDocumentFragment();
@@ -575,8 +633,8 @@
 
     if (!el.mergeNameInput.value.trim()) {
       const firstNamed = chosen.find((p) => p.name);
-      if (firstNamed) el.mergeNameInput.placeholder = `留空则沿用「${firstNamed.name}」`;
-      else el.mergeNameInput.placeholder = "合并后名称（可留空沿用）…";
+      if (firstNamed) el.mergeNameInput.placeholder = i18n.t("mergeNameKeep", { name: firstNamed.name });
+      else el.mergeNameInput.placeholder = i18n.t("mergeNamePlaceholder");
     }
 
     el.peopleGrid.querySelectorAll(".person-card").forEach((card) => {
@@ -632,7 +690,7 @@
       const btnMerge = document.createElement("button");
       btnMerge.type = "button";
       btnMerge.className = "btn btn-primary btn-sm";
-      btnMerge.textContent = "合并";
+      btnMerge.textContent = i18n.t("btnMergeOne");
       btnMerge.addEventListener("click", async () => {
         try {
           const target = pa.photo_count >= pb.photo_count ? pa : pb;
@@ -656,7 +714,7 @@
       const btnSkip = document.createElement("button");
       btnSkip.type = "button";
       btnSkip.className = "btn btn-secondary btn-sm";
-      btnSkip.textContent = "不同";
+      btnSkip.textContent = i18n.t("btnNotSame");
       btnSkip.title = "标记为不同人，不再提示";
       btnSkip.addEventListener("click", async () => {
         try {
@@ -693,8 +751,8 @@
     el.loadMoreSentinel.classList.add("hidden");
 
     if (people.length === 0) {
-      el.emptyTitle.textContent = "暂未发现反复出现的人物";
-      el.emptyDesc.textContent = "照片里有两位及以上合照或多人出现同框时，会自动归类到这里。";
+      el.emptyTitle.textContent = i18n.t("emptyNoPeopleTitle");
+      el.emptyDesc.textContent = i18n.t("emptyNoPeopleDesc");
       el.peopleGrid.replaceChildren();
       return;
     }
@@ -726,7 +784,7 @@
 
       const cnt = document.createElement("span");
       cnt.className = "person-count";
-      cnt.textContent = `共 ${formatNumber(p.photo_count)} 张照片`;
+      cnt.textContent = i18n.t("personPhotoCount", { n: formatNumber(p.photo_count) });
 
       card.append(chk, img, nm, cnt);
       card.addEventListener("click", () => {
@@ -759,7 +817,7 @@
       const folderFrag = document.createDocumentFragment();
       const optAll = document.createElement("option");
       optAll.value = "";
-      optAll.textContent = "全部相册";
+      optAll.textContent = i18n.t("graphAllAlbums");
       folderFrag.appendChild(optAll);
       for (const f of state.foldersCache || []) {
         const opt = document.createElement("option");
@@ -790,12 +848,12 @@
       const pFrag = document.createDocumentFragment();
       const optAllP = document.createElement("option");
       optAllP.value = "";
-      optAllP.textContent = "全部人物";
+      optAllP.textContent = i18n.t("graphAllPeople");
       pFrag.appendChild(optAllP);
       for (const n of focusable) {
         const opt = document.createElement("option");
         opt.value = String(n.id);
-        opt.textContent = `${n.display_name} (${n.photo_count} 张)`;
+        opt.textContent = `${n.display_name} (${formatNumber(n.photo_count)})`;
         pFrag.appendChild(opt);
       }
       el.graphFocusSelect.replaceChildren(pFrag);
@@ -825,8 +883,8 @@
     if ((allNodes.length === 0 || allEdges.length === 0) && !state.graphFolder) {
       el.peopleGraphWrap.classList.add("hidden");
       el.emptyState.classList.remove("hidden");
-      el.emptyTitle.textContent = "暂时没有检测到多人合照关系";
-      el.emptyDesc.textContent = "当两位已归类的人物在同一张合照中出现时，这里会自动生成他们的合影连线。";
+      el.emptyTitle.textContent = i18n.t("emptyNoGraphTitle");
+      el.emptyDesc.textContent = i18n.t("emptyNoGraphDesc");
       return;
     }
 
@@ -891,7 +949,10 @@
     }
 
     if (el.graphStats) {
-      el.graphStats.textContent = `${visNodesRaw.length} 位人物 · ${visEdges.length} 条连线`;
+      el.graphStats.textContent = i18n.t("graphStats", {
+        nodes: visNodesRaw.length,
+        edges: visEdges.length,
+      });
     }
 
     const rect = el.graphCanvasBox.getBoundingClientRect();
@@ -1190,7 +1251,7 @@
 
       const pill = document.createElementNS(ns, "g");
       pill.classList.add("graph-edge-pill");
-      const labelTxt = `${e.shared_photos} 合照`;
+      const labelTxt = i18n.t("graphEdgePill", { n: e.shared_photos });
       const pillW = Math.max(52, labelTxt.length * 8 + 16);
       const rectBg = document.createElementNS(ns, "rect");
       rectBg.setAttribute("width", String(pillW));
@@ -1477,7 +1538,7 @@
   function buildPhotoCard(p, idx, { isVideos = false, isGroupCard = false } = {}) {
     const card = document.createElement("article");
     const isSel = !isVideos && state.selectMode && state.selectedPhotoIds.includes(p.id);
-    card.className = `photo-card ${isSel ? "is-selected" : ""}`;
+    card.className = `photo-card ${!isVideos && state.selectMode ? "in-select-mode " : ""}${isSel ? "is-selected" : ""}`;
     card.tabIndex = 0;
     if (!isVideos) {
       card.dataset.pid = String(p.id);
@@ -1500,15 +1561,15 @@
     if (isGroupCard && p.recommended) {
       const rec = document.createElement("span");
       rec.className = "rec-badge";
-      rec.textContent = "推荐保留";
+      rec.textContent = i18n.t("cardRecommended");
       card.appendChild(rec);
     } else if (!isVideos && !isGroupCard && stackCount > 1) {
       card.classList.add("is-folded-stack");
       const sbadge = document.createElement("button");
       sbadge.type = "button";
       sbadge.className = "stack-badge";
-      sbadge.textContent = `${stackCount} 张相似`;
-      sbadge.title = `点击展开查看已折叠的 ${stackCount} 张相似照片`;
+      sbadge.textContent = i18n.t("cardStackBadge", { n: stackCount });
+      sbadge.title = i18n.t("cardStackBadge", { n: stackCount });
       sbadge.addEventListener("click", (ev) => {
         ev.stopPropagation();
         openLightbox(idx);
@@ -1519,7 +1580,7 @@
       vbadge.className = "video-badge";
       vbadge.textContent =
         typeof p.match_pct === "number"
-          ? `▶ 定位 ${formatDuration(p.best_timestamp_sec)} / ${formatDuration(p.duration_sec)}`
+          ? `▶ ${formatDuration(p.best_timestamp_sec)} / ${formatDuration(p.duration_sec)}`
           : `▶ ${formatDuration(p.duration_sec)}`;
       card.appendChild(vbadge);
     } else if (p.flaw && state.tab === "flaws") {
@@ -1532,7 +1593,7 @@
     if (typeof p.match_pct === "number") {
       const badge = document.createElement("span");
       badge.className = "match-badge";
-      badge.textContent = `匹配 ${p.match_pct}%`;
+      badge.textContent = i18n.t("cardMatchBadge", { pct: p.match_pct });
       card.appendChild(badge);
     }
 
@@ -1543,7 +1604,7 @@
     info.className = "card-info";
     const albumEl = document.createElement("span");
     albumEl.className = "card-album";
-    albumEl.textContent = isGroupCard ? p.filename : p.album_name || "相册";
+    albumEl.textContent = isGroupCard ? p.filename : p.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
     const dateEl = document.createElement("span");
     dateEl.className = "card-date";
     dateEl.textContent = isGroupCard
@@ -1558,7 +1619,7 @@
       const keepBtn = document.createElement("button");
       keepBtn.type = "button";
       keepBtn.className = "card-action";
-      keepBtn.textContent = "忽略";
+      keepBtn.textContent = i18n.t("cardActionIgnore");
       keepBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         dismissFlaw(p.id);
@@ -1570,7 +1631,7 @@
       const simBtn = document.createElement("button");
       simBtn.type = "button";
       simBtn.className = "card-action";
-      simBtn.textContent = "找相似";
+      simBtn.textContent = i18n.t("cardActionSimilar");
       simBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         startSimilarSearch(p);
@@ -1580,7 +1641,7 @@
       const playBtn = document.createElement("button");
       playBtn.type = "button";
       playBtn.className = "card-action";
-      playBtn.textContent = "播放";
+      playBtn.textContent = i18n.t("cardActionPlay");
       playBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         openLightbox(idx);
@@ -1591,7 +1652,7 @@
     const revBtn = document.createElement("button");
     revBtn.type = "button";
     revBtn.className = "card-action";
-    revBtn.textContent = "定位";
+    revBtn.textContent = i18n.t("cardActionReveal");
     revBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       revealItem(p.id, isVideos, p.path || "");
@@ -1608,7 +1669,7 @@
         const starBtn = document.createElement("button");
         starBtn.type = "button";
         starBtn.className = `card-star-btn ${p.is_favorite ? "active" : ""}`;
-        starBtn.title = p.is_favorite ? "取消收藏" : "收藏照片";
+        starBtn.title = i18n.t(p.is_favorite ? "btnLbFavoriteOn" : "btnLbFavoriteOff");
         starBtn.textContent = p.is_favorite ? "★" : "☆";
         starBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -1624,11 +1685,7 @@
     if (!isGroupCard) {
       card.addEventListener("click", () => {
         if (!isVideos && state.selectMode) {
-          const exists = state.selectedPhotoIds.includes(p.id);
-          state.selectedPhotoIds = exists
-            ? state.selectedPhotoIds.filter((id) => id !== p.id)
-            : [...state.selectedPhotoIds, p.id];
-          updateBatchBarUI();
+          togglePhotoSelection(p.id);
           return;
         }
         openLightbox(idx);
@@ -1636,6 +1693,10 @@
       card.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
+          if (!isVideos && state.selectMode) {
+            togglePhotoSelection(p.id);
+            return;
+          }
           openLightbox(idx);
         }
       });
@@ -1659,20 +1720,31 @@
     el.gallery.classList.toggle("hidden", state.items.length === 0);
 
     if (state.items.length === 0) {
-      el.btnEmptyReset.textContent = "返回默认浏览";
+      el.btnEmptyReset.textContent = i18n.t("btnEmptyReset");
       if (state.tab === "flaws") {
-        el.emptyTitle.textContent = "这一类暂时没有发现异常照片";
-        el.emptyDesc.textContent = "可以切换其他筛查分类，或查看全部照片。";
+        el.emptyTitle.textContent = i18n.t("emptyNoFlawsTitle");
+        el.emptyDesc.textContent = i18n.t("emptyNoFlawsDesc");
       } else if (isVideos) {
-        el.emptyTitle.textContent = state.query ? "没有找到匹配的视频画面" : "当前筛选下没有视频";
-        el.emptyDesc.textContent = "可以换个画面描述词，或切换回“全部视频”。";
-      } else if (state.totals.photos === 0 && !state.query && !state.folder && state.tab === "photos") {
-        el.emptyTitle.textContent = "还没有导入任何照片文件夹";
-        el.emptyDesc.textContent = "点击下方按钮选择一个本地照片文件夹，程序会在本机离线完成画面与人物整理。";
-        el.btnEmptyReset.textContent = "选择照片文件夹";
+        el.emptyTitle.textContent = i18n.t(
+          state.query ? "emptyNoVideosQueryTitle" : "emptyNoVideosTitle"
+        );
+        el.emptyDesc.textContent = i18n.t("emptyNoVideosDesc");
+      } else if (
+        state.totals.photos === 0 &&
+        !state.query &&
+        !state.folder &&
+        !state.favoritesOnly &&
+        !state.activeTag &&
+        state.tab === "photos"
+      ) {
+        el.emptyTitle.textContent = i18n.t("emptyNoFolderTitle");
+        el.emptyDesc.textContent = i18n.t("emptyNoFolderDesc");
+        el.btnEmptyReset.textContent = i18n.t("btnEmptyPickFolder");
       } else {
-        el.emptyTitle.textContent = state.query ? "没有找到相关画面" : "当前筛选下没有照片";
-        el.emptyDesc.textContent = "可以换个关键词试试，或清除筛选返回全部照片。";
+        el.emptyTitle.textContent = i18n.t(
+          state.query ? "emptyNoPhotosQueryTitle" : "emptyNoPhotosTitle"
+        );
+        el.emptyDesc.textContent = i18n.t("emptyNoPhotosDesc");
       }
       el.gallery.replaceChildren();
       return;
@@ -1702,9 +1774,9 @@
     el.similarGroupsList.classList.toggle("hidden", state.similarGroups.length === 0);
 
     if (state.similarGroups.length === 0) {
-      el.btnEmptyReset.textContent = "返回全部照片";
-      el.emptyTitle.textContent = "暂未发现高度相似或连拍组";
-      el.emptyDesc.textContent = "当相册里有连拍或画面几乎重复的多张照片时，会自动分组并标出推荐保留张。";
+      el.btnEmptyReset.textContent = i18n.t("btnEmptyBackPhotos");
+      el.emptyTitle.textContent = i18n.t("emptyNoSimilarTitle");
+      el.emptyDesc.textContent = i18n.t("emptyNoSimilarDesc");
       el.similarGroupsList.replaceChildren();
       return;
     }
@@ -1721,7 +1793,7 @@
       const titleWrap = document.createElement("div");
       const title = document.createElement("span");
       title.className = "sim-group-title";
-      title.textContent = `${grp.count} 张相似画面 · 相似度 ${grp.similarity_pct}%`;
+      title.textContent = i18n.t("groupTitle", { n: grp.count, pct: grp.similarity_pct });
       const meta = document.createElement("span");
       meta.className = "sim-group-meta";
       meta.textContent = ` · ${(grp.taken_at || "").slice(0, 10)}`;
@@ -1730,7 +1802,7 @@
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.className = "btn btn-secondary btn-sm";
-      dismissBtn.textContent = "忽略此组";
+      dismissBtn.textContent = i18n.t("btnDismissGroup");
       dismissBtn.addEventListener("click", async () => {
         try {
           await apiJson("/api/similar-groups/dismiss", {
@@ -1740,11 +1812,11 @@
           });
           box.remove();
           state.similarGroups = state.similarGroups.filter((g) => g.group_key !== grp.group_key);
-          showToast("已忽略该相似照片组");
+          showToast(i18n.getLang() === "en" ? "Ignored similar group" : "已忽略该相似照片组");
           await pollStatus();
           if (state.similarGroups.length === 0) refreshView();
         } catch (err) {
-          showToast(err.message || "忽略分组失败");
+          showToast(err.message || (i18n.getLang() === "en" ? "Failed to ignore group" : "忽略分组失败"));
         }
       });
 
@@ -1756,8 +1828,23 @@
       taggedPhotos.forEach((ph, idx) => {
         const card = buildPhotoCard(ph, idx, { isGroupCard: true });
         card.addEventListener("click", () => {
+          if (state.selectMode) {
+            togglePhotoSelection(ph.id);
+            return;
+          }
           state.items = taggedPhotos;
           openLightbox(idx);
+        });
+        card.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            if (state.selectMode) {
+              togglePhotoSelection(ph.id);
+              return;
+            }
+            state.items = taggedPhotos;
+            openLightbox(idx);
+          }
         });
         grid.appendChild(card);
       });
@@ -1794,50 +1881,79 @@
 
     el.loadMoreSentinel.classList.remove("hidden");
     if (state.pagination.loading) {
-      el.loadMoreText.textContent = "正在加载更多…";
+      el.loadMoreText.textContent = i18n.t("loadMoreLoading");
     } else if (state.pagination.hasMore) {
-      el.loadMoreText.textContent = "向下滚动加载更多…";
+      el.loadMoreText.textContent = i18n.t("loadMoreScroll");
     } else {
-      el.loadMoreText.textContent = "已加载全部内容";
+      el.loadMoreText.textContent = i18n.t("loadMoreDone");
     }
   }
 
   function updateResultStatsText(elapsedMs = null) {
+    const elapsed = elapsedMs != null ? i18n.t("statsElapsed", { ms: elapsedMs }) : "";
+    const totalFmt = formatNumber(state.pagination.totalInScope);
     if (state.tab === "similar") {
-      el.resultStats.textContent = `相似分组 · 显示 ${state.similarGroups.length} / ${formatNumber(state.pagination.totalInScope)} 组`;
+      el.resultStats.textContent = i18n.t("statsSimilar", {
+        shown: state.similarGroups.length,
+        total: totalFmt,
+      });
       return;
     }
     if (state.tab === "videos") {
       el.resultStats.textContent = state.query
-        ? `定位到 ${state.items.length} 段相关视频${elapsedMs != null ? ` · 用时 ${elapsedMs} 毫秒` : ""}`
-        : `本地视频 · 显示 ${state.items.length} / ${formatNumber(state.pagination.totalInScope)} 段`;
+        ? i18n.t("statsVideoQuery", { shown: state.items.length, elapsed })
+        : i18n.t("statsVideoBrowse", { shown: state.items.length, total: totalFmt });
       return;
     }
     if (state.tab === "flaws") {
-      el.resultStats.textContent = `当前筛查 · 显示 ${state.items.length} / ${formatNumber(state.pagination.totalInScope)} 张`;
+      el.resultStats.textContent = i18n.t("statsFlaws", {
+        shown: state.items.length,
+        total: totalFmt,
+      });
       return;
     }
     if (state.tab === "people" && state.coPair) {
-      el.resultStats.textContent = `共同合照 · 显示 ${state.items.length} / ${formatNumber(state.pagination.totalInScope)} 张`;
+      el.resultStats.textContent = i18n.t("statsCoPhotos", {
+        shown: state.items.length,
+        total: totalFmt,
+      });
       return;
     }
     if (state.tab === "people" && state.personId && state.personInfo) {
       el.resultStats.textContent = state.query
-        ? `${state.personInfo.display_name} · 匹配 ${state.items.length} 张`
-        : `${state.personInfo.display_name} · 显示 ${state.items.length} / ${formatNumber(state.pagination.totalInScope)} 张`;
+        ? i18n.t("statsPersonQuery", {
+            name: state.personInfo.display_name,
+            shown: state.items.length,
+          })
+        : i18n.t("statsPersonBrowse", {
+            name: state.personInfo.display_name,
+            shown: state.items.length,
+            total: totalFmt,
+          });
       return;
     }
     if (state.similarId) {
-      el.resultStats.textContent = `找到 ${state.items.length} 张相似照片${elapsedMs != null ? ` · 用时 ${elapsedMs} 毫秒` : ""}`;
+      el.resultStats.textContent = i18n.t("statsSimilarPhotos", {
+        shown: state.items.length,
+        elapsed,
+      });
       return;
     }
     if (state.query) {
       const moreTxt = state.pagination.hasMore ? "+" : "";
-      el.resultStats.textContent = `找到 ${state.items.length}${moreTxt} 张相关照片${elapsedMs != null ? ` · 用时 ${elapsedMs} 毫秒` : ""}`;
+      el.resultStats.textContent = i18n.t("statsPhotoQuery", {
+        shown: state.items.length,
+        more: moreTxt,
+        elapsed,
+      });
       return;
     }
-    const modeLabel = state.mode === "random" ? "随机精选" : "按拍摄时间排序";
-    el.resultStats.textContent = `${modeLabel} · 显示 ${state.items.length} / ${formatNumber(state.pagination.totalInScope)} 张`;
+    const modeLabel = i18n.t(state.mode === "random" ? "statsModeRandom" : "statsModeLatest");
+    el.resultStats.textContent = i18n.t("statsPhotoBrowse", {
+      mode: modeLabel,
+      shown: state.items.length,
+      total: totalFmt,
+    });
   }
 
   async function refreshView(append = false) {
@@ -1902,7 +2018,9 @@
           el.coAvatarA.src = `/api/face/${pa.cover_face_id}`;
           el.coAvatarB.src = `/api/face/${pb.cover_face_id}`;
           el.coPhotoTitle.textContent = `${pa.display_name} & ${pb.display_name}`;
-          el.coPhotoSub.textContent = `共同出现在 ${formatNumber(data.total_in_scope)} 张合照中`;
+          el.coPhotoSub.textContent = i18n.t("coPhotoBarSub", {
+            n: formatNumber(data.total_in_scope),
+          });
           renderGallery(data.results || [], false, append);
           state.pagination.offset = offset + (data.results || []).length;
           state.pagination.hasMore = Boolean(data.has_more);
@@ -1925,7 +2043,10 @@
         if (!append) {
           el.personRenameInput.value = person.name || person.display_name;
         }
-        el.personBarSub.textContent = `共找到 ${formatNumber(data.total_in_scope)} 张包含「${person.display_name}」的照片`;
+        el.personBarSub.textContent = i18n.t("personBarSub", {
+          n: formatNumber(data.total_in_scope),
+          name: person.display_name,
+        });
         renderGallery(data.results || [], false, append);
         state.pagination.offset = offset + (data.results || []).length;
         state.pagination.hasMore = Boolean(data.has_more);
@@ -2040,11 +2161,13 @@
         state.coPair = null;
         state.query = "";
         el.searchInput.value = "";
+        clearSelectedPhotos();
         refreshView();
       }
       return;
     }
     state.similarId = null;
+    state.selectedPhotoIds = [];
     if (nextTab !== "people") {
       state.personId = null;
       state.coPair = null;
@@ -2216,10 +2339,10 @@
 
   function showLightboxPhoto(photo, token) {
     state.lightboxActivePhoto = photo;
-    el.lbAlbum.textContent = photo.album_name || "相册";
+    el.lbAlbum.textContent = photo.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
     el.lbFilename.textContent = photo.filename;
     el.lbDate.textContent = photo.taken_at || "-";
-    el.lbDimLabel.textContent = "图片尺寸";
+    el.lbDimLabel.textContent = i18n.t("lbDimPhoto");
     el.lbDim.textContent = photo.width && photo.height ? `${photo.width} × ${photo.height}` : "-";
     el.lbSize.textContent = formatSize(photo.size_bytes);
     el.lbPath.textContent = photo.path;
@@ -2315,7 +2438,7 @@
     const frag = document.createDocumentFragment();
     const label = document.createElement("span");
     label.className = "stack-strip-label";
-    label.textContent = `已折叠 ${stackItems.length} 张相似`;
+    label.textContent = i18n.t("lbStackStripLabel", { n: stackItems.length });
     frag.appendChild(label);
 
     for (const sib of stackItems) {
@@ -2348,10 +2471,10 @@
 
     if (isVideo) {
       state.lightboxActivePhoto = null;
-      el.lbAlbum.textContent = item.album_name || "相册";
+      el.lbAlbum.textContent = item.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
       el.lbFilename.textContent = item.filename;
       el.lbDate.textContent = item.taken_at || "-";
-      el.lbDimLabel.textContent = "视频分辨率";
+      el.lbDimLabel.textContent = i18n.t("lbDimVideo");
       el.lbDim.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "-";
       el.lbSize.textContent = formatSize(item.size_bytes);
       el.lbPath.textContent = item.path;
@@ -2426,24 +2549,36 @@
         body: JSON.stringify({ photo_ids: [photo.id], favorite: nextFav }),
       });
       photo.is_favorite = nextFav;
-      if (btnEl) {
-        btnEl.classList.toggle("active", nextFav);
-        btnEl.textContent = nextFav ? "★" : "☆";
+      const syncStarEl = (starEl) => {
+        if (!starEl) return;
+        starEl.classList.toggle("active", nextFav);
+        starEl.textContent = nextFav ? "★" : "☆";
+        starEl.title = i18n.t(nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff");
+      };
+      syncStarEl(btnEl);
+      for (const root of [el.gallery, el.similarGroupsList].filter(Boolean)) {
+        const cardStar = root.querySelector(`.photo-card[data-pid="${photo.id}"] .card-star-btn`);
+        syncStarEl(cardStar);
+      }
+      for (const it of state.items) {
+        if (it.id === photo.id) it.is_favorite = nextFav;
       }
       if (state.lightboxActivePhoto && state.lightboxActivePhoto.id === photo.id && el.btnLbFavorite) {
         el.btnLbFavorite.textContent = i18n.t(
           nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff"
         );
+        el.btnLbFavorite.classList.toggle("active", nextFav);
       }
       state.totalFavorites = Number(res.total_favorites || 0);
       if (el.favFilterCount) {
         el.favFilterCount.textContent = formatNumber(state.totalFavorites);
         el.favFilterCount.classList.toggle("hidden", state.totalFavorites === 0);
       }
+      updateBatchBarUI();
       if (state.favoritesOnly && !nextFav) {
         refreshView();
       }
-      showToast(nextFav ? "已加入收藏" : "已取消收藏");
+      showToast(i18n.t(nextFav ? "toastFavOn" : "toastFavOff"));
     } catch (err) {
       showToast(err.message || "更新收藏失败");
     }
@@ -2461,8 +2596,13 @@
       for (const it of state.items) {
         if (idSet.has(it.id)) it.is_favorite = nextFav;
       }
+      for (const grp of state.similarGroups || []) {
+        for (const ph of grp.photos || []) {
+          if (idSet.has(ph.id)) ph.is_favorite = nextFav;
+        }
+      }
       state.totalFavorites = Number(res.total_favorites || 0);
-      showToast(`已收藏 ${photoIds.length} 张照片`);
+      showToast(i18n.t(nextFav ? "toastBatchFavOn" : "toastBatchFavOff", { n: photoIds.length }));
       await Promise.all([pollStatus(), refreshView()]);
     } catch (err) {
       showToast(err.message || "批量收藏失败");
@@ -2478,6 +2618,16 @@
         body: JSON.stringify({ photo_ids: photoIds, add_tags: addTags, remove_tags: removeTags }),
       });
       state.tagsCache = res.tags || [];
+      let activeTagChanged = false;
+      if (state.activeTag) {
+        const stillExists = state.tagsCache.some((t) => t.tag === state.activeTag);
+        if (!stillExists) {
+          state.activeTag = "";
+          activeTagChanged = true;
+        } else if (removeTags.includes(state.activeTag)) {
+          activeTagChanged = true;
+        }
+      }
       renderTagPills();
 
       const idSet = new Set(photoIds);
@@ -2497,7 +2647,14 @@
           showLightboxPhoto(activePhotoObj, lightboxToken);
         }
       }
-      showToast(addTags.length ? `已添加标签 #${addTags.join(" #")}` : "已更新标签");
+      if (activeTagChanged) {
+        refreshView();
+      }
+      showToast(
+        addTags.length
+          ? i18n.t("toastTagAdded", { tags: addTags.join(" #") })
+          : i18n.t("toastTagUpdated")
+      );
     } catch (err) {
       showToast(err.message || "更新标签失败");
     }
@@ -2508,7 +2665,7 @@
     try {
       let destDir = null;
       if (desktopBridge && typeof desktopBridge.pickFolder === "function") {
-        destDir = await desktopBridge.pickFolder();
+        destDir = await desktopBridge.pickFolder(i18n.t("pickExportTitle"));
         if (!destDir) return;
       }
       const res = await apiJson("/api/photos/export", {
@@ -2517,9 +2674,18 @@
         body: JSON.stringify({ photo_ids: photoIds, dest_dir: destDir }),
       });
       if (res.cancelled) return;
-      showToast(`已导出 ${res.exported} 张照片到「${res.dest_dir}」`);
+      const failedCount = (res.failed || []).length;
+      const missingCount = Number(res.missing || 0);
+      let msg = i18n.t("toastExported", { n: res.exported, dir: res.dest_dir });
+      if (missingCount > 0 || failedCount > 0) {
+        msg +=
+          i18n.getLang() === "en"
+            ? ` (${missingCount} missing, ${failedCount} failed)`
+            : `（${missingCount} 个缺失，${failedCount} 个失败）`;
+      }
+      showToast(msg);
     } catch (err) {
-      showToast(err.message || "导出失败");
+      showToast(err.message || (i18n.getLang() === "en" ? "Export failed" : "导出失败"));
     }
   }
 
@@ -2540,10 +2706,18 @@
           if (!el.lightbox.classList.contains("hidden")) {
             closeLightbox();
           }
-          showToast(`已将 ${res.trashed} 个原文件安全移入系统回收站`);
+          const failCnt = (res.failed || []).length;
+          let msg = i18n.t("toastTrashed", { n: res.trashed });
+          if (failCnt > 0) {
+            msg +=
+              i18n.getLang() === "en"
+                ? ` (${failCnt} failed)`
+                : `（另有 ${failCnt} 个处理失败）`;
+          }
+          showToast(msg);
           await Promise.all([pollStatus(), refreshView()]);
         } catch (err) {
-          showToast(err.message || "移入回收站失败");
+          showToast(err.message || (i18n.getLang() === "en" ? "Move to Trash failed" : "移入回收站失败"));
         }
       }
     );
@@ -2781,23 +2955,35 @@
       renderDeviceOptions();
 
       el.npuDot.className = `status-dot ${isBusy ? "busy" : s.npu_ready ? "ready" : ""}`;
-      if (s.npu_ready) {
-        const speedPart = s.avg_image_ms ? ` · 单张 ${s.avg_image_ms} 毫秒` : "";
+      if (s.models_ready === false) {
+        el.npuSummary.textContent = i18n.t("hwNeedCorePack");
+      } else if (s.npu_ready) {
+        const speedPart = s.avg_image_ms ? i18n.t("hwSpeedPart", { ms: s.avg_image_ms }) : "";
         if (s.accel_mode === "npu") {
           const subs = formatNumber(s.app_npu_submissions || 0);
-          const corePrefix = s.npu_cores ? `NPU ${s.npu_cores} 核` : "NPU ";
+          const isEn = i18n.getLang() === "en";
+          const corePrefix = s.npu_cores
+            ? isEn
+              ? `NPU ${s.npu_cores}-Core `
+              : `NPU ${s.npu_cores} 核`
+            : "NPU ";
           const stateText = isBusy
-            ? `${corePrefix}满载`
+            ? `${corePrefix}${isEn ? "Busy" : "满载"}`
             : active
-              ? `${corePrefix}就绪`
-              : `${corePrefix}待命`;
-          el.npuSummary.textContent = `${stateText} · 硬件执行 ${subs} 次${speedPart}`;
+              ? `${corePrefix}${isEn ? "Ready" : "就绪"}`
+              : `${corePrefix}${isEn ? "Standby" : "待命"}`;
+          el.npuSummary.textContent = i18n.t("hwNpuSummary", {
+            state: stateText,
+            subs,
+            speed: speedPart,
+          });
         } else {
-          const hwPrefix = s.accel_label || "本地显卡加速";
+          const hwPrefix =
+            s.accel_label || (i18n.getLang() === "en" ? "Local Hardware" : "本地显卡加速");
           el.npuSummary.textContent = `${hwPrefix}${speedPart}`;
         }
       } else {
-        el.npuSummary.textContent = "正在加载视觉理解模型…";
+        el.npuSummary.textContent = i18n.t("hwLoadingModel");
       }
 
       if (s.indexing && s.indexing.indexing) {
@@ -2806,17 +2992,31 @@
           ? Math.min(100, Math.round((s.indexing.processed / s.indexing.total) * 100))
           : 0;
         el.indexFill.style.width = `${pct}%`;
-        el.indexText.textContent = `正在整理「${s.indexing.current_album || "相册"}」· ${s.indexing.processed} / ${s.indexing.total} · ${s.indexing.speed_per_sec} /秒`;
+        el.indexText.textContent = i18n.t("hwIndexing", {
+          album: s.indexing.current_album || (i18n.getLang() === "en" ? "Album" : "相册"),
+          done: s.indexing.processed,
+          total: s.indexing.total,
+          speed: s.indexing.speed_per_sec,
+        });
       } else {
         el.indexBanner.classList.add("hidden");
+        if (s.indexing && s.indexing.last_error && s.indexing.last_error !== lastShownIndexError) {
+          lastShownIndexError = s.indexing.last_error;
+          showToast(s.indexing.last_error);
+        }
       }
 
-      const benchLabelIdle = s.accel_mode === "npu" ? "压测 NPU 10 秒" : "性能压测 10 秒";
+      const benchLabelIdle = i18n.t(
+        s.accel_mode === "npu" ? "btnBenchmarkNpuIdle" : "btnBenchmarkIdle"
+      );
       if (s.benchmark && s.benchmark.running) {
         el.btnBenchmark.disabled = true;
         const pct = Math.min(100, Math.round((s.benchmark.progress || 0) * 100));
         el.benchmarkBar.style.width = `${pct}%`;
-        el.benchmarkLabel.textContent = `压测中 ${pct}% · ${s.benchmark.processed || 0} 张`;
+        el.benchmarkLabel.textContent = i18n.t("btnBenchmarkRunning", {
+          pct,
+          n: s.benchmark.processed || 0,
+        });
       } else {
         el.btnBenchmark.disabled = false;
         el.benchmarkBar.style.width = "0%";
@@ -2861,14 +3061,14 @@
       state.foldersCache = s.folders || [];
       renderAlbums();
     } catch {
-      el.npuSummary.textContent = "连接服务中…";
+      el.npuSummary.textContent = i18n.t("hwConnecting");
     }
   }
 
   async function startBenchmark() {
     if (el.btnBenchmark.disabled) return;
     el.btnBenchmark.disabled = true;
-    el.benchmarkLabel.textContent = "正在压测…";
+    el.benchmarkLabel.textContent = i18n.t("btnBenchmarkStarting");
     try {
       const fastPoll = setInterval(pollStatus, 450);
       const res = await apiJson("/api/benchmark", { method: "POST" });
@@ -2888,11 +3088,11 @@
   async function pickAndAddFolder() {
     el.btnAddFolder.disabled = true;
     const origHtml = el.btnAddFolder.innerHTML;
-    el.btnAddFolder.textContent = "选择文件夹中…";
+    el.btnAddFolder.textContent = i18n.t("btnAddingFolder");
     try {
       let res;
       if (desktopBridge && typeof desktopBridge.pickFolder === "function") {
-        const chosen = await desktopBridge.pickFolder();
+        const chosen = await desktopBridge.pickFolder(i18n.t("pickFolderTitle"));
         if (!chosen) return;
         res = await apiJson("/api/folders/add", {
           method: "POST",
@@ -2969,6 +3169,7 @@
       ev.preventDefault();
       state.similarId = null;
       state.query = el.searchInput.value.trim();
+      clearSelectedPhotos();
       refreshView();
     });
 
@@ -3034,7 +3235,14 @@
     });
 
     el.btnEmptyReset.addEventListener("click", () => {
-      if (state.totals.photos === 0 && !state.query && !state.folder && state.tab === "photos") {
+      if (
+        state.totals.photos === 0 &&
+        !state.query &&
+        !state.folder &&
+        !state.favoritesOnly &&
+        !state.activeTag &&
+        state.tab === "photos"
+      ) {
         pickAndAddFolder();
         return;
       }
@@ -3042,6 +3250,9 @@
       state.flawKind = "all";
       state.personId = null;
       state.coPair = null;
+      state.favoritesOnly = false;
+      state.activeTag = "";
+      clearSelectedPhotos();
       if (state.tab === "similar") {
         state.tab = "photos";
       }
@@ -3162,10 +3373,14 @@
         renderPacksModal();
       }
       updateResultStatsText();
+      updateSentinelUI();
+      pollStatus();
+      refreshView();
     });
 
     el.btnFilterFavs?.addEventListener("click", () => {
       state.favoritesOnly = !state.favoritesOnly;
+      clearSelectedPhotos();
       refreshView();
     });
     el.btnSelectMode?.addEventListener("click", () => {
@@ -3174,9 +3389,7 @@
       updateTabChrome();
     });
     el.btnBatchSelectAll?.addEventListener("click", () => {
-      state.selectedPhotoIds = state.items
-        .filter((it) => it._kind !== "video")
-        .map((it) => it.id);
+      state.selectedPhotoIds = getAllVisibleSelectablePhotos().map((it) => it.id);
       updateBatchBarUI();
     });
     el.btnBatchClear?.addEventListener("click", () => {
@@ -3184,7 +3397,8 @@
       updateBatchBarUI();
     });
     el.btnBatchFav?.addEventListener("click", () => {
-      toggleFavoriteIds([...state.selectedPhotoIds], true);
+      const nextFav = !areAllSelectedFavorited();
+      toggleFavoriteIds([...state.selectedPhotoIds], nextFav);
     });
     const submitBatchTag = () => {
       const raw = el.batchTagInput?.value.trim();
