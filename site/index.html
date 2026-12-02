@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Aperdex · 说出画面，它替你对焦</title>
+<meta name="description" content="Aperdex 是完全离线的本地 AI 相册搜索：一句话找照片、搜截图里的文字、视频定位到秒、人物合照图谱、连拍挑片。不联网，不上传，不碰原片。支持 Windows 与 macOS。" />
+<meta property="og:title" content="Aperdex · 说出画面，它替你对焦" />
+<meta property="og:description" content="完全离线的本地 AI 相册搜索。一句话找照片，截图里的字、视频里的那一秒、同一个人的所有合照，都在你的电脑上瞬间找到。" />
+<meta property="og:image" content="https://aperdex.yanmouren.cc/assets/og.jpg" />
+<meta property="og:url" content="https://aperdex.yanmouren.cc/" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%230a0b0c'/%3E%3Ccircle cx='12' cy='12' r='7.5' fill='none' stroke='%23ffb21e' stroke-width='1.7'/%3E%3Cpath d='M14.2 5.4L10.3 12M18.1 9.8L10.4 10.6M16.9 15.8L12.1 10.1M9.8 18.6L13.7 12M5.9 14.2L13.6 13.4M7.1 8.2L11.9 13.9' stroke='%23ffb21e' stroke-width='1.45' stroke-linecap='round'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- ============ HERO ============ -->
+<section class="vf" id="top">
+  <div class="bg"></div>
+  <div class="vignette"></div>
+  <div class="shade"></div>
+  <div class="grid3"></div>
+  <div class="frame"><i></i><i></i><i></i><i></i></div>
+
+  <div class="topbar">
+    <a class="brand" href="#top" aria-label="Aperdex">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M14.31 3.6 9.6 12.2M19.6 8.7l-9.4 1.4M18.2 16.4l-5.9-7M9.69 20.4l4.71-8.6M4.4 15.3l9.4-1.4M5.8 7.6l5.9 7"/></svg>
+      APERDEX
+    </a>
+    <div class="navlinks">
+      <a href="#features" data-en="Features">功能</a>
+      <a href="#privacy" class="opt" data-en="Privacy">隐私</a>
+      <a href="#hardware" class="opt" data-en="Hardware">硬件</a>
+      <a href="#faq" class="opt" data-en="FAQ">常见问题</a>
+      <a href="https://github.com/Yanmouren-27/aperdex" target="_blank" rel="noopener">GitHub</a>
+      <button class="lang" id="langBtn" type="button">EN</button>
+    </div>
+    <div class="rec t"><span class="dot">● LOCAL</span><span>NET <b>OFF</b></span><span>CLOUD <b>0</b></span></div>
+  </div>
+
+  <div class="af" aria-hidden="true"><i></i><i></i><i></i><i></i><span class="t" data-en="● AF LOCK · 97% MATCH">● AF LOCK · 匹配 97%</span></div>
+
+  <div class="copy">
+    <div class="kicker t" data-en="— Focus on your memories">— 对焦你的记忆</div>
+    <h1 data-en-html="Say the scene.<br />It finds the shot.">说出画面，<br />它替你对焦。</h1>
+    <p data-en="An offline AI search engine for your photo library. Find any photo with one sentence — text inside screenshots, the exact second in a video, every shot of the same person — all on your own computer. No internet, no uploads, originals untouched.">本地 AI 相册搜索。一句话找照片，截图里的字、视频里的那一秒、同一个人的所有合照，都在你的电脑上瞬间找到。不联网，不上传，不碰原片。</p>
+    <div class="search" aria-hidden="true">
+      <span class="icon">⌕</span>
+      <span class="typed" id="typed"></span>
+      <span class="res t" id="typedRes">18 HITS · 41MS</span>
+    </div>
+  </div>
+
+  <div class="hudbar t">
+    <div class="stats">
+      <span>UPLOADS<b>0</b></span>
+      <span>ACCOUNT<b data-en="NONE">无需</b></span>
+      <span>RAW+JPG<b>STACKED</b></span>
+      <span>OS<b>WIN / MAC</b></span>
+    </div>
+    <div class="cta">
+      <a class="btn" href="https://github.com/Yanmouren-27/aperdex" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        GitHub
+      </a>
+      <a class="btn solid" href="https://github.com/Yanmouren-27/aperdex/releases/latest" target="_blank" rel="noopener" data-en="Download Free">免费下载</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FEATURES ============ -->
+<section class="block" id="features">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t" data-en="Modes / What it does">Modes / 能做什么</div>
+      <h2 data-en-html="Six ways to find<br />the photo you mean.">六种方式，<br />找到你想要的那张。</h2>
+    </div>
+    <p data-en="You won't remember DSC08907.JPG, but you remember the light that day. Aperdex understands what's in every photo, video and screenshot on your disk.">你不会记得 DSC08907.JPG，但你记得那天的光。Aperdex 读懂硬盘里每一张照片、每一段视频、每一张截图的内容。</p>
+  </div>
+  <div class="modes">
+    <article class="mode reveal"><img src="assets/photos/city_night.jpg" alt="" loading="lazy" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · S</span>
+      <div class="cap"><h3 data-en="Search by sentence">一句话找图</h3><p data-en="Describe a scene, a person or a time in Chinese or English — or drop in a photo to find look-alikes.">中英文描述场景、人物、时间都行，也能拿一张照片找出构图相近的所有兄弟。</p><span class="q t" data-en="“city lights at night”">“夜晚的城市灯光”</span></div></article>
+    <article class="mode reveal"><img src="assets/screenshot-ocr.png" alt="" loading="lazy" style="object-position:left top" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · T</span>
+      <div class="cap"><h3 data-en="Text inside images">截图里的字</h3><p data-en="Receipts, chat logs, boarding passes, slides — search the words, land on the image.">票据、聊天记录、登机牌、会议白板，搜里面的一个词就能翻到。</p><span class="q t" data-en="“invoice INV2026”">“发票号 INV2026”</span></div></article>
+    <article class="mode reveal"><img src="assets/photos/waterfall.jpg" alt="" loading="lazy" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · V</span>
+      <div class="cap"><h3 data-en="Jump to the second">视频定位到秒</h3><p data-en="Search what happens inside your videos and play straight from the matching moment.">搜视频里出现过的画面，直接从那一刻开始播放，不用拖进度条。</p><span class="q t" data-en="“waterfall” → 01:42">“瀑布” → 01:42</span></div></article>
+    <article class="mode reveal"><img src="assets/photos/dog_nature.jpg" alt="" loading="lazy" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · P</span>
+      <div class="cap"><h3 data-en="People & group graph">人物与合照图谱</h3><p data-en="Faces grouped automatically, look-alike groups merged in one click, and a graph of who appears with whom.">同一个人自动归到一起，疑似同一人一键批量合并，谁和谁常一起合影一张图看清。</p><span class="q t" data-en="280 people · graph">280 位人物 · 关系图谱</span></div></article>
+    <article class="mode reveal"><img src="assets/photos/forest_path.jpg" alt="" loading="lazy" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · C</span>
+      <div class="cap"><h3 data-en="Cull your bursts">连拍挑最清楚</h3><p data-en="Near-identical shots stack into groups with the sharpest one marked — and similar results fold away while you search.">高度相似的照片自动成组，标出该留的那张；搜图时相似结果还能一键折叠。</p><span class="q t" data-en="1,092 similar groups">1,092 组相似照片</span></div></article>
+    <article class="mode reveal"><img src="assets/photos/canal_city.jpg" alt="" loading="lazy" /><span class="corner c1"></span><span class="corner c2"></span><span class="lbl t">Mode · Q</span>
+      <div class="cap"><h3 data-en="Quality check">瑕疵筛查</h3><p data-en="Blurry, too dark, blown-out or eyes-closed shots surface on their own. Clean up straight to your system Trash — never a permanent delete.">虚焦、过暗、过曝、闭眼的照片自动挑出来；整理时只会移进系统回收站，绝不永久删除。</p><span class="q t" data-en="blur · dark · eyes closed">虚焦 · 过暗 · 闭眼</span></div></article>
+  </div>
+</section>
+
+<!-- ============ PRODUCT ============ -->
+<section class="block" style="padding-top:40px">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t" data-en="Live view / The app">Live view / 软件长这样</div>
+      <h2 data-en-html="A desktop app.<br />Double-click to start.">一个桌面应用，<br />双击就能用。</h2>
+    </div>
+    <p data-en="No Docker, no server, no terminal. Install, pick a folder, and Aperdex quietly organizes everything in the background — new photos are picked up automatically.">不用装服务器、不用敲命令。安装后选一个文件夹，它在后台慢慢整理；之后新加的照片也会自动收进来。</p>
+  </div>
+  <div class="screen-wrap reveal">
+    <div class="screen"><img src="assets/screenshot-dark.png" alt="Aperdex app screenshot" loading="lazy" /></div>
+    <div class="callout" style="left:36%;top:6%"><span data-en="Auto picks NPU / GPU / Apple chip">自动选择 NPU / 显卡 / Apple 芯片加速</span></div>
+    <div class="callout" style="left:79%;top:19%"><span data-en="One sentence, any language">一句话搜，中英文都行</span></div>
+    <div class="callout" style="left:6%;top:64%"><span data-en="Text in screenshots is searchable">截图里的文字也能被搜到</span></div>
+  </div>
+</section>
+
+<!-- ============ PRIVACY ============ -->
+<section class="block" id="privacy">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t" data-en="Exposure / Privacy">Exposure / 隐私</div>
+      <h2 data-en-html="Your photos are only<br />seen by your computer.">你的照片，<br />只在你的电脑里被看见。</h2>
+    </div>
+    <p data-en="Every model runs locally. Aperdex only reads your folders — it never moves, renames or rewrites an original file.">所有识别都在本机完成。Aperdex 只读取你的文件夹，从不移动、改名或改写任何一张原片。</p>
+  </div>
+  <div class="readout reveal">
+    <div><div class="num">0<small data-en="PHOTOS">张</small></div><div class="k" data-en="uploaded to any cloud">上传到云端</div><div class="d" data-en="Works fully offline after the one-time model download.">首次下载模型后，断网也能正常使用。</div></div>
+    <div><div class="num">0<small data-en="ACCOUNTS">个</small></div><div class="k" data-en="sign-ups required">需要注册的账号</div><div class="d" data-en="No login, no subscription. Free and MIT open source.">不用登录、没有订阅，免费且开源。</div></div>
+    <div><div class="num">0<small>BYTE</small></div><div class="k" data-en="changed in your originals">被改动的原片</div><div class="d" data-en="Strictly read-only. Cleanup goes to your system Trash.">只读不写；整理时只会移进系统回收站。</div></div>
+    <div><div class="num">100<small>%</small></div><div class="k" data-en="processed on your machine">在你的电脑上处理</div><div class="d" data-en="The index lives on your disk. Remove a folder and its records go with it.">索引就存在你自己的硬盘里，移除文件夹记录也随之清理。</div></div>
+  </div>
+</section>
+
+<!-- ============ HARDWARE ============ -->
+<section class="block" id="hardware">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t" data-en="Sensor / Hardware & formats">Sensor / 硬件与格式</div>
+      <h2 data-en-html="Uses the fastest chip<br />your computer has.">用上你电脑里<br />最快的那块芯片。</h2>
+    </div>
+  </div>
+  <div class="spec">
+    <div class="panel reveal">
+      <h3 data-en="Automatic acceleration">自动选择加速硬件</h3>
+      <p data-en="Picked in order, switchable with one click in the app.">按顺序自动挑选，也可以在软件里一键切换。</p>
+      <div class="chain">
+        <div class="row"><span class="t">01</span><span data-en="AMD Ryzen AI NPU">AMD 锐龙 AI NPU</span><em data-en="12-core · low power">12 核 · 低功耗</em></div>
+        <div class="row"><span class="t">02</span><span data-en="Graphics card (NVIDIA / Intel / AMD)">独立 / 集成显卡（NVIDIA / Intel / AMD）</span><em data-en="no CUDA needed">无需 CUDA</em></div>
+        <div class="row"><span class="t">03</span><span data-en="Apple Silicon (M-series)">Apple 芯片（M 系列）</span><em>macOS</em></div>
+        <div class="row"><span class="t">04</span><span data-en="Any CPU">任意处理器</span><em data-en="always works">兜底可用</em></div>
+      </div>
+    </div>
+    <div class="panel reveal">
+      <h3 data-en="Formats it reads">支持的格式</h3>
+      <p data-en="Including iPhone photos and Sony RAW, stacked with their JPEG twin.">包括 iPhone 照片和索尼原片，原片与同名 JPG 自动叠成一张。</p>
+      <div class="chips-label" data-en="Photos">照片</div>
+      <div class="chips"><span>JPG</span><span>PNG</span><span>WEBP</span><span>BMP</span><span class="hi">HEIC</span><span class="hi">HEIF</span><span class="hi">SONY ARW</span></div>
+      <div class="chips-label" data-en="Video">视频</div>
+      <div class="chips"><span>MP4</span><span>MOV</span><span>M4V</span><span>MKV</span><span>WEBM</span><span>AVI</span></div>
+      <div class="chips-label" data-en="Systems">系统</div>
+      <div class="chips"><span class="hi">WINDOWS 10 / 11 x64</span><span class="hi">MACOS · APPLE SILICON</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ COMPARE ============ -->
+<section class="block">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t" data-en="Compare">Compare / 对比</div>
+      <h2 data-en="Why not the others?">为什么不用别的？</h2>
+    </div>
+  </div>
+  <div class="reveal" style="overflow-x:auto">
+    <table class="compare">
+      <thead><tr>
+        <th></th>
+        <th class="us">Aperdex</th>
+        <th data-en="Cloud albums">云相册</th>
+        <th class="hide-sm" data-en="Self-hosted (Immich etc.)">自建相册（Immich 等）</th>
+        <th class="hide-sm" data-en="File explorer">系统文件管理器</th>
+      </tr></thead>
+      <tbody>
+        <tr><td data-en="Setup">上手</td><td class="us" data-en="Install & double-click">安装后双击</td><td data-en="App + account">装 App + 注册</td><td class="hide-sm" data-en="Server, Docker, database">服务器、Docker、数据库</td><td class="hide-sm" data-en="Built in">系统自带</td></tr>
+        <tr><td data-en="Where photos go">照片去哪</td><td class="us yes" data-en="Stay on your disk">留在你的硬盘</td><td data-en="Uploaded to the vendor">上传到厂商服务器</td><td class="hide-sm" data-en="Your own server">你自己的服务器</td><td class="hide-sm" data-en="Your disk">你的硬盘</td></tr>
+        <tr><td data-en="Search by sentence">一句话搜图</td><td class="us yes" data-en="Yes, CN / EN">支持，中英文</td><td data-en="Yes">支持</td><td class="hide-sm" data-en="Yes">支持</td><td class="hide-sm" data-en="Filenames only">只能搜文件名</td></tr>
+        <tr><td data-en="Text in screenshots">截图搜文字</td><td class="us yes" data-en="Built in">内置</td><td data-en="Some">部分支持</td><td class="hide-sm" data-en="Plugins">需插件</td><td class="hide-sm" data-en="No">不支持</td></tr>
+        <tr><td data-en="Jump inside videos">视频定位到秒</td><td class="us yes" data-en="Yes">支持</td><td data-en="No">不支持</td><td class="hide-sm" data-en="No">不支持</td><td class="hide-sm" data-en="No">不支持</td></tr>
+        <tr><td data-en="Cost">费用</td><td class="us yes" data-en="Free, open source">免费开源</td><td data-en="Storage subscription">按容量订阅</td><td class="hide-sm" data-en="Your hardware & time">硬件和时间成本</td><td class="hide-sm" data-en="Free">免费</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section class="block" id="faq">
+  <div class="sec-head reveal">
+    <div>
+      <div class="lbl t">FAQ</div>
+      <h2 data-en="Common questions">常见问题</h2>
+    </div>
+  </div>
+  <div class="faq reveal">
+    <details><summary data-en="Is it really free?">真的免费吗？</summary><p data-en="Yes. Aperdex is MIT-licensed open source with no account, ads or subscription.">是的。Aperdex 以 MIT 协议开源，没有账号、广告和订阅。</p></details>
+    <details><summary data-en="Does it need the internet?">需要联网吗？</summary><p data-en="Only once, to download the core search pack (about 720 MB) on first launch. After that everything runs offline.">只有第一次打开时需要下载核心搜图能力包（约 720 MB），之后断网也能正常使用。</p></details>
+    <details><summary data-en="Will it change or delete my photos?">会改动或删除我的照片吗？</summary><p data-en="Never. It only reads your folders. If you choose to clean up, files go to the system Recycle Bin / Trash where you can restore them.">不会。它只读取文件夹；你主动整理时，文件只会进入系统回收站，随时可以还原。</p></details>
+    <details><summary data-en="What computer do I need?">电脑配置有要求吗？</summary><p data-en="Any 64-bit Windows 10/11 PC or Apple Silicon Mac works. An AMD Ryzen AI NPU, a graphics card or an M-series chip makes indexing much faster.">64 位 Windows 10 / 11 或 Apple 芯片的 Mac 都能用；有锐龙 AI NPU、显卡或 M 系列芯片会快很多。</p></details>
+    <details><summary data-en="How fast is it with a big library?">照片很多会不会很慢？</summary><p data-en="The first scan takes a while; after that searching tens of thousands of photos returns in well under a second, and only new or changed files are re-scanned.">第一次整理需要一些时间；之后在几万张照片里搜索通常不到一秒出结果，后续只会处理新增和改动的文件。</p></details>
+    <details><summary data-en="Which photos does it support?">支持哪些照片？</summary><p data-en="JPG, PNG, WEBP, BMP, iPhone HEIC/HEIF and Sony ARW RAW (stacked with the matching JPEG), plus common video formats.">JPG、PNG、WEBP、BMP、iPhone 的 HEIC / HEIF 和索尼 ARW 原片（与同名 JPG 叠放），以及常见视频格式。</p></details>
+  </div>
+</section>
+
+<!-- ============ FINAL CTA ============ -->
+<section class="final" id="download">
+  <div class="bg"></div>
+  <div class="lbl t" style="color:var(--amber);font-size:13px;margin-bottom:18px" data-en="— Shutter">— 按下快门</div>
+  <h2 data-en="Find that photo today.">今天就找回那张照片。</h2>
+  <p data-en="Free for Windows and macOS. Downloads are hosted on GitHub Releases.">Windows 与 macOS 免费下载，安装包托管在 GitHub 发布页。</p>
+  <div class="cta">
+    <a class="btn solid" href="https://github.com/Yanmouren-27/aperdex/releases/latest" target="_blank" rel="noopener" data-en="Download for Windows">下载 Windows 版</a>
+    <a class="btn" href="https://github.com/Yanmouren-27/aperdex/releases/latest" target="_blank" rel="noopener" data-en="Download for macOS">下载 macOS 版</a>
+  </div>
+  <div class="note t" data-en="Windows 10/11 x64 · macOS Apple Silicon · MIT">Windows 10 / 11 x64 · macOS Apple 芯片 · MIT 开源</div>
+</section>
+
+<footer>
+  <span>© 2026 Aperdex · MIT License</span>
+  <div class="links">
+    <a href="https://github.com/Yanmouren-27/aperdex" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/Yanmouren-27/aperdex/releases" target="_blank" rel="noopener" data-en="Releases">发布页</a>
+    <a href="https://github.com/Yanmouren-27/aperdex/issues" target="_blank" rel="noopener" data-en="Feedback">问题反馈</a>
+  </div>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>

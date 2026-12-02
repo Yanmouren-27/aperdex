@@ -4,7 +4,7 @@
 
 **完全离线的本地照片、截图、人物与视频智能检索工具——支持显卡与锐龙 NPU 加速，零云端上传。**
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [官方网站](https://aperdex.yanmouren.cc)
 
 [![Release](https://img.shields.io/github/v/release/Yanmouren-27/aperdex?style=flat-square&color=111827)](https://github.com/Yanmouren-27/aperdex/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Yanmouren-27/aperdex/ci.yml?branch=main&style=flat-square)](https://github.com/Yanmouren-27/aperdex/actions/workflows/ci.yml)
