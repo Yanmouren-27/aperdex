@@ -4,13 +4,15 @@ All notable milestone releases of **Aperdex** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-02
 
 ### Added
+- **Native Electron desktop installers (Windows `.exe` + macOS `.dmg`)**: double-click installation with Aperture icons, splash bootstrap, native OS folder/file dialogs, and zero `.bat`/terminal friction.
 - **On-demand capability packs & slim desktop readiness (`能力包`)**: `ModelManager` separates core search (`~719 MB`), faces/graph (`~171 MB`), and OCR (`~16 MB`) packs with live streaming progress, mirror fallback, post-install automatic backfill for existing photos, and safe slim startup when optional/core weights aren't bundled yet.
-- **Background folder auto-watch**: pure-Python stdlib `FolderWatcher` silently detects newly added or modified photos/videos with two-tick debounce and runs incremental indexing automatically (toggleable in settings).
-- **One-click English / Chinese UI (`EN / 中文`)**: localized interface, quick search chips, graph toolbar, curation bar, and pack manager in `app/static/i18n.js`.
-- **Curation & library workflow (`v1.4.0` baseline)**: photo favorites (`★ 收藏`), custom tags (`#标签`) with Lightbox editing and filter pills, multi-select batch actions (favorite, tag, collision-safe original export), and safe cross-platform OS Recycle Bin / Trash removal (`移入回收站`, never permanent unlink).
+- **Background folder auto-watch**: pure-Python stdlib `FolderWatcher` silently detects newly added, renamed, or modified photos/videos with two-tick debounce and runs incremental indexing automatically (toggleable in settings).
+- **One-click English / Chinese UI (`EN / 中文`)**: full localized interface across navigation, quick search chips, Lightbox metadata, People/Graph, Similar Groups, Quality Check, curation bar, and pack manager in `app/static/i18n.js`.
+- **Curation & library workflow**: photo favorites (`★ 收藏`), custom tags (`#标签`) with Lightbox editing and filter pills, multi-select batch actions across Photos, Quality Check, and Similar Groups (favorite/unfavorite, tag, collision-safe original export), and safe cross-platform OS Recycle Bin / Trash removal (`移入回收站`, including paired RAW siblings, never permanent unlink).
+- **Multi-person batch merge & photo preview modal**: similar-people suggestions now group multiple related clusters together (up to 10 per group) for one-click batch merging or group dismissal, and clicking any person avatar opens a floating photo preview modal (up to 9 representative photos with zoom-in Lightbox verification).
 - **Large-library scaling**: SQLite memory-mapped read pragmas, `photo_favorites` / `photo_tags` composite indexes, streamed pre-allocated NumPy matrix loading inside `reload_memory_index()`, and windowed similar-group clustering for 50k–100k+ photo libraries.
 - **Folder removal & index lifecycle maintenance**: remove indexed folders cleanly (`×` on folder pills with non-destructive confirmation) and prune orphaned photos, videos, face crops, empty people clusters, similar groups, favorites, tags, and thumbnails automatically.
 - **Infinite scroll pagination**: incremental `IntersectionObserver` loading across Photos, People, Co-occurrence photos, Videos, Flaws, and Similar Groups.
