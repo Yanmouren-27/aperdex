@@ -384,6 +384,26 @@
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="personPreviewModal" role="dialog" aria-modal="true" aria-labelledby="personPreviewName">
+    <div class="person-preview-dialog">
+      <div class="person-preview-head">
+        <div class="person-preview-ident">
+          <img id="personPreviewAvatar" class="person-preview-avatar" src="" alt="" />
+          <div>
+            <h3 id="personPreviewName">人物</h3>
+            <span class="person-preview-sub" id="personPreviewSub"></span>
+          </div>
+        </div>
+        <div class="person-preview-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnPersonPreviewOpenAll" data-i18n="personPreviewOpenAll">查看全部照片</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnClosePersonPreview" data-i18n="btnClose">关闭</button>
+        </div>
+      </div>
+      <div class="person-preview-grid" id="personPreviewGrid"></div>
+      <p class="person-preview-hint" data-i18n="personPreviewHint">点击任意照片可放大查看原图细节</p>
+    </div>
+  </div>
+
   <div class="modal-backdrop hidden" id="packsModal" role="dialog" aria-modal="true" aria-labelledby="packsModalTitle">
     <div class="packs-dialog">
       <div class="packs-head">

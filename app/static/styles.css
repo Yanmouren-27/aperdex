@@ -1105,6 +1105,10 @@ input {
   padding: 22px;
 }
 
+#personPreviewModal {
+  z-index: 75;
+}
+
 #packsModal {
   z-index: 100;
 }
@@ -1689,66 +1693,290 @@ input {
   font-weight: 600;
 }
 
-.similar-people-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-  gap: 10px;
+.person-preview-btn {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  z-index: 2;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
 }
 
-.sim-person-pair {
+.person-preview-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--surface-muted);
+}
+
+.similar-people-list {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sim-group-suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
   background: var(--bg);
   border: 1px solid var(--border);
 }
 
-.sim-pair-people {
+.sim-sug-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.sim-pair-mini {
+.sim-sug-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sim-sug-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sim-sug-sub {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.sim-sug-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.sim-pair-mini img {
-  width: 36px;
-  height: 36px;
+.sim-candidates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+  gap: 10px;
+}
+
+.sim-cand-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+
+.sim-cand-item:hover {
+  border-color: var(--border-strong);
+}
+
+.sim-cand-item.is-checked {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+}
+
+.sim-cand-item:not(.is-checked) {
+  opacity: 0.62;
+}
+
+.sim-cand-check {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  object-fit: cover;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.sim-cand-item.is-checked .sim-cand-check {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.sim-cand-avatar-btn {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-muted);
+  cursor: zoom-in;
   flex-shrink: 0;
 }
 
-.sim-pair-mini span {
+.sim-cand-avatar-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sim-cand-avatar-tip {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 2px 0;
+  background: rgba(12, 13, 16, 0.72);
+  color: #ffffff;
+  font-size: 10px;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.sim-cand-avatar-btn:hover .sim-cand-avatar-tip {
+  opacity: 1;
+}
+
+.sim-cand-name {
   font-size: 12.5px;
-  font-weight: 500;
-  max-width: 72px;
+  font-weight: 600;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.sim-pair-pct {
-  font-size: 11px;
-  color: var(--ok);
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.sim-pair-actions {
+.sim-cand-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+
+.sim-cand-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-weight: 600;
+  font-size: 10.5px;
+}
+
+.sim-cand-badge.is-anchor {
+  background: var(--surface-muted);
+  color: var(--text-sub);
+}
+
+/* Person Photo Preview Floating Modal */
+.person-preview-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.person-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.person-preview-ident {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.person-preview-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.person-preview-ident h3 {
+  margin: 0 0 2px;
+  font-size: 16px;
+}
+
+.person-preview-sub {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.person-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.person-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.person-preview-thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.person-preview-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease;
+}
+
+.person-preview-thumb:hover img {
+  transform: scale(1.04);
+}
+
+.person-preview-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-sub);
+  text-align: center;
 }
 
 /* People Relationship Graph */

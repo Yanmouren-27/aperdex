@@ -1633,9 +1633,12 @@ def test_people_merge_persistence_and_co_occurrence_graph(
 
     suggestions = idx.suggest_similar_people(min_sim=0.45)
     assert len(suggestions) >= 1
+    members = suggestions[0]["members"]
+    assert len(members) >= 2
+    assert len(members[0]["sample_photo_ids"]) >= 1
 
     # Merge the two similar Person A clusters into one named Person
-    c1, c2 = suggestions[0]["person_a"]["id"], suggestions[0]["person_b"]["id"]
+    c1, c2 = members[0]["id"], members[1]["id"]
     merged = idx.merge_persons([c2], c1, new_name="小李")
     assert merged is not None and merged["display_name"] == "小李"
     assert len(idx.list_people()) == 2
@@ -2139,6 +2142,77 @@ def test_model_manager_rejects_html_error_page_and_handles_readonly(
     monkeypatch.setattr(Path, "unlink", _raise_perm)
     with pytest.raises(ValueError):
         mm.remove_pack("ocr")
+
+
+def test_multi_person_similar_group_and_batch_reject(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    album = tmp_path / "group_merge"
+    album.mkdir()
+    for i in range(6):
+        img_bytes = _make_jpeg_bytes((110 + i * 8, 130, 150), (320, 240))
+        (album / f"g_{i}.jpg").write_bytes(img_bytes)
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        faces_dir=tmp_path / "data" / "faces",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+    pids = [p["id"] for p in idx.browse(limit=10)]
+
+    # 3 distinct clusters that are all moderately similar (~0.48) to anchor -> grouped into ONE
+    v0 = np.zeros(512, dtype=np.float32)
+    v0[0] = 1.0
+    v1 = np.zeros(512, dtype=np.float32)
+    v1[0] = 0.48
+    v1[1] = float(np.sqrt(1.0 - 0.48**2))
+    v2 = np.zeros(512, dtype=np.float32)
+    v2[0] = 0.47
+    v2[2] = float(np.sqrt(1.0 - 0.47**2))
+
+    with idx._db_lock, idx._connect() as conn:
+        for pid, vec in (
+            (pids[0], v0),
+            (pids[1], v0),
+            (pids[2], v1),
+            (pids[3], v1),
+            (pids[4], v2),
+            (pids[5], v2),
+        ):
+            conn.execute(
+                "INSERT INTO photo_faces "
+                "(photo_id, person_id, det_score, bbox_json, face_size_px, "
+                "sharpness, is_blink, embedding) VALUES (?, NULL, 0.95, ?, 90.0, 50.0, 0, ?)",
+                (pid, "[0.2,0.2,0.4,0.4]", vec.tobytes()),
+            )
+        conn.commit()
+
+    idx.recluster_faces()
+    assert len(idx.list_people()) == 3
+
+    groups = idx.suggest_similar_people(min_sim=0.42)
+    assert len(groups) == 1
+    assert len(groups[0]["members"]) == 3
+    for m in groups[0]["members"]:
+        assert len(m["sample_photo_ids"]) == 2
+
+    member_ids = [m["id"] for m in groups[0]["members"]]
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    try:
+        with TestClient(app) as client:
+            rej = client.post("/api/people/reject-merge", json={"person_ids": member_ids})
+            assert rej.status_code == 200
+            assert rej.json()["rejected"] is True
+            assert rej.json()["pairs"] == 3
+
+            after = client.get("/api/people/similar").json()
+            assert after["suggestions"] == []
+    finally:
+        srv._indexer = orig_idx
+
 
 
 

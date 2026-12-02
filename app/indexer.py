@@ -3286,9 +3286,9 @@ class PhotoIndexer:
             }
 
     def suggest_similar_people(
-        self, min_sim: float = 0.42, limit: int = 12
+        self, min_sim: float = 0.42, limit: int = 12, max_group_size: int = 10
     ) -> list[dict[str, Any]]:
-        """Find pairs of separate person clusters with high centroid similarity."""
+        """Group separate person clusters with high centroid similarity for batch merging."""
         with self._db_lock, self._connect() as conn:
             p_rows = conn.execute(
                 "SELECT id, rep_embedding FROM persons ORDER BY photo_count DESC, id ASC"
@@ -3315,10 +3315,28 @@ class PhotoIndexer:
             for sr in split_rows
         ]
 
-        candidates: list[tuple[float, int, int]] = []
         with self._mem_lock:
             p_map = {p["id"]: dict(p) for p in self._persons}
+            # Precompute up to 9 deduplicated sample photo IDs per person for instant preview.
+            sample_photos_by_person: dict[int, list[int]] = {}
+            seen_sigs_by_person: dict[int, set[tuple[int, int, int, bytes]]] = {}
+            for i, ph in enumerate(self._photos):
+                plist = self._photo_to_people.get(ph["id"])
+                if not plist:
+                    continue
+                sig = self._dedup_sigs[i]
+                for per in plist:
+                    per_id = int(per["id"])
+                    bucket = sample_photos_by_person.setdefault(per_id, [])
+                    if len(bucket) >= 9:
+                        continue
+                    sigs = seen_sigs_by_person.setdefault(per_id, set())
+                    if sig in sigs:
+                        continue
+                    sigs.add(sig)
+                    bucket.append(int(ph["id"]))
 
+        sim_adj: dict[int, dict[int, float]] = {}
         for i in range(len(ordered_ids)):
             for j in range(i + 1, len(ordered_ids)):
                 ida, idb = ordered_ids[i], ordered_ids[j]
@@ -3335,17 +3353,83 @@ class PhotoIndexer:
                 )
                 if is_split:
                     continue
-                candidates.append((sim, ida, idb))
+                sim_adj.setdefault(ida, {})[idb] = sim
+                sim_adj.setdefault(idb, {})[ida] = sim
 
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        return [
-            {
-                "person_a": p_map[ida],
-                "person_b": p_map[idb],
-                "similarity_pct": max(50, min(99, int(round(sim * 100)))),
+        if not sim_adj:
+            return []
+
+        # Build anchor-centered multi-person groups (prevents chain drift across unrelated people).
+        anchor_order = sorted(
+            sim_adj.keys(),
+            key=lambda pid: (
+                len(sim_adj[pid]),
+                max(sim_adj[pid].values()),
+                int(p_map[pid].get("photo_count", 0)),
+            ),
+            reverse=True,
+        )
+        assigned: set[int] = set()
+        groups: list[dict[str, Any]] = []
+        cap = max(2, int(max_group_size))
+
+        for anchor_id in anchor_order:
+            if anchor_id in assigned:
+                continue
+            unassigned_nbs = [
+                (sim_val, nb_id)
+                for nb_id, sim_val in sim_adj[anchor_id].items()
+                if nb_id not in assigned
+            ]
+            if not unassigned_nbs:
+                continue
+            unassigned_nbs.sort(
+                key=lambda item: (item[0], int(p_map[item[1]].get("photo_count", 0))),
+                reverse=True,
+            )
+            chosen_nbs = unassigned_nbs[: cap - 1]
+            assigned.add(anchor_id)
+            for _s, nb_id in chosen_nbs:
+                assigned.add(nb_id)
+
+            anchor_entry = {
+                **p_map[anchor_id],
+                "similarity_pct": 100,
+                "is_anchor": True,
+                "sample_photo_ids": sample_photos_by_person.get(anchor_id, []),
             }
-            for sim, ida, idb in candidates[:limit]
-        ]
+            member_entries = [anchor_entry]
+            pcts: list[int] = []
+            for sim_val, nb_id in chosen_nbs:
+                pct = max(50, min(99, int(round(sim_val * 100))))
+                pcts.append(pct)
+                member_entries.append(
+                    {
+                        **p_map[nb_id],
+                        "similarity_pct": pct,
+                        "is_anchor": False,
+                        "sample_photo_ids": sample_photos_by_person.get(nb_id, []),
+                    }
+                )
+
+            groups.append(
+                {
+                    "anchor": anchor_entry,
+                    "members": member_entries,
+                    "max_similarity_pct": max(pcts),
+                    "min_similarity_pct": min(pcts),
+                }
+            )
+
+        groups.sort(
+            key=lambda g: (
+                int(g["max_similarity_pct"]),
+                len(g["members"]),
+                int(g["anchor"].get("photo_count", 0)),
+            ),
+            reverse=True,
+        )
+        return groups[:limit]
 
     def merge_persons(
         self,
@@ -3460,18 +3544,35 @@ class PhotoIndexer:
         return self.get_person(target_id)
 
     def reject_person_merge(self, person_a_id: int, person_b_id: int) -> bool:
+        return self.reject_person_merge_group([person_a_id, person_b_id]) > 0
+
+    def reject_person_merge_group(self, person_ids: list[int]) -> int:
+        clean_ids = list(dict.fromkeys(int(pid) for pid in person_ids if int(pid) > 0))
+        if len(clean_ids) < 2:
+            return 0
         with self._db_lock, self._connect() as conn:
-            ra = conn.execute(
-                "SELECT rep_embedding FROM persons WHERE id = ?", (person_a_id,)
-            ).fetchone()
-            rb = conn.execute(
-                "SELECT rep_embedding FROM persons WHERE id = ?", (person_b_id,)
-            ).fetchone()
-            if ra is None or rb is None:
-                return False
-            conn.execute(
+            ph = ",".join("?" for _ in clean_ids)
+            rows = conn.execute(
+                f"SELECT id, rep_embedding FROM persons WHERE id IN ({ph})",
+                clean_ids,
+            ).fetchall()
+            rep_map = {int(r["id"]): r["rep_embedding"] for r in rows}
+            present = [pid for pid in clean_ids if pid in rep_map]
+            if len(present) < 2:
+                return 0
+            now_ts = int(time.time())
+            pairs: list[tuple[bytes, bytes, int]] = []
+            if len(present) <= 6:
+                for i in range(len(present)):
+                    for j in range(i + 1, len(present)):
+                        pairs.append((rep_map[present[i]], rep_map[present[j]], now_ts))
+            else:
+                anchor = present[0]
+                for other in present[1:]:
+                    pairs.append((rep_map[anchor], rep_map[other], now_ts))
+            conn.executemany(
                 "INSERT INTO person_splits (rep_a, rep_b, created_at) VALUES (?, ?, ?)",
-                (ra["rep_embedding"], rb["rep_embedding"], int(time.time())),
+                pairs,
             )
             conn.commit()
-        return True
+        return len(pairs)

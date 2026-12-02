@@ -234,6 +234,13 @@
     btnLbReveal: document.getElementById("btnLbReveal"),
     btnLbCopyPath: document.getElementById("btnLbCopyPath"),
     btnLbTrash: document.getElementById("btnLbTrash"),
+    personPreviewModal: document.getElementById("personPreviewModal"),
+    personPreviewAvatar: document.getElementById("personPreviewAvatar"),
+    personPreviewName: document.getElementById("personPreviewName"),
+    personPreviewSub: document.getElementById("personPreviewSub"),
+    personPreviewGrid: document.getElementById("personPreviewGrid"),
+    btnPersonPreviewOpenAll: document.getElementById("btnPersonPreviewOpenAll"),
+    btnClosePersonPreview: document.getElementById("btnClosePersonPreview"),
     packsModal: document.getElementById("packsModal"),
     btnClosePacks: document.getElementById("btnClosePacks"),
     toggleAutoWatch: document.getElementById("toggleAutoWatch"),
@@ -646,7 +653,89 @@
         badge.classList.toggle("hidden", !state.personMergeMode);
         badge.textContent = isSel ? "✓" : "";
       }
+      const prevBtn = card.querySelector(".person-preview-btn");
+      if (prevBtn) {
+        prevBtn.classList.toggle("hidden", !state.personMergeMode);
+      }
     });
+  }
+
+  let personPreviewToken = 0;
+  let personPreviewActiveId = null;
+
+  function closePersonPreviewModal() {
+    personPreviewToken += 1;
+    personPreviewActiveId = null;
+    if (el.personPreviewModal) {
+      el.personPreviewModal.classList.add("hidden");
+    }
+    if (el.personPreviewGrid) {
+      el.personPreviewGrid.replaceChildren();
+    }
+  }
+
+  async function openPersonPreviewModal(person) {
+    if (!el.personPreviewModal || !person) return;
+    const token = ++personPreviewToken;
+    personPreviewActiveId = person.id;
+    el.personPreviewAvatar.src = `/api/face/${person.cover_face_id}`;
+    el.personPreviewAvatar.alt = person.display_name;
+    el.personPreviewName.textContent = person.display_name;
+    el.personPreviewSub.textContent = i18n.t("personPhotoCount", {
+      n: formatNumber(person.photo_count),
+    });
+
+    const renderThumbs = (photos) => {
+      const frag = document.createDocumentFragment();
+      if (!photos || photos.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "person-preview-hint";
+        empty.textContent = i18n.t("personPreviewEmpty");
+        el.personPreviewGrid.replaceChildren(empty);
+        return;
+      }
+      const tagged = photos.map((ph) => ({ ...ph, _kind: "photo" }));
+      tagged.forEach((ph, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "person-preview-thumb";
+        btn.title = ph.filename || "";
+        const im = document.createElement("img");
+        im.loading = "eager";
+        im.src = `/api/photo/${ph.id}?thumb=1`;
+        im.alt = ph.filename || person.display_name;
+        btn.appendChild(im);
+        btn.addEventListener("click", () => {
+          state.items = tagged;
+          openLightbox(idx);
+        });
+        frag.appendChild(btn);
+      });
+      el.personPreviewGrid.replaceChildren(frag);
+    };
+
+    const sampleIds = Array.isArray(person.sample_photo_ids) ? person.sample_photo_ids : [];
+    if (sampleIds.length > 0) {
+      renderThumbs(sampleIds.slice(0, 9).map((pid) => ({ id: pid, filename: "" })));
+    } else {
+      const loading = document.createElement("p");
+      loading.className = "person-preview-hint";
+      loading.textContent = i18n.t("personPreviewLoading");
+      el.personPreviewGrid.replaceChildren(loading);
+    }
+
+    el.personPreviewModal.classList.remove("hidden");
+
+    try {
+      const data = await apiJson(`/api/people/${person.id}/photos?limit=9`);
+      if (token !== personPreviewToken) return;
+      renderThumbs(data.results || []);
+    } catch {
+      if (token !== personPreviewToken) return;
+      if (sampleIds.length === 0) {
+        renderThumbs([]);
+      }
+    }
   }
 
   function renderSimilarPeopleSuggestions(suggestions) {
@@ -657,88 +746,188 @@
     }
 
     const frag = document.createDocumentFragment();
-    for (const sug of suggestions) {
-      const pa = sug.person_a;
-      const pb = sug.person_b;
-      const row = document.createElement("div");
-      row.className = "sim-person-pair";
+    for (const grp of suggestions) {
+      const members = Array.isArray(grp.members) ? grp.members : [];
+      if (members.length < 2) continue;
 
-      const pairLeft = document.createElement("div");
-      pairLeft.className = "sim-pair-people";
+      const checkedIds = new Set(members.map((m) => m.id));
+      const box = document.createElement("div");
+      box.className = "sim-group-suggestion";
 
-      const mkMini = (per) => {
-        const box = document.createElement("div");
-        box.className = "sim-pair-mini";
-        const img = document.createElement("img");
-        img.src = `/api/face/${per.cover_face_id}`;
-        img.alt = per.display_name;
-        const sp = document.createElement("span");
-        sp.textContent = per.display_name;
-        sp.title = `${per.display_name} (${per.photo_count} 张)`;
-        box.append(img, sp);
-        return box;
-      };
+      const head = document.createElement("div");
+      head.className = "sim-sug-head";
 
-      const pct = document.createElement("span");
-      pct.className = "sim-pair-pct";
-      pct.textContent = `${sug.similarity_pct}%`;
-
-      pairLeft.append(mkMini(pa), pct, mkMini(pb));
+      const titleWrap = document.createElement("div");
+      titleWrap.className = "sim-sug-title-wrap";
+      const title = document.createElement("span");
+      title.className = "sim-sug-title";
+      title.textContent = i18n.t("simGroupSummary", {
+        n: members.length,
+        pct: grp.max_similarity_pct || 0,
+      });
+      const sub = document.createElement("span");
+      sub.className = "sim-sug-sub";
+      sub.textContent = i18n.t("simGroupHint");
+      titleWrap.append(title, sub);
 
       const actions = document.createElement("div");
-      actions.className = "sim-pair-actions";
+      actions.className = "sim-sug-actions";
+
+      const btnToggleAll = document.createElement("button");
+      btnToggleAll.type = "button";
+      btnToggleAll.className = "btn btn-secondary btn-sm";
+      if (members.length < 3) {
+        btnToggleAll.classList.add("hidden");
+      }
+
       const btnMerge = document.createElement("button");
       btnMerge.type = "button";
       btnMerge.className = "btn btn-primary btn-sm";
-      btnMerge.textContent = i18n.t("btnMergeOne");
+
+      const btnReject = document.createElement("button");
+      btnReject.type = "button";
+      btnReject.className = "btn btn-secondary btn-sm";
+      btnReject.textContent = i18n.t("simGroupNotSame");
+
+      const grid = document.createElement("div");
+      grid.className = "sim-candidates-grid";
+
+      const syncGroupControls = () => {
+        const selCount = checkedIds.size;
+        btnMerge.disabled = selCount < 2;
+        btnMerge.textContent = i18n.t("simGroupMergeSelected", { n: selCount });
+        btnToggleAll.textContent = i18n.t(
+          selCount === members.length ? "simGroupUnselectAll" : "simGroupSelectAll"
+        );
+        grid.querySelectorAll(".sim-cand-item").forEach((itemEl) => {
+          const mid = Number(itemEl.dataset.pid || 0);
+          const isChecked = checkedIds.has(mid);
+          itemEl.classList.toggle("is-checked", isChecked);
+          const chk = itemEl.querySelector(".sim-cand-check");
+          if (chk) chk.textContent = isChecked ? "✓" : "";
+        });
+      };
+
+      btnToggleAll.addEventListener("click", () => {
+        if (checkedIds.size === members.length) {
+          checkedIds.clear();
+        } else {
+          for (const m of members) checkedIds.add(m.id);
+        }
+        syncGroupControls();
+      });
+
       btnMerge.addEventListener("click", async () => {
+        const chosen = members.filter((m) => checkedIds.has(m.id));
+        if (chosen.length < 2) return;
+        // Prefer named person or highest photo count as merge target.
+        const sorted = [...chosen].sort(
+          (a, b) =>
+            (b.name ? 1 : 0) - (a.name ? 1 : 0) ||
+            (b.photo_count || 0) - (a.photo_count || 0)
+        );
+        const target = sorted[0];
+        const sourceIds = sorted.slice(1).map((m) => m.id);
+        const resolvedName = sorted.find((m) => m.name)?.name || "";
         try {
-          const target = pa.photo_count >= pb.photo_count ? pa : pb;
-          const src = target.id === pa.id ? pb : pa;
-          await apiJson("/api/people/merge", {
+          const res = await apiJson("/api/people/merge", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              source_ids: [src.id],
+              source_ids: sourceIds,
               target_id: target.id,
-              name: pa.name || pb.name || "",
+              name: resolvedName,
             }),
           });
-          showToast(`已将「${src.display_name}」与「${target.display_name}」合并`);
+          const mergedName = res.person?.display_name || target.display_name;
+          showToast(
+            i18n.getLang() === "en"
+              ? `Merged ${chosen.length} groups into "${mergedName}"`
+              : `已将 ${chosen.length} 个相似分组合并为「${mergedName}」`
+          );
           await Promise.all([pollStatus(), refreshView()]);
         } catch (err) {
-          showToast(err.message || "合并失败");
+          showToast(err.message || (i18n.getLang() === "en" ? "Merge failed" : "合并失败"));
         }
       });
 
-      const btnSkip = document.createElement("button");
-      btnSkip.type = "button";
-      btnSkip.className = "btn btn-secondary btn-sm";
-      btnSkip.textContent = i18n.t("btnNotSame");
-      btnSkip.title = "标记为不同人，不再提示";
-      btnSkip.addEventListener("click", async () => {
+      btnReject.addEventListener("click", async () => {
+        const targetIds = checkedIds.size >= 2 ? [...checkedIds] : members.map((m) => m.id);
         try {
           await apiJson("/api/people/reject-merge", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ person_a_id: pa.id, person_b_id: pb.id }),
+            body: JSON.stringify({ person_ids: targetIds }),
           });
-          row.remove();
+          box.remove();
           if (el.similarPeopleList.children.length === 0) {
             el.similarPeopleWrap.classList.add("hidden");
           }
         } catch (err) {
-          showToast(err.message || "操作失败");
+          showToast(err.message || (i18n.getLang() === "en" ? "Action failed" : "操作失败"));
         }
       });
 
-      actions.append(btnMerge, btnSkip);
-      row.append(pairLeft, actions);
-      frag.appendChild(row);
+      for (const m of members) {
+        const item = document.createElement("div");
+        item.className = "sim-cand-item is-checked";
+        item.dataset.pid = String(m.id);
+
+        const chk = document.createElement("span");
+        chk.className = "sim-cand-check";
+        chk.textContent = "✓";
+
+        const avBtn = document.createElement("button");
+        avBtn.type = "button";
+        avBtn.className = "sim-cand-avatar-btn";
+        avBtn.title = i18n.t("simAvatarTip");
+        const im = document.createElement("img");
+        im.src = `/api/face/${m.cover_face_id}`;
+        im.alt = m.display_name;
+        const tip = document.createElement("span");
+        tip.className = "sim-cand-avatar-tip";
+        tip.textContent = i18n.t("simAvatarTip");
+        avBtn.append(im, tip);
+        avBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          openPersonPreviewModal(m);
+        });
+
+        const nm = document.createElement("span");
+        nm.className = "sim-cand-name";
+        nm.textContent = m.display_name;
+        nm.title = m.display_name;
+
+        const meta = document.createElement("div");
+        meta.className = "sim-cand-meta";
+        const cntSpan = document.createElement("span");
+        cntSpan.textContent =
+          i18n.getLang() === "en" ? `${m.photo_count}` : `${m.photo_count} 张`;
+        const badge = document.createElement("span");
+        badge.className = `sim-cand-badge ${m.is_anchor ? "is-anchor" : ""}`;
+        badge.textContent = m.is_anchor
+          ? i18n.t("simGroupAnchorBadge")
+          : `${m.similarity_pct}%`;
+        meta.append(cntSpan, badge);
+
+        item.append(chk, avBtn, nm, meta);
+        item.addEventListener("click", () => {
+          if (checkedIds.has(m.id)) checkedIds.delete(m.id);
+          else checkedIds.add(m.id);
+          syncGroupControls();
+        });
+        grid.appendChild(item);
+      }
+
+      syncGroupControls();
+      actions.append(btnToggleAll, btnMerge, btnReject);
+      head.append(titleWrap, actions);
+      box.append(head, grid);
+      frag.appendChild(box);
     }
 
     el.similarPeopleList.replaceChildren(frag);
-    el.similarPeopleWrap.classList.remove("hidden");
+    el.similarPeopleWrap.classList.toggle("hidden", el.similarPeopleList.children.length === 0);
   }
 
   function renderPeopleGrid(people) {
@@ -760,13 +949,23 @@
     const selectedSet = new Set(state.selectedMergeIds);
     const frag = document.createDocumentFragment();
     for (const p of people) {
-      const card = document.createElement("button");
-      card.type = "button";
+      const card = document.createElement("article");
       card.className = "person-card";
+      card.setAttribute("role", "button");
+      card.tabIndex = 0;
       card.dataset.pid = String(p.id);
       if (state.personMergeMode && selectedSet.has(p.id)) {
         card.classList.add("selected");
       }
+
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = `person-preview-btn ${state.personMergeMode ? "" : "hidden"}`;
+      prevBtn.textContent = i18n.t("simAvatarTip");
+      prevBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openPersonPreviewModal(p);
+      });
 
       const chk = document.createElement("span");
       chk.className = `person-check-badge ${state.personMergeMode ? "" : "hidden"}`;
@@ -786,8 +985,8 @@
       cnt.className = "person-count";
       cnt.textContent = i18n.t("personPhotoCount", { n: formatNumber(p.photo_count) });
 
-      card.append(chk, img, nm, cnt);
-      card.addEventListener("click", () => {
+      card.append(prevBtn, chk, img, nm, cnt);
+      const activateCard = () => {
         if (state.personMergeMode) {
           const idx = state.selectedMergeIds.indexOf(p.id);
           if (idx >= 0) state.selectedMergeIds.splice(idx, 1);
@@ -796,6 +995,13 @@
           return;
         }
         selectPerson(p.id);
+      };
+      card.addEventListener("click", activateCard);
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          activateCard();
+        }
       });
       frag.appendChild(card);
     }
@@ -3350,6 +3556,15 @@
     el.packsModal?.addEventListener("click", (ev) => {
       if (ev.target === el.packsModal) closePacksModal();
     });
+    el.btnClosePersonPreview?.addEventListener("click", closePersonPreviewModal);
+    el.btnPersonPreviewOpenAll?.addEventListener("click", () => {
+      const targetId = personPreviewActiveId;
+      closePersonPreviewModal();
+      if (targetId) selectPerson(targetId);
+    });
+    el.personPreviewModal?.addEventListener("click", (ev) => {
+      if (ev.target === el.personPreviewModal) closePersonPreviewModal();
+    });
     el.toggleAutoWatch?.addEventListener("change", async () => {
       const enabled = Boolean(el.toggleAutoWatch.checked);
       try {
@@ -3506,6 +3721,14 @@
         if (ev.key === "Escape") closeLightbox();
         else if (ev.key === "ArrowLeft") stepLightbox(-1);
         else if (ev.key === "ArrowRight") stepLightbox(1);
+        return;
+      }
+      if (
+        el.personPreviewModal &&
+        !el.personPreviewModal.classList.contains("hidden") &&
+        ev.key === "Escape"
+      ) {
+        closePersonPreviewModal();
         return;
       }
       if (

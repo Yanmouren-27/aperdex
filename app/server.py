@@ -284,8 +284,9 @@ class PersonMergeRequest(BaseModel):
 
 
 class PersonRejectMergeRequest(BaseModel):
-    person_a_id: int
-    person_b_id: int
+    person_a_id: Optional[int] = None
+    person_b_id: Optional[int] = None
+    person_ids: Optional[list[int]] = None
 
 
 class AutoWatchRequest(BaseModel):
@@ -688,12 +689,19 @@ def api_people_merge(req: PersonMergeRequest) -> dict[str, Any]:
 
 
 @app.post("/api/people/reject-merge")
-def api_people_reject_merge(req: PersonRejectMergeRequest) -> dict[str, bool]:
+def api_people_reject_merge(req: PersonRejectMergeRequest) -> dict[str, Any]:
     idx = get_indexer()
+    if req.person_ids and len(req.person_ids) >= 2:
+        count = idx.reject_person_merge_group(req.person_ids)
+        if count <= 0:
+            raise HTTPException(status_code=404, detail="找不到对应的人物分组")
+        return {"rejected": True, "pairs": count}
+    if req.person_a_id is None or req.person_b_id is None:
+        raise HTTPException(status_code=400, detail="请提供至少两位人物标识")
     ok = idx.reject_person_merge(req.person_a_id, req.person_b_id)
     if not ok:
         raise HTTPException(status_code=404, detail="找不到对应的人物分组")
-    return {"rejected": True}
+    return {"rejected": True, "pairs": 1}
 
 
 @app.get("/api/people/graph")
