@@ -56,9 +56,11 @@
         </button>
         <button type="button" class="btn btn-secondary" id="btnAddFolder">
           <span aria-hidden="true">+</span>
-          <span>添加文件夹</span>
+          <span data-i18n="btnAddFolder">添加文件夹</span>
         </button>
-        <button type="button" class="btn btn-secondary" id="btnReindex">更新索引</button>
+        <button type="button" class="btn btn-secondary" id="btnReindex" data-i18n="btnReindex">更新索引</button>
+        <button type="button" class="btn btn-secondary" id="btnPacks" data-i18n="btnPacks">能力包</button>
+        <button type="button" class="btn btn-secondary btn-lang" id="btnLang" title="Switch language / 切换中英文" data-i18n="btnLangLabel">EN</button>
         <button type="button" class="btn btn-icon" id="btnTheme" aria-label="切换深浅主题" title="切换深浅主题">
           <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4" />
@@ -87,23 +89,23 @@
   <main class="container">
     <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
       <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
-        <span>照片</span>
+        <span data-i18n="tabPhotos">照片</span>
         <span class="tab-count" id="tabCountPhotos">0</span>
       </button>
       <button type="button" class="mode-tab" data-tab="people" id="tabPeople">
-        <span>人物面孔</span>
+        <span data-i18n="tabPeople">人物面孔</span>
         <span class="tab-count" id="tabCountPeople">0</span>
       </button>
       <button type="button" class="mode-tab" data-tab="videos" id="tabVideos">
-        <span>视频画面</span>
+        <span data-i18n="tabVideos">视频画面</span>
         <span class="tab-count" id="tabCountVideos">0</span>
       </button>
       <button type="button" class="mode-tab" data-tab="similar" id="tabSimilar">
-        <span>相似分组</span>
+        <span data-i18n="tabSimilar">相似分组</span>
         <span class="tab-count" id="tabCountSimilar">0</span>
       </button>
       <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
-        <span>瑕疵筛查</span>
+        <span data-i18n="tabFlaws">瑕疵筛查</span>
         <span class="tab-count" id="tabCountFlaws">0</span>
       </button>
     </nav>
@@ -259,16 +261,40 @@
 
       <div class="view-controls">
         <span class="result-stats" id="resultStats">加载照片库中…</span>
-        <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张">折叠相似</button>
-        <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看">随机逛逛</button>
+        <button type="button" class="pill-control" id="btnFilterFavs" aria-pressed="false" title="仅查看收藏照片">
+          <span>★</span>
+          <span data-i18n="btnFilterFavs">收藏</span>
+          <span class="album-count hidden" id="favFilterCount">0</span>
+        </button>
+        <div class="tag-pills" id="tagPills" aria-label="自定义标签筛选"></div>
+        <button type="button" class="pill-control" id="btnSelectMode" aria-pressed="false" data-i18n="btnSelectMode">多选</button>
+        <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张" data-i18n="btnFoldSimilar">折叠相似</button>
+        <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看" data-i18n="btnShuffle">随机逛逛</button>
         <div class="segmented" id="aspectGroup" role="group" aria-label="画面比例">
-          <button type="button" class="seg-btn active" data-aspect="natural" id="btnAspectNatural">原图比例</button>
-          <button type="button" class="seg-btn" data-aspect="square" id="btnAspectSquare">方格</button>
+          <button type="button" class="seg-btn active" data-aspect="natural" id="btnAspectNatural" data-i18n="btnAspectNatural">原图比例</button>
+          <button type="button" class="seg-btn" data-aspect="square" id="btnAspectSquare" data-i18n="btnAspectSquare">方格</button>
         </div>
         <div class="segmented" id="densityGroup" role="group" aria-label="排列密度">
-          <button type="button" class="seg-btn active" data-density="comfortable" id="btnDensityComfortable">大图</button>
-          <button type="button" class="seg-btn" data-density="compact" id="btnDensityCompact">紧凑</button>
+          <button type="button" class="seg-btn active" data-density="comfortable" id="btnDensityComfortable" data-i18n="btnDensityComfortable">大图</button>
+          <button type="button" class="seg-btn" data-density="compact" id="btnDensityCompact" data-i18n="btnDensityCompact">紧凑</button>
         </div>
+      </div>
+    </section>
+
+    <section class="batch-action-bar hidden" id="batchActionBar" aria-label="批量整理操作栏">
+      <div class="batch-left">
+        <span class="merge-bar-count" id="batchCountLabel">已选 0 张</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnBatchSelectAll" data-i18n="btnSelectAll">全选当前</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnBatchClear" data-i18n="btnClearSelection">取消选择</button>
+      </div>
+      <div class="batch-right">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnBatchFav" data-i18n="btnBatchFav">★ 收藏</button>
+        <div class="batch-tag-form">
+          <input type="text" id="batchTagInput" class="person-rename-input" maxlength="32" data-i18n-placeholder="batchTagPlaceholder" placeholder="输入标签…" aria-label="批量添加标签" />
+          <button type="button" class="btn btn-secondary btn-sm" id="btnBatchTag" data-i18n="btnBatchTag">打标签</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btnBatchExport" data-i18n="btnBatchExport">批量导出</button>
+        <button type="button" class="btn btn-warn btn-sm" id="btnBatchTrash" data-i18n="btnBatchTrash">移入回收站</button>
       </div>
     </section>
 
@@ -335,23 +361,54 @@
             <div class="lb-people-chips" id="lbPeopleChips"></div>
           </div>
 
+          <div class="lb-tags-block hidden" id="lbTagsBlock">
+            <span class="lb-sub-label" data-i18n="lbTagsLabel">自定义标签</span>
+            <div class="lb-tags-chips" id="lbTagsChips"></div>
+            <input type="text" id="lbTagInput" class="lb-tag-input" maxlength="32" data-i18n-placeholder="lbTagPlaceholder" placeholder="输入标签按回车添加…" aria-label="添加照片标签" />
+          </div>
+
           <div class="lb-flaw-box hidden" id="lbFlawBox">
             <span class="lb-sub-label">画面诊断</span>
             <p class="lb-flaw-text" id="lbFlawText">-</p>
           </div>
         </div>
         <div class="lightbox-actions">
-          <button type="button" class="btn btn-primary" id="btnLbSimilar">查找相似画面</button>
-          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw">忽略此提醒</button>
-          <button type="button" class="btn btn-secondary" id="btnLbReveal">打开所在文件夹</button>
-          <button type="button" class="btn btn-secondary" id="btnLbCopyPath">复制文件路径</button>
+          <button type="button" class="btn btn-secondary" id="btnLbFavorite" data-i18n="btnLbFavoriteOff">☆ 收藏照片</button>
+          <button type="button" class="btn btn-primary" id="btnLbSimilar" data-i18n="btnLbSimilar">查找相似画面</button>
+          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw" data-i18n="btnLbDismissFlaw">忽略此提醒</button>
+          <button type="button" class="btn btn-secondary" id="btnLbReveal" data-i18n="btnLbReveal">打开所在文件夹</button>
+          <button type="button" class="btn btn-secondary" id="btnLbCopyPath" data-i18n="btnLbCopyPath">复制文件路径</button>
+          <button type="button" class="btn btn-warn hidden" id="btnLbTrash" data-i18n="btnLbTrash">移入系统回收站</button>
         </div>
       </aside>
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="packsModal" role="dialog" aria-modal="true" aria-labelledby="packsModalTitle">
+    <div class="packs-dialog">
+      <div class="packs-head">
+        <div>
+          <h3 id="packsModalTitle" data-i18n="packsTitle">本地能力包与自动监听</h3>
+          <p class="packs-sub" data-i18n="packsDesc">核心模型首次安装后即可完全离线运行；可选能力包随时按需下载或卸载。</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnClosePacks" data-i18n="btnClose">关闭</button>
+      </div>
+
+      <label class="autowatch-row" for="toggleAutoWatch">
+        <div class="autowatch-text">
+          <span class="autowatch-title" data-i18n="autoWatchTitle">后台自动监听文件夹变化</span>
+          <span class="autowatch-sub" data-i18n="autoWatchDesc">新增或改动照片后自动在后台增量整理，无需每次手动点更新索引。</span>
+        </div>
+        <input type="checkbox" id="toggleAutoWatch" class="autowatch-check" checked />
+      </label>
+
+      <div class="packs-list" id="packsList"></div>
+    </div>
+  </div>
+
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

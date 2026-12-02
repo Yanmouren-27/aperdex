@@ -386,6 +386,7 @@ def test_video_indexing_search_and_range_stream(tmp_path: Path) -> None:
 def test_frontend_title_and_zero_technical_jargon() -> None:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    i18n_js = (STATIC_DIR / "i18n.js").read_text(encoding="utf-8")
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
     assert "<title>Aperdex · 本地照片检索</title>" in html
 
@@ -406,7 +407,7 @@ def test_frontend_title_and_zero_technical_jargon() -> None:
         "HNSW",
         "Keyframe",
     )
-    combined = f"{html}\n{js}\n{css}"
+    combined = f"{html}\n{js}\n{i18n_js}\n{css}"
     for term in banned:
         hit = re.search(rf"\b{term}\b", combined, flags=re.IGNORECASE)
         assert not hit, f"Found banned jargon: {term}"
@@ -1764,6 +1765,7 @@ def test_search_and_browse_fold_similar_photos(tmp_path: Path, monkeypatch) -> N
             assert root_res.status_code == 200
             assert "no-store" in root_res.headers.get("cache-control", "").lower()
             assert "/static/styles.css?v=" in root_res.text
+            assert "/static/i18n.js?v=" in root_res.text
             assert "/static/app.js?v=" in root_res.text
 
             static_res = client.get("/static/app.js")
@@ -1777,6 +1779,139 @@ def test_search_and_browse_fold_similar_photos(tmp_path: Path, monkeypatch) -> N
     finally:
         srv._indexer = orig_idx
         srv._engine = orig_eng
+
+
+def test_favorites_tags_export_and_safe_trash(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    album = tmp_path / "curation"
+    album.mkdir()
+    for i, col in enumerate(((210, 40, 40), (40, 210, 40), (40, 40, 210))):
+        (album / f"pic_{i}.jpg").write_bytes(_make_jpeg_bytes(col, (320 + i * 4, 240)))
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+    items = idx.browse(limit=10)
+    assert len(items) == 3
+    p0, p1, p2 = items[0], items[1], items[2]
+
+    orig_idx = srv._indexer
+    monkeypatch.setattr(srv, "_indexer", idx)
+    trashed_calls: list[Path] = []
+    monkeypatch.setattr(srv, "move_to_trash", lambda path: trashed_calls.append(path))
+
+    export_dir = tmp_path / "exported"
+    try:
+        with TestClient(app) as client:
+            fav_res = client.post(
+                "/api/photos/favorite", json={"photo_ids": [p0["id"], p1["id"]], "favorite": True}
+            )
+            assert fav_res.status_code == 200
+            assert fav_res.json()["total_favorites"] == 2
+
+            fav_list = client.get("/api/search", params={"favorites_only": "true"}).json()
+            assert fav_list["total_in_scope"] == 2
+
+            tag_res = client.post(
+                "/api/photos/tags",
+                json={"photo_ids": [p0["id"]], "add_tags": ["精选", "人像"]},
+            )
+            assert tag_res.status_code == 200
+            assert {t["tag"] for t in tag_res.json()["tags"]} == {"精选", "人像"}
+
+            by_tag = client.get("/api/search", params={"tag": "精选"}).json()
+            assert len(by_tag["results"]) == 1
+            assert by_tag["results"][0]["id"] == p0["id"]
+
+            rm_tag = client.post(
+                "/api/photos/tags", json={"photo_ids": [p0["id"]], "remove_tags": ["人像"]}
+            )
+            assert rm_tag.status_code == 200
+            assert {t["tag"] for t in rm_tag.json()["tags"]} == {"精选"}
+
+            # Export twice to confirm collision-safe naming
+            exp1 = client.post(
+                "/api/photos/export",
+                json={"photo_ids": [p0["id"]], "dest_dir": str(export_dir)},
+            )
+            exp2 = client.post(
+                "/api/photos/export",
+                json={"photo_ids": [p0["id"]], "dest_dir": str(export_dir)},
+            )
+            assert exp1.status_code == 200 and exp1.json()["exported"] == 1
+            assert exp2.status_code == 200 and exp2.json()["exported"] == 1
+            assert len(list(export_dir.glob("*.jpg"))) == 2
+
+            tr = client.post("/api/photos/trash", json={"photo_ids": [p2["id"]]})
+            assert tr.status_code == 200
+            assert tr.json()["trashed"] == 1
+            assert len(trashed_calls) == 1
+            assert idx.total_photos == 2
+    finally:
+        srv._indexer = orig_idx
+
+
+def test_folder_watcher_debounce_and_model_packs_api(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+    from app.folder_watcher import FolderWatcher
+    from app.model_manager import ModelManager
+
+    watched_dir = tmp_path / "incoming"
+    watched_dir.mkdir()
+    triggered: list[list[str]] = []
+
+    watcher = FolderWatcher(
+        get_folders=lambda: [str(watched_dir)],
+        is_busy=lambda: False,
+        on_folders_changed=lambda dirs: triggered.append(dirs),
+        interval_sec=0.05,
+        enabled=True,
+    )
+    # Initial baseline tick records empty directory
+    assert watcher.scan_once() == []
+
+    # New image arrives -> tick 1 detects change (pending), tick 2 confirms stable -> triggers sync
+    (watched_dir / "new_arrival.jpg").write_bytes(_make_jpeg_bytes((100, 150, 200), (320, 240)))
+    assert watcher.scan_once() == []
+    assert triggered == []
+    assert watcher.scan_once() == [str(watched_dir)]
+    assert len(triggered) == 1
+
+    # Pause disables triggers
+    watcher.set_enabled(False)
+    (watched_dir / "second.jpg").write_bytes(_make_jpeg_bytes((120, 130, 140), (320, 240)))
+    assert watcher.scan_once() == []
+
+    # ModelManager isolated temp directory checks
+    mdir = tmp_path / "models"
+    mdir.mkdir()
+    for fname in ("vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"):
+        (mdir / fname).write_bytes(b"stub-model-data")
+    mm = ModelManager(target_dir=mdir)
+    assert mm.is_core_ready() is True
+    packs = {p["id"]: p for p in mm.list_packs()}
+    assert packs["core"]["installed"] is True
+    assert packs["faces"]["installed"] is False
+    assert packs["ocr"]["installed"] is False
+
+    orig_mm = srv._model_manager
+    orig_fw = srv._folder_watcher
+    monkeypatch.setattr(srv, "_model_manager", mm)
+    monkeypatch.setattr(srv, "_folder_watcher", watcher)
+    try:
+        with TestClient(app) as client:
+            pk_res = client.get("/api/models/packs").json()
+            assert len(pk_res["packs"]) == 3
+            aw_res = client.post("/api/settings/auto-watch", json={"enabled": True})
+            assert aw_res.status_code == 200
+            assert aw_res.json()["enabled"] is True
+    finally:
+        srv._model_manager = orig_mm
+        srv._folder_watcher = orig_fw
 
 
 

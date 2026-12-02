@@ -298,6 +298,9 @@ class PhotoIndexer:
         self._similar_cluster_by_photo_id: dict[int, int] = {}
         self._similar_clusters_built: bool = False
         self._dismissed_similar_groups: set[str] = set()
+        self._favorite_photo_ids: set[int] = set()
+        self._photo_to_tags: dict[int, list[str]] = {}
+        self._tag_to_photo_ids: dict[str, set[int]] = {}
 
         self._progress: dict[str, Any] = {
             "indexing": False,
@@ -318,6 +321,9 @@ class PhotoIndexer:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA cache_size=-32000;")
+        conn.execute("PRAGMA mmap_size=268435456;")
         return conn
 
     def _init_db(self) -> None:
@@ -434,6 +440,20 @@ class PhotoIndexer:
                     group_key TEXT PRIMARY KEY,
                     dismissed_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS photo_favorites (
+                    photo_id INTEGER PRIMARY KEY,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_tags (
+                    photo_id INTEGER NOT NULL,
+                    tag TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (photo_id, tag)
+                );
+                CREATE INDEX IF NOT EXISTS idx_photos_folder_taken
+                    ON photos(folder, taken_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_tags_tag
+                    ON photo_tags(tag);
                 """
             )
             conn.commit()
@@ -490,29 +510,73 @@ class PhotoIndexer:
             conn.commit()
         return norm
 
+    def _delete_photo_rows_tx(
+        self, conn: sqlite3.Connection, photo_ids: list[int]
+    ) -> list[int]:
+        """Delete photos and all dependent DB rows inside an open transaction."""
+        if not photo_ids:
+            return []
+        removed_fids: list[int] = []
+        chunk = 400
+        for start in range(0, len(photo_ids), chunk):
+            part = photo_ids[start : start + chunk]
+            ph = ",".join("?" for _ in part)
+            face_rows = conn.execute(
+                f"SELECT id FROM photo_faces WHERE photo_id IN ({ph})", part
+            ).fetchall()
+            removed_fids.extend(int(r["id"]) for r in face_rows)
+            for tbl in (
+                "photo_faces",
+                "photo_flaws",
+                "photo_analysis_state",
+                "photo_ocr",
+                "photo_favorites",
+                "photo_tags",
+            ):
+                conn.execute(f"DELETE FROM {tbl} WHERE photo_id IN ({ph})", part)
+            conn.execute(f"DELETE FROM photos WHERE id IN ({ph})", part)
+        return removed_fids
+
+    def _cleanup_deleted_media(
+        self,
+        removed_pids: list[int],
+        removed_fids: list[int],
+        removed_vframe_ids: Optional[list[int]] = None,
+    ) -> None:
+        for pid in removed_pids:
+            (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
+        for fid in removed_fids:
+            (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
+        for vfid in removed_vframe_ids or []:
+            (self.video_thumbs_dir / f"{vfid}.webp").unlink(missing_ok=True)
+        self.reload_memory_index()
+        if removed_fids:
+            self.recluster_faces()
+
+    def remove_photo_ids(self, photo_ids: list[int]) -> int:
+        clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
+        if not clean_ids:
+            return 0
+        with self._db_lock, self._connect() as conn:
+            ph = ",".join("?" for _ in clean_ids)
+            existing = [
+                int(r["id"])
+                for r in conn.execute(
+                    f"SELECT id FROM photos WHERE id IN ({ph})", clean_ids
+                ).fetchall()
+            ]
+            removed_fids = self._delete_photo_rows_tx(conn, existing)
+            conn.commit()
+        if existing:
+            self._cleanup_deleted_media(existing, removed_fids)
+        return len(existing)
+
     def remove_folder(self, folder: str | Path) -> int:
         norm = normalize_dir_path(folder)
         with self._db_lock, self._connect() as conn:
             photo_rows = conn.execute("SELECT id FROM photos WHERE folder = ?", (norm,)).fetchall()
             removed_pids = [int(r["id"]) for r in photo_rows]
-            removed_fids: list[int] = []
-            if removed_pids:
-                ph = ",".join("?" for _ in removed_pids)
-                face_rows = conn.execute(
-                    f"SELECT id FROM photo_faces WHERE photo_id IN ({ph})", removed_pids
-                ).fetchall()
-                removed_fids = [int(r["id"]) for r in face_rows]
-                conn.execute(
-                    f"DELETE FROM photo_faces WHERE photo_id IN ({ph})", removed_pids
-                )
-                conn.execute(
-                    f"DELETE FROM photo_flaws WHERE photo_id IN ({ph})", removed_pids
-                )
-                conn.execute(
-                    f"DELETE FROM photo_analysis_state WHERE photo_id IN ({ph})", removed_pids
-                )
-                conn.execute(f"DELETE FROM photo_ocr WHERE photo_id IN ({ph})", removed_pids)
-                conn.execute("DELETE FROM photos WHERE folder = ?", (norm,))
+            removed_fids = self._delete_photo_rows_tx(conn, removed_pids)
 
             vid_rows = conn.execute("SELECT id FROM videos WHERE folder = ?", (norm,)).fetchall()
             removed_vids = [int(r["id"]) for r in vid_rows]
@@ -529,28 +593,91 @@ class PhotoIndexer:
             conn.execute("DELETE FROM folders WHERE path = ?", (norm,))
             conn.commit()
 
-        for pid in removed_pids:
-            (self.thumbs_dir / f"{pid}.webp").unlink(missing_ok=True)
-        for fid in removed_fids:
-            (self.faces_dir / f"{fid}.webp").unlink(missing_ok=True)
-        for vfid in removed_vframe_ids:
-            (self.video_thumbs_dir / f"{vfid}.webp").unlink(missing_ok=True)
-
-        self.reload_memory_index()
-        if removed_fids:
-            self.recluster_faces()
+        self._cleanup_deleted_media(removed_pids, removed_fids, removed_vframe_ids)
         return len(removed_pids)
 
     def reload_memory_index(self) -> None:
         with self._db_lock, self._connect() as conn:
-            photo_rows = conn.execute(
+            total_photo_cnt = int(conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0])
+            photo_cur = conn.execute(
                 """
                 SELECT id, path, folder, album_name, filename, ext,
                        mtime_ns, size_bytes, width, height, taken_at, embedding
                 FROM photos
                 ORDER BY taken_at DESC, id DESC
                 """
-            ).fetchall()
+            )
+            photos: list[dict[str, Any]] = []
+            dedup_sigs: list[tuple[int, int, int, bytes]] = []
+            id_to_idx: dict[int, int] = {}
+            matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+            row_idx = 0
+
+            for row in photo_cur:
+                emb = np.frombuffer(row["embedding"], dtype=np.float32)
+                norm = float(np.linalg.norm(emb))
+                if norm > 0:
+                    emb = emb / norm
+                else:
+                    emb = emb.copy()
+                if matrix.size == 0 and total_photo_cnt > 0:
+                    matrix = np.empty((total_photo_cnt, emb.shape[0]), dtype=np.float32)
+                if row_idx >= matrix.shape[0]:
+                    # Defensive grow if concurrent writer inserted mid-read.
+                    extra = np.empty((emb.shape[0],), dtype=np.float32)
+                    matrix = np.vstack([matrix, extra.reshape(1, -1)])
+                matrix[row_idx] = emb
+                pid = int(row["id"])
+                size_b = int(row["size_bytes"])
+                w = int(row["width"])
+                h = int(row["height"])
+                photos.append(
+                    {
+                        "id": pid,
+                        "path": row["path"],
+                        "folder": row["folder"],
+                        "album_name": row["album_name"],
+                        "filename": row["filename"],
+                        "ext": row["ext"],
+                        "mtime_ns": int(row["mtime_ns"]),
+                        "size_bytes": size_b,
+                        "width": w,
+                        "height": h,
+                        "taken_at": row["taken_at"],
+                    }
+                )
+                dedup_sigs.append((size_b, w, h, emb[:8].round(3).tobytes()))
+                id_to_idx[pid] = row_idx
+                row_idx += 1
+
+            if row_idx < matrix.shape[0]:
+                matrix = matrix[:row_idx]
+
+            # Prefer original filenames over numbered " (1)" copies when taken_at ties
+            i = 0
+            while i < len(photos):
+                j = i + 1
+                t_val = photos[i]["taken_at"]
+                while j < len(photos) and photos[j]["taken_at"] == t_val:
+                    j += 1
+                if j - i > 1:
+                    sub_order = sorted(
+                        range(i, j),
+                        key=lambda pos: (
+                            1
+                            if _COPY_SUFFIX_RE.search(Path(photos[pos]["filename"]).stem.strip())
+                            else 0,
+                            -photos[pos]["id"],
+                        ),
+                    )
+                    if sub_order != list(range(i, j)):
+                        photos[i:j] = [photos[pos] for pos in sub_order]
+                        dedup_sigs[i:j] = [dedup_sigs[pos] for pos in sub_order]
+                        matrix[i:j] = matrix[sub_order]
+                        for pos in range(i, j):
+                            id_to_idx[photos[pos]["id"]] = pos
+                i = j
+
             person_rows = conn.execute(
                 """
                 SELECT id, name, cover_face_id, photo_count
@@ -576,6 +703,10 @@ class PhotoIndexer:
             ocr_rows = conn.execute(
                 "SELECT photo_id, ocr_text FROM photo_ocr WHERE ocr_text != ''"
             ).fetchall()
+            fav_rows = conn.execute("SELECT photo_id FROM photo_favorites").fetchall()
+            tag_rows = conn.execute(
+                "SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC, created_at ASC"
+            ).fetchall()
             video_rows = conn.execute(
                 """
                 SELECT id, path, folder, album_name, filename, ext,
@@ -594,52 +725,6 @@ class PhotoIndexer:
             dismissed_sg_rows = conn.execute(
                 "SELECT group_key FROM dismissed_similar_groups"
             ).fetchall()
-
-        rows_sorted = list(photo_rows)
-        # Prefer original filenames over numbered " (1)" copies when taken_at ties
-        rows_sorted.sort(
-            key=lambda r: (
-                1 if _COPY_SUFFIX_RE.search(Path(r["filename"]).stem.strip()) else 0,
-                -int(r["id"]),
-            )
-        )
-        rows_sorted.sort(key=lambda r: r["taken_at"], reverse=True)
-
-        photos: list[dict[str, Any]] = []
-        vecs: list[np.ndarray] = []
-        dedup_sigs: list[tuple[int, int, int, bytes]] = []
-        id_to_idx: dict[int, int] = {}
-
-        for row in rows_sorted:
-            emb = np.frombuffer(row["embedding"], dtype=np.float32)
-            norm = float(np.linalg.norm(emb))
-            if norm > 0:
-                emb = emb / norm
-            idx = len(photos)
-            pid = int(row["id"])
-            size_b = int(row["size_bytes"])
-            w = int(row["width"])
-            h = int(row["height"])
-            photos.append(
-                {
-                    "id": pid,
-                    "path": row["path"],
-                    "folder": row["folder"],
-                    "album_name": row["album_name"],
-                    "filename": row["filename"],
-                    "ext": row["ext"],
-                    "mtime_ns": int(row["mtime_ns"]),
-                    "size_bytes": size_b,
-                    "width": w,
-                    "height": h,
-                    "taken_at": row["taken_at"],
-                }
-            )
-            vecs.append(emb)
-            dedup_sigs.append((size_b, w, h, emb[:8].round(3).tobytes()))
-            id_to_idx[pid] = idx
-
-        matrix = np.vstack(vecs).astype(np.float32) if vecs else np.empty((0, 0), dtype=np.float32)
 
         persons: list[dict[str, Any]] = []
         person_by_id: dict[int, dict[str, Any]] = {}
@@ -759,6 +844,17 @@ class PhotoIndexer:
         except ValueError:
             avg_ms = 0.0
 
+        favorite_photo_ids = {int(r["photo_id"]) for r in fav_rows}
+        photo_to_tags: dict[int, list[str]] = {}
+        tag_to_photo_ids: dict[str, set[int]] = {}
+        for tr in tag_rows:
+            t_pid = int(tr["photo_id"])
+            t_name = str(tr["tag"]).strip()
+            if not t_name:
+                continue
+            photo_to_tags.setdefault(t_pid, []).append(t_name)
+            tag_to_photo_ids.setdefault(t_name, set()).add(t_pid)
+
         with self._mem_lock:
             self._photos = photos
             self._id_to_idx = id_to_idx
@@ -770,6 +866,9 @@ class PhotoIndexer:
             self._photo_to_people = photo_to_people
             self._photo_to_flaw = photo_to_flaw
             self._photo_to_ocr = photo_to_ocr
+            self._favorite_photo_ids = favorite_photo_ids
+            self._photo_to_tags = photo_to_tags
+            self._tag_to_photo_ids = tag_to_photo_ids
             self._videos = videos
             self._video_by_id = video_by_id
             self._video_dedup_sigs = video_dedup_sigs
@@ -794,6 +893,8 @@ class PhotoIndexer:
             "people": list(self._photo_to_people.get(pid, ())),
             "flaw": self._photo_to_flaw.get(pid),
             "ocr_text": self._photo_to_ocr.get(pid, "")[:240],
+            "is_favorite": pid in self._favorite_photo_ids,
+            "tags": list(self._photo_to_tags.get(pid, ())),
         }
 
     def get_photo(self, photo_id: int) -> Optional[dict[str, Any]]:
@@ -828,6 +929,95 @@ class PhotoIndexer:
     def total_people(self) -> int:
         with self._mem_lock:
             return len(self._persons)
+
+    @property
+    def total_favorites(self) -> int:
+        with self._mem_lock:
+            return len(self._favorite_photo_ids)
+
+    def list_tags(self) -> list[dict[str, Any]]:
+        with self._mem_lock:
+            out = [
+                {"tag": t, "count": len(pids)}
+                for t, pids in self._tag_to_photo_ids.items()
+                if pids
+            ]
+        out.sort(key=lambda x: (-int(x["count"]), str(x["tag"])))
+        return out
+
+    def set_favorites(self, photo_ids: list[int], favorite: bool) -> int:
+        clean = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
+        if not clean:
+            return 0
+        now = int(time.time())
+        with self._db_lock, self._connect() as conn:
+            if favorite:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO photo_favorites (photo_id, created_at) VALUES (?, ?)",
+                    [(pid, now) for pid in clean],
+                )
+            else:
+                ph = ",".join("?" for _ in clean)
+                conn.execute(f"DELETE FROM photo_favorites WHERE photo_id IN ({ph})", clean)
+            conn.commit()
+        with self._mem_lock:
+            if favorite:
+                self._favorite_photo_ids.update(clean)
+            else:
+                self._favorite_photo_ids.difference_update(clean)
+        return len(clean)
+
+    def update_tags(
+        self,
+        photo_ids: list[int],
+        add_tags: Optional[list[str]] = None,
+        remove_tags: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) > 0})
+        adds = [t.strip()[:32] for t in (add_tags or []) if t.strip()]
+        rems = [t.strip()[:32] for t in (remove_tags or []) if t.strip()]
+        if not clean_ids or (not adds and not rems):
+            return {"updated": 0, "tags": self.list_tags()}
+
+        now = int(time.time())
+        with self._db_lock, self._connect() as conn:
+            if adds:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO photo_tags (photo_id, tag, created_at) VALUES (?, ?, ?)",
+                    [(pid, tag, now) for pid in clean_ids for tag in adds],
+                )
+            if rems:
+                ph = ",".join("?" for _ in clean_ids)
+                rt = ",".join("?" for _ in rems)
+                conn.execute(
+                    f"DELETE FROM photo_tags WHERE photo_id IN ({ph}) AND tag IN ({rt})",
+                    [*clean_ids, *rems],
+                )
+            conn.commit()
+
+        with self._mem_lock:
+            for pid in clean_ids:
+                cur = list(self._photo_to_tags.get(pid, ()))
+                cur_set = set(cur)
+                for tag in rems:
+                    if tag in cur_set:
+                        cur_set.discard(tag)
+                        cur = [x for x in cur if x != tag]
+                        self._tag_to_photo_ids.get(tag, set()).discard(pid)
+                for tag in adds:
+                    if tag not in cur_set:
+                        cur_set.add(tag)
+                        cur.append(tag)
+                        self._tag_to_photo_ids.setdefault(tag, set()).add(pid)
+                if cur:
+                    self._photo_to_tags[pid] = cur
+                else:
+                    self._photo_to_tags.pop(pid, None)
+            for tag in list(self._tag_to_photo_ids):
+                if not self._tag_to_photo_ids[tag]:
+                    self._tag_to_photo_ids.pop(tag, None)
+
+        return {"updated": len(clean_ids), "tags": self.list_tags()}
 
     @property
     def total_flaws(self) -> int:
@@ -1922,17 +2112,27 @@ class PhotoIndexer:
             conn.commit()
 
     def count_dedup_photos(
-        self, folder: Optional[str] = None, fold_similar: bool = False
+        self,
+        folder: Optional[str] = None,
+        fold_similar: bool = False,
+        favorites_only: bool = False,
+        tag: Optional[str] = None,
     ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
+        clean_tag = tag.strip() if tag else ""
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         seen_cids: set[int] = set()
         count = 0
         with self._mem_lock:
             if fold_similar:
                 self._ensure_similar_clusters_locked()
+            tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             for i, p in enumerate(self._photos):
                 if norm_folder and p["folder"] != norm_folder:
+                    continue
+                if favorites_only and p["id"] not in self._favorite_photo_ids:
+                    continue
+                if tag_ids is not None and p["id"] not in tag_ids:
                     continue
                 sig = self._dedup_sigs[i]
                 if sig in seen_sigs:
@@ -1954,13 +2154,21 @@ class PhotoIndexer:
         mode: str = "latest",
         offset: int = 0,
         fold_similar: bool = False,
+        favorites_only: bool = False,
+        tag: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
+        clean_tag = tag.strip() if tag else ""
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         items: list[dict[str, Any]] = []
         with self._mem_lock:
+            tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             for i, p in enumerate(self._photos):
                 if norm_folder and p["folder"] != norm_folder:
+                    continue
+                if favorites_only and p["id"] not in self._favorite_photo_ids:
+                    continue
+                if tag_ids is not None and p["id"] not in tag_ids:
                     continue
                 sig = self._dedup_sigs[i]
                 if sig in seen_sigs:
@@ -2045,18 +2253,27 @@ class PhotoIndexer:
         person_id_whitelist: Optional[set[int]] = None,
         offset: int = 0,
         fold_similar: bool = False,
+        favorites_only: bool = False,
+        tag: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search using parsed time/person filters, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
+        clean_tag = tag.strip() if tag else ""
         parsed = parse_search_query(query_text, named_people=self.list_people())
 
         with self._mem_lock:
             if len(self._photos) == 0:
                 return []
 
+            tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             allowed_ids: Optional[set[int]] = (
                 set(person_id_whitelist) if person_id_whitelist is not None else None
             )
+            if favorites_only:
+                fav_set = set(self._favorite_photo_ids)
+                allowed_ids = fav_set if allowed_ids is None else (allowed_ids & fav_set)
+            if tag_ids is not None:
+                allowed_ids = set(tag_ids) if allowed_ids is None else (allowed_ids & tag_ids)
             if parsed.person_ids:
                 parsed_ids: Optional[set[int]] = None
                 for pid_person in parsed.person_ids:
@@ -2635,6 +2852,8 @@ class PhotoIndexer:
             "match_pct": item.get("match_pct"),
             "people": item.get("people", []),
             "flaw": item.get("flaw"),
+            "is_favorite": bool(item.get("is_favorite", False)),
+            "tags": list(item.get("tags", ())),
         }
 
     def _ensure_similar_clusters_locked(self) -> list[dict[str, Any]]:
@@ -2671,10 +2890,18 @@ class PhotoIndexer:
         groups: list[dict[str, Any]] = []
         chunk = 128
         cluster_seq = 0
+        large_library = n > 12000
 
         for start in range(0, n, chunk):
             end = min(n, start + chunk)
-            sims_block = mat[start:end] @ mat.T
+            if large_library:
+                # Sliding chronological window avoids O(n^2) stalls on 50k-100k photo libraries.
+                w0 = max(0, start - 500)
+                w1 = min(n, end + 500)
+                sims_block = mat[start:end] @ mat[w0:w1].T
+            else:
+                w0 = 0
+                sims_block = mat[start:end] @ mat.T
             for local_r in range(end - start):
                 anchor = start + local_r
                 if used[anchor]:
@@ -2688,11 +2915,11 @@ class PhotoIndexer:
                 anchor_ts = ts_arr[anchor]
                 anchor_folder = folders[anchor]
                 max_sim = 0.0
-                for c_raw in cand_idxs:
-                    c = int(c_raw)
+                for c_local in cand_idxs:
+                    c = w0 + int(c_local)
                     if c == anchor or used[c]:
                         continue
-                    sim_val = float(row_sims[c])
+                    sim_val = float(row_sims[int(c_local)])
                     is_dup = sim_val >= 0.935
                     is_burst = (
                         not is_dup

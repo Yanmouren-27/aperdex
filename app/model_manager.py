@@ -1,0 +1,260 @@
+"""On-demand capability pack manager for lightweight installers & modular local models."""
+
+from __future__ import annotations
+
+import shutil
+import threading
+import urllib.request
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Optional
+
+from app.npu_engine import MODELS_DIR, USER_MODELS_DIR, resolve_model_path, writable_models_dir
+
+GITHUB_MODELS_TAG = "v1.3.0"
+GITHUB_MODELS_BASE = f"https://github.com/Yanmouren-27/aperdex/releases/download/{GITHUB_MODELS_TAG}"
+
+PACK_SPECS: dict[str, dict[str, Any]] = {
+    "core": {
+        "id": "core",
+        "required": True,
+        "size_mb": 385,
+        "name_zh": "核心搜图与视频画面",
+        "name_en": "Core Search & Video Scenes",
+        "desc_zh": "本地自然语言搜图、以图找相似、相似分组及视频画面搜索（必需）。",
+        "desc_en": "Offline text-to-photo search, similarity lookup, groups, and video search.",
+        "files": ["vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"],
+        "archive_urls": [
+            f"{GITHUB_MODELS_BASE}/aperdex-core-models.zip",
+            "https://gh-proxy.com/https://github.com/Yanmouren-27/aperdex/releases/download/"
+            f"{GITHUB_MODELS_TAG}/aperdex-core-models.zip",
+        ],
+    },
+    "faces": {
+        "id": "faces",
+        "required": False,
+        "size_mb": 115,
+        "name_zh": "人物面孔与合照图谱",
+        "name_en": "People, Faces & Graph",
+        "desc_zh": "自动人脸归类、按人物名搜图、疑似同一人合并及合照关系图谱（可选）。",
+        "desc_en": "Local face clustering, named people search, merge suggestions, and graph.",
+        "files": ["face_det_yunet.onnx", "face_rec_arcface.onnx", "face_landmark_106.onnx"],
+        "downloads": [
+            (
+                "face_det_yunet.onnx",
+                "opencv/face_detection_yunet",
+                "face_detection_yunet_2023mar.onnx",
+            ),
+            ("face_rec_arcface.onnx", "immich-app/buffalo_l", "recognition/model.onnx"),
+            ("face_landmark_106.onnx", "public-data/insightface", "models/buffalo_l/2d106det.onnx"),
+        ],
+    },
+    "ocr": {
+        "id": "ocr",
+        "required": False,
+        "size_mb": 16,
+        "name_zh": "画面文字识别",
+        "name_en": "In-Image Text Recognition",
+        "desc_zh": "识别截图、票据、聊天记录与招牌里的中英文文字（可选，仅 16 MB）。",
+        "desc_en": "Extracts Chinese and English text from screenshots, receipts, and signs.",
+        "files": ["ocr_det_v4.onnx", "ocr_rec_v4.onnx"],
+        "downloads": [
+            ("ocr_det_v4.onnx", "SWHL/RapidOCR", "PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"),
+            ("ocr_rec_v4.onnx", "SWHL/RapidOCR", "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"),
+        ],
+    },
+}
+
+
+class ModelManager:
+    """Inspect, download with progress, and remove optional local capability packs."""
+
+    def __init__(self, target_dir: Optional[Path] = None) -> None:
+        self._explicit_dir = Path(target_dir) if target_dir is not None else None
+        self._lock = threading.Lock()
+        self._state: dict[str, dict[str, Any]] = {
+            pid: {"downloading": False, "progress_pct": 0.0, "error": ""}
+            for pid in PACK_SPECS
+        }
+
+    def _dest_dir(self) -> Path:
+        if self._explicit_dir is not None:
+            return self._explicit_dir
+        return writable_models_dir()
+
+    def _find_file(self, filename: str) -> Path:
+        if self._explicit_dir is not None:
+            return self._explicit_dir / filename
+        return resolve_model_path(filename)
+
+    def is_pack_installed(self, pack_id: str) -> bool:
+        spec = PACK_SPECS.get(pack_id)
+        if not spec:
+            return False
+        for fname in spec["files"]:
+            p = self._find_file(fname)
+            if not p.exists() or p.stat().st_size <= 0:
+                return False
+        return True
+
+    def is_core_ready(self) -> bool:
+        return self.is_pack_installed("core")
+
+    def list_packs(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            snap = {k: dict(v) for k, v in self._state.items()}
+        for pid, spec in PACK_SPECS.items():
+            installed = self.is_pack_installed(pid)
+            st = snap[pid]
+            out.append(
+                {
+                    "id": pid,
+                    "required": bool(spec["required"]),
+                    "size_mb": int(spec["size_mb"]),
+                    "name_zh": spec["name_zh"],
+                    "name_en": spec["name_en"],
+                    "desc_zh": spec["desc_zh"],
+                    "desc_en": spec["desc_en"],
+                    "installed": installed,
+                    "downloading": bool(st["downloading"]),
+                    "progress_pct": 100.0 if installed else float(st["progress_pct"]),
+                    "error": st["error"],
+                }
+            )
+        return out
+
+    @staticmethod
+    def _stream_download(
+        urls: list[str], dest: Path, progress_cb: Callable[[float], None]
+    ) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".tmp")
+        last_err: Optional[Exception] = None
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Aperdex/1.3"})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    done = 0
+                    with open(tmp, "wb") as f:
+                        while True:
+                            chunk = resp.read(256 * 1024)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            done += len(chunk)
+                            if total > 0:
+                                progress_cb(min(0.99, done / total))
+                if tmp.exists() and tmp.stat().st_size > 10_000:
+                    tmp.replace(dest)
+                    return
+            except Exception as exc:
+                last_err = exc
+            finally:
+                tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Download failed ({last_err or 'network error'})")
+
+    def _run_download(
+        self, pack_id: str, on_complete: Optional[Callable[[str], None]] = None
+    ) -> None:
+        spec = PACK_SPECS[pack_id]
+        dest_dir = self._dest_dir()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        def set_prog(pct: float) -> None:
+            with self._lock:
+                self._state[pack_id]["progress_pct"] = round(max(0.0, min(99.5, pct)), 1)
+
+        try:
+            if pack_id == "core":
+                zip_dest = dest_dir / "aperdex-core-models.zip"
+                self._stream_download(
+                    list(spec["archive_urls"]),
+                    zip_dest,
+                    lambda frac: set_prog(frac * 92.0),
+                )
+                set_prog(94.0)
+                with zipfile.ZipFile(zip_dest, "r") as zf:
+                    for member in zf.namelist():
+                        base = Path(member).name
+                        if not base or member.endswith("/"):
+                            continue
+                        if base.endswith((".onnx", ".onnx.data", ".json")):
+                            tmp = dest_dir / f"{base}.tmp"
+                            with zf.open(member) as src, open(tmp, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
+                            tmp.replace(dest_dir / base)
+                zip_dest.unlink(missing_ok=True)
+            else:
+                downloads = list(spec["downloads"])
+                n = len(downloads)
+                for i, (local_name, repo_id, remote_path) in enumerate(downloads):
+                    target = dest_dir / local_name
+                    if target.exists() and target.stat().st_size > 50_000:
+                        set_prog(((i + 1) / n) * 100.0)
+                        continue
+                    urls = [
+                        f"https://hf-mirror.com/{repo_id}/resolve/main/{remote_path}",
+                        f"https://huggingface.co/{repo_id}/resolve/main/{remote_path}",
+                    ]
+                    self._stream_download(
+                        urls,
+                        target,
+                        lambda frac, idx=i: set_prog(((idx + frac) / n) * 100.0),
+                    )
+            with self._lock:
+                self._state[pack_id]["downloading"] = False
+                self._state[pack_id]["progress_pct"] = 100.0
+                self._state[pack_id]["error"] = ""
+            if on_complete is not None:
+                on_complete(pack_id)
+        except Exception as exc:
+            with self._lock:
+                self._state[pack_id]["downloading"] = False
+                self._state[pack_id]["error"] = str(exc)
+
+    def start_download(
+        self, pack_id: str, on_complete: Optional[Callable[[str], None]] = None
+    ) -> bool:
+        if pack_id not in PACK_SPECS:
+            raise ValueError(f"Unknown pack: {pack_id}")
+        with self._lock:
+            if self._state[pack_id]["downloading"]:
+                return False
+            self._state[pack_id]["downloading"] = True
+            self._state[pack_id]["progress_pct"] = 1.0
+            self._state[pack_id]["error"] = ""
+        threading.Thread(
+            target=self._run_download,
+            args=(pack_id, on_complete),
+            daemon=True,
+        ).start()
+        return True
+
+    def remove_pack(self, pack_id: str) -> bool:
+        spec = PACK_SPECS.get(pack_id)
+        if not spec:
+            raise ValueError(f"Unknown pack: {pack_id}")
+        if spec["required"]:
+            raise ValueError("Core pack cannot be removed")
+        with self._lock:
+            if self._state[pack_id]["downloading"]:
+                raise ValueError("Pack is currently downloading")
+            self._state[pack_id]["progress_pct"] = 0.0
+            self._state[pack_id]["error"] = ""
+
+        dirs = (
+            [self._explicit_dir]
+            if self._explicit_dir is not None
+            else [USER_MODELS_DIR, MODELS_DIR]
+        )
+        removed = False
+        for fname in spec["files"]:
+            for d in dirs:
+                for candidate in (d / fname, d / f"{fname}.data"):
+                    if candidate.exists():
+                        candidate.unlink(missing_ok=True)
+                        removed = True
+        return removed

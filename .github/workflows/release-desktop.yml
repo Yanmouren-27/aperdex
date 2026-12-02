@@ -8,10 +8,10 @@ on:
         required: true
         default: "v1.3.0"
       include_models:
-        description: "Bundle ONNX models inside installers (recommended)"
+        description: "Bundle ONNX models inside installers (uncheck for slim installer)"
         type: boolean
         required: false
-        default: true
+        default: false
 
 permissions:
   contents: write
@@ -48,6 +48,21 @@ jobs:
           python scripts/export_model.py
           python scripts/download_aux_models.py
 
+      - name: Package core models zip for slim installer downloads
+        if: inputs.include_models && matrix.platform == 'win'
+        shell: python
+        run: |
+          import zipfile
+          from pathlib import Path
+          dist = Path("dist")
+          dist.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(dist / "aperdex-core-models.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for name in ("vision_encoder.onnx", "text_encoder.onnx", "tokenizer.json"):
+                  for cand in (name, f"{name}.data"):
+                      p = Path("models") / cand
+                      if p.exists():
+                          zf.write(p, f"models/{cand}")
+
       - name: Stage standalone Python backend bundle
         shell: bash
         run: |
@@ -83,6 +98,7 @@ jobs:
             desktop/dist/*.exe
             desktop/dist/*.dmg
             desktop/dist/*-mac.zip
+            dist/aperdex-core-models.zip
 
       - name: Attach installers to GitHub Release if present
         env:
@@ -90,7 +106,7 @@ jobs:
         shell: bash
         run: |
           if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
-            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip; do
+            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip dist/aperdex-core-models.zip; do
               [ -e "$f" ] && gh release upload "${{ inputs.version }}" "$f" --clobber
             done
           else

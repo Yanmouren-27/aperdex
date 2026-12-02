@@ -16,6 +16,7 @@ from app.npu_engine import (
     _setup_runtime_dlls,
     coreml_provider_options,
     npu_artifacts_present,
+    resolve_model_path,
     select_dml_adapter,
 )
 from app.npu_telemetry import NpuTelemetry
@@ -94,13 +95,19 @@ class FaceAnalyzer:
 
     def __init__(
         self,
-        models_dir: Path = MODELS_DIR,
+        models_dir: Optional[Path] = None,
         dml_device_id: Optional[int] = None,
         force_cpu: bool = False,
     ) -> None:
-        det_path = models_dir / "face_det_yunet.onnx"
-        rec_path = models_dir / "face_rec_arcface.onnx"
-        lm_path = models_dir / "face_landmark_106.onnx"
+        if models_dir is None or Path(models_dir) == MODELS_DIR:
+            det_path = resolve_model_path("face_det_yunet.onnx")
+            rec_path = resolve_model_path("face_rec_arcface.onnx")
+            lm_path = resolve_model_path("face_landmark_106.onnx")
+        else:
+            base = Path(models_dir)
+            det_path = base / "face_det_yunet.onnx"
+            rec_path = base / "face_rec_arcface.onnx"
+            lm_path = base / "face_landmark_106.onnx"
         for req in (det_path, rec_path, lm_path):
             if not req.exists():
                 raise FileNotFoundError(

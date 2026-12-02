@@ -27,7 +27,26 @@ from app.search_query import build_query_prompts
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 DATA_DIR = Path(os.environ.get("APERDEX_DATA_DIR") or (ROOT_DIR / "data"))
+USER_MODELS_DIR = DATA_DIR / "models"
 NPU_CACHE_DIR = DATA_DIR / "npu_cache"
+
+
+def resolve_model_path(filename: str) -> Path:
+    """Resolve model artifact path, checking writable user models dir before bundled models."""
+    user_candidate = USER_MODELS_DIR / filename
+    if user_candidate.exists():
+        return user_candidate
+    bundled = MODELS_DIR / filename
+    if bundled.exists():
+        return bundled
+    return user_candidate if os.environ.get("APERDEX_DATA_DIR", "").strip() else bundled
+
+
+def writable_models_dir() -> Path:
+    """Return writable directory for on-demand downloaded capability pack weights."""
+    if os.environ.get("APERDEX_DATA_DIR", "").strip():
+        return USER_MODELS_DIR
+    return MODELS_DIR
 NPU_PY = ROOT_DIR / ".npu-py313" / "python.exe"
 XRT_PYXRT = ROOT_DIR / ".xrt-sdk" / "xrt" / "python" / "pyxrt.pyd"
 NPU_WORKER_SCRIPT = Path(__file__).resolve().parent / "npu_xrt_worker.py"
@@ -482,12 +501,12 @@ class NpuClipEngine:
         self.accel_mode = "cpu_fallback"
         self.accel_label = "处理器模式"
 
-        vision_path = MODELS_DIR / "vision_encoder.onnx"
-        text_path = MODELS_DIR / "text_encoder.onnx"
-        tok_path = MODELS_DIR / "tokenizer.json"
+        vision_path = resolve_model_path("vision_encoder.onnx")
+        text_path = resolve_model_path("text_encoder.onnx")
+        tok_path = resolve_model_path("tokenizer.json")
         if not vision_path.exists() or not text_path.exists() or not tok_path.exists():
             raise FileNotFoundError(
-                f"Model artifacts missing in {MODELS_DIR}; run scripts/export_model.py first."
+                "Core search models are missing; download the core pack first."
             )
 
         self.tokenizer = Tokenizer.from_file(str(tok_path))

@@ -7,7 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- **Folder removal & index lifecycle maintenance**: remove indexed folders cleanly (`×` on folder pills with non-destructive confirmation) and prune orphaned photos, videos, face crops, empty people clusters, similar groups, and thumbnails automatically.
+- **On-demand capability packs & slim desktop readiness (`能力包`)**: `ModelManager` separates core search (`~385 MB`), faces/graph (`~115 MB`), and OCR (`~16 MB`) packs with live streaming progress, mirror fallback, and safe slim startup when optional/core weights aren't bundled yet.
+- **Background folder auto-watch**: pure-Python stdlib `FolderWatcher` silently detects newly added or modified photos/videos with two-tick debounce and runs incremental indexing automatically (toggleable in settings).
+- **One-click English / Chinese UI (`EN / 中文`)**: localized interface, quick search chips, graph toolbar, curation bar, and pack manager in `app/static/i18n.js`.
+- **Curation & library workflow (`v1.4.0` baseline)**: photo favorites (`★ 收藏`), custom tags (`#标签`) with Lightbox editing and filter pills, multi-select batch actions (favorite, tag, collision-safe original export), and safe cross-platform OS Recycle Bin / Trash removal (`移入回收站`, never permanent unlink).
+- **Large-library scaling**: SQLite memory-mapped read pragmas, `photo_favorites` / `photo_tags` composite indexes, streamed pre-allocated NumPy matrix loading inside `reload_memory_index()`, and windowed similar-group clustering for 50k–100k+ photo libraries.
+- **Folder removal & index lifecycle maintenance**: remove indexed folders cleanly (`×` on folder pills with non-destructive confirmation) and prune orphaned photos, videos, face crops, empty people clusters, similar groups, favorites, tags, and thumbnails automatically.
 - **Infinite scroll pagination**: incremental `IntersectionObserver` loading across Photos, People, Co-occurrence photos, Videos, Flaws, and Similar Groups.
 - **Near-duplicate photo grouping (`相似分组`) & search folding (`折叠相似`)**: surface ultra-similar / burst shots grouped together with automatic sharpest-frame recommendation and one-click `"忽略此提醒"`, plus a `"折叠相似"` toggle that collapses redundant similar hits during browse and search with an in-lightbox sibling filmstrip.
 - **People co-occurrence graph & merge workflows**: spacious multi-component interactive relationship graph (`关系图谱`) built from group photos with pan/zoom (`适应画布`), smooth avatar node dragging, hover focus isolation, minimum shared-photo threshold filtering, and click-edge shared photo drilldown (`共同合照`), plus `"疑似同一人"` suggestions and manual batch person merging persisted across re-clustering.

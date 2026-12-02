@@ -158,7 +158,8 @@ Never. Aperdex treats source folders as strictly read-only. Thumbnails, cropped 
 ## Roadmap
 
 - [x] **macOS (Apple Silicon)** CoreML acceleration, Finder integration, HEIC support & portable packaging
-- [ ] One-click **English / Chinese UI language toggle** in the web interface
+- [x] One-click **English / Chinese UI language toggle** in the web interface
+- [x] **Background folder auto-watch**, **on-demand capability packs**, and **favorites / custom tags / batch export / OS Trash curation**
 - [ ] Signed Windows installer (`.exe` / Winget manifest) to reduce SmartScreen friction
 - [ ] Optional higher-accuracy retrieval model preset (`SigLIP 2`)
 

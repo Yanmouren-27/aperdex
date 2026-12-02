@@ -21,6 +21,14 @@
   ];
 
   const desktopBridge = window.aperdexDesktop || null;
+  const i18n = window.AperdexI18n || {
+    PHOTO_CHIPS: { zh: PHOTO_CHIPS, en: PHOTO_CHIPS },
+    VIDEO_CHIPS: { zh: VIDEO_CHIPS, en: VIDEO_CHIPS },
+    getLang: () => "zh",
+    toggleLang: () => "zh",
+    t: (k) => k,
+    applyDom: () => {},
+  };
 
   const state = {
     tab: "photos",
@@ -39,6 +47,15 @@
     aspect: localStorage.getItem("photoAspect") || "natural",
     density: localStorage.getItem("photoDensity") || "comfortable",
     foldSimilar: localStorage.getItem("aperdex.foldSimilar") === "1",
+    favoritesOnly: false,
+    activeTag: "",
+    tagsCache: [],
+    totalFavorites: 0,
+    selectMode: false,
+    selectedPhotoIds: [],
+    packsCache: [],
+    autoWatchEnabled: true,
+    onboardingPrompted: false,
     items: [],
     similarGroups: [],
     lightboxIndex: -1,
@@ -78,6 +95,8 @@
     benchmarkLabel: document.getElementById("benchmarkLabel"),
     btnAddFolder: document.getElementById("btnAddFolder"),
     btnReindex: document.getElementById("btnReindex"),
+    btnPacks: document.getElementById("btnPacks"),
+    btnLang: document.getElementById("btnLang"),
     btnTheme: document.getElementById("btnTheme"),
     themeIconSun: document.getElementById("themeIconSun"),
     themeIconMoon: document.getElementById("themeIconMoon"),
@@ -147,6 +166,19 @@
     controlsBar: document.getElementById("controlsBar"),
     albumPills: document.getElementById("albumPills"),
     resultStats: document.getElementById("resultStats"),
+    btnFilterFavs: document.getElementById("btnFilterFavs"),
+    favFilterCount: document.getElementById("favFilterCount"),
+    tagPills: document.getElementById("tagPills"),
+    btnSelectMode: document.getElementById("btnSelectMode"),
+    batchActionBar: document.getElementById("batchActionBar"),
+    batchCountLabel: document.getElementById("batchCountLabel"),
+    btnBatchSelectAll: document.getElementById("btnBatchSelectAll"),
+    btnBatchClear: document.getElementById("btnBatchClear"),
+    btnBatchFav: document.getElementById("btnBatchFav"),
+    batchTagInput: document.getElementById("batchTagInput"),
+    btnBatchTag: document.getElementById("btnBatchTag"),
+    btnBatchExport: document.getElementById("btnBatchExport"),
+    btnBatchTrash: document.getElementById("btnBatchTrash"),
     btnFoldSimilar: document.getElementById("btnFoldSimilar"),
     btnShuffle: document.getElementById("btnShuffle"),
     aspectGroup: document.getElementById("aspectGroup"),
@@ -190,12 +222,21 @@
     lbPath: document.getElementById("lbPath"),
     lbPeopleBlock: document.getElementById("lbPeopleBlock"),
     lbPeopleChips: document.getElementById("lbPeopleChips"),
+    lbTagsBlock: document.getElementById("lbTagsBlock"),
+    lbTagsChips: document.getElementById("lbTagsChips"),
+    lbTagInput: document.getElementById("lbTagInput"),
     lbFlawBox: document.getElementById("lbFlawBox"),
     lbFlawText: document.getElementById("lbFlawText"),
+    btnLbFavorite: document.getElementById("btnLbFavorite"),
     btnLbSimilar: document.getElementById("btnLbSimilar"),
     btnLbDismissFlaw: document.getElementById("btnLbDismissFlaw"),
     btnLbReveal: document.getElementById("btnLbReveal"),
     btnLbCopyPath: document.getElementById("btnLbCopyPath"),
+    btnLbTrash: document.getElementById("btnLbTrash"),
+    packsModal: document.getElementById("packsModal"),
+    btnClosePacks: document.getElementById("btnClosePacks"),
+    toggleAutoWatch: document.getElementById("toggleAutoWatch"),
+    packsList: document.getElementById("packsList"),
     toast: document.getElementById("toast"),
   };
 
@@ -279,7 +320,9 @@
   }
 
   function renderQuickChips() {
-    const list = state.tab === "videos" ? VIDEO_CHIPS : PHOTO_CHIPS;
+    const lang = i18n.getLang();
+    const map = state.tab === "videos" ? i18n.VIDEO_CHIPS : i18n.PHOTO_CHIPS;
+    const list = map[lang] || (state.tab === "videos" ? VIDEO_CHIPS : PHOTO_CHIPS);
     const frag = document.createDocumentFragment();
     for (const label of list) {
       const btn = document.createElement("button");
@@ -290,6 +333,63 @@
       frag.appendChild(btn);
     }
     el.quickChips.replaceChildren(frag);
+  }
+
+  function renderTagPills() {
+    if (!el.tagPills) return;
+    const tags = state.tagsCache || [];
+    if (tags.length === 0 || state.tab !== "photos") {
+      el.tagPills.classList.add("hidden");
+      el.tagPills.replaceChildren();
+      return;
+    }
+    el.tagPills.classList.remove("hidden");
+    const frag = document.createDocumentFragment();
+    for (const item of tags.slice(0, 8)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `tag-filter-pill ${state.activeTag === item.tag ? "active" : ""}`;
+      const nm = document.createElement("span");
+      nm.textContent = `#${item.tag}`;
+      const cnt = document.createElement("span");
+      cnt.className = "album-count";
+      cnt.textContent = formatNumber(item.count);
+      btn.append(nm, cnt);
+      btn.addEventListener("click", () => {
+        state.activeTag = state.activeTag === item.tag ? "" : item.tag;
+        refreshView();
+      });
+      frag.appendChild(btn);
+    }
+    el.tagPills.replaceChildren(frag);
+  }
+
+  function updateBatchBarUI() {
+    if (!el.batchActionBar) return;
+    const showBatch =
+      state.selectMode &&
+      state.tab !== "videos" &&
+      !(state.tab === "people" && !state.personId && !state.coPair);
+    el.batchActionBar.classList.toggle("hidden", !showBatch);
+    const cnt = state.selectedPhotoIds.length;
+    el.batchCountLabel.textContent =
+      i18n.getLang() === "en" ? `${cnt} selected` : `已选 ${cnt} 张`;
+    el.btnBatchFav.disabled = cnt === 0;
+    el.btnBatchTag.disabled = cnt === 0;
+    el.btnBatchExport.disabled = cnt === 0;
+    el.btnBatchTrash.disabled = cnt === 0;
+
+    const selSet = new Set(state.selectedPhotoIds);
+    el.gallery.querySelectorAll(".photo-card[data-pid]").forEach((card) => {
+      const pid = Number(card.dataset.pid || 0);
+      const isSel = state.selectMode && selSet.has(pid);
+      card.classList.toggle("is-selected", isSel);
+      const chk = card.querySelector(".card-select-check");
+      if (chk) {
+        chk.classList.toggle("hidden", !state.selectMode);
+        chk.textContent = isSel ? "✓" : "";
+      }
+    });
   }
 
   function confirmRemoveFolder(folderObj) {
@@ -404,6 +504,23 @@
     el.btnFoldSimilar.classList.toggle("hidden", !showFoldToggle || Boolean(state.similarId));
     el.btnFoldSimilar.classList.toggle("active", state.foldSimilar);
     el.btnFoldSimilar.setAttribute("aria-pressed", state.foldSimilar ? "true" : "false");
+
+    const showCurationTools = state.tab === "photos" && !state.similarId;
+    if (el.btnFilterFavs) {
+      el.btnFilterFavs.classList.toggle("hidden", !showCurationTools);
+      el.btnFilterFavs.classList.toggle("active", state.favoritesOnly);
+      el.btnFilterFavs.setAttribute("aria-pressed", state.favoritesOnly ? "true" : "false");
+    }
+    const canMultiSelect = state.tab !== "videos" && !isPeopleOverview;
+    if (el.btnSelectMode) {
+      el.btnSelectMode.classList.toggle("hidden", !canMultiSelect);
+      el.btnSelectMode.classList.toggle("active", state.selectMode);
+      el.btnSelectMode.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
+      el.btnSelectMode.textContent = i18n.t(
+        state.selectMode ? "btnSelectModeExit" : "btnSelectMode"
+      );
+    }
+
     el.btnShuffle.classList.toggle("hidden", state.tab !== "photos" || Boolean(state.query) || Boolean(state.similarId));
 
     if (!isPeopleOverview) {
@@ -427,17 +544,17 @@
     }
 
     if (state.tab === "videos") {
-      el.searchInput.placeholder =
-        "输入你想找的视频片段画面，例如：城市街景、夜晚灯光、海边日落…";
+      el.searchInput.placeholder = i18n.t("searchPlaceholderVideo");
     } else if (state.tab === "people" && state.personId) {
-      el.searchInput.placeholder = "在这个人物的照片里搜画面，例如：舞台、海边、合照…";
+      el.searchInput.placeholder = i18n.t("searchPlaceholderPerson");
     } else {
-      el.searchInput.placeholder =
-        "输入你想找的画面内容，例如：城市街景、夜晚灯光、海边日落、人物合影…";
+      el.searchInput.placeholder = i18n.t("searchPlaceholderPhoto");
     }
 
     renderQuickChips();
     renderAlbums();
+    renderTagPills();
+    updateBatchBarUI();
   }
 
   function updateMergeBarUI() {
@@ -1359,8 +1476,12 @@
 
   function buildPhotoCard(p, idx, { isVideos = false, isGroupCard = false } = {}) {
     const card = document.createElement("article");
-    card.className = "photo-card";
+    const isSel = !isVideos && state.selectMode && state.selectedPhotoIds.includes(p.id);
+    card.className = `photo-card ${isSel ? "is-selected" : ""}`;
     card.tabIndex = 0;
+    if (!isVideos) {
+      card.dataset.pid = String(p.id);
+    }
 
     const img = document.createElement("img");
     img.loading = idx < 12 ? "eager" : "lazy";
@@ -1477,11 +1598,41 @@
     });
     btns.appendChild(revBtn);
 
+    if (!isVideos) {
+      const selChk = document.createElement("span");
+      selChk.className = `card-select-check ${state.selectMode ? "" : "hidden"}`;
+      selChk.textContent = state.selectedPhotoIds.includes(p.id) ? "✓" : "";
+      card.appendChild(selChk);
+
+      if (!isGroupCard) {
+        const starBtn = document.createElement("button");
+        starBtn.type = "button";
+        starBtn.className = `card-star-btn ${p.is_favorite ? "active" : ""}`;
+        starBtn.title = p.is_favorite ? "取消收藏" : "收藏照片";
+        starBtn.textContent = p.is_favorite ? "★" : "☆";
+        starBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          toggleFavoritePhoto(p, !Boolean(p.is_favorite), starBtn);
+        });
+        card.appendChild(starBtn);
+      }
+    }
+
     overlay.append(info, btns);
     card.appendChild(overlay);
 
     if (!isGroupCard) {
-      card.addEventListener("click", () => openLightbox(idx));
+      card.addEventListener("click", () => {
+        if (!isVideos && state.selectMode) {
+          const exists = state.selectedPhotoIds.includes(p.id);
+          state.selectedPhotoIds = exists
+            ? state.selectedPhotoIds.filter((id) => id !== p.id)
+            : [...state.selectedPhotoIds, p.id];
+          updateBatchBarUI();
+          return;
+        }
+        openLightbox(idx);
+      });
       card.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           ev.preventDefault();
@@ -1865,6 +2016,8 @@
       });
       if (state.folder) params.set("folder", state.folder);
       if (state.foldSimilar) params.set("fold_similar", "1");
+      if (state.favoritesOnly) params.set("favorites_only", "1");
+      if (state.activeTag) params.set("tag", state.activeTag);
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
       renderGallery(data.results || [], false, append);
@@ -2118,6 +2271,36 @@
       el.btnLbDismissFlaw.classList.add("hidden");
     }
 
+    if (el.btnLbFavorite) {
+      el.btnLbFavorite.classList.remove("hidden");
+      el.btnLbFavorite.textContent = i18n.t(
+        photo.is_favorite ? "btnLbFavoriteOn" : "btnLbFavoriteOff"
+      );
+      el.btnLbFavorite.classList.toggle("active", Boolean(photo.is_favorite));
+    }
+    if (el.btnLbTrash) {
+      el.btnLbTrash.classList.remove("hidden");
+    }
+    if (el.lbTagsBlock && el.lbTagsChips) {
+      el.lbTagsBlock.classList.remove("hidden");
+      const tFrag = document.createDocumentFragment();
+      for (const tag of photo.tags || []) {
+        const chip = document.createElement("span");
+        chip.className = "lb-tag-chip";
+        const span = document.createElement("span");
+        span.textContent = `#${tag}`;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "lb-tag-remove";
+        rm.textContent = "×";
+        rm.title = "移除标签";
+        rm.addEventListener("click", () => updateTagsForPhotos([photo.id], [], [tag], photo));
+        chip.append(span, rm);
+        tFrag.appendChild(chip);
+      }
+      el.lbTagsChips.replaceChildren(tFrag);
+    }
+
     el.lbStackStrip.querySelectorAll(".stack-thumb-btn").forEach((b) => {
       b.classList.toggle("active", Number(b.dataset.pid || 0) === photo.id);
     });
@@ -2181,6 +2364,9 @@
       el.lbDuration.textContent = formatDuration(item.duration_sec);
       el.btnLbSimilar.classList.add("hidden");
       el.btnLbDismissFlaw.classList.add("hidden");
+      el.btnLbFavorite?.classList.add("hidden");
+      el.btnLbTrash?.classList.add("hidden");
+      el.lbTagsBlock?.classList.add("hidden");
       el.lbPeopleBlock.classList.add("hidden");
       el.lbFlawBox.classList.add("hidden");
 
@@ -2230,6 +2416,254 @@
     if (state.items.length === 0) return;
     const next = (state.lightboxIndex + delta + state.items.length) % state.items.length;
     openLightbox(next);
+  }
+
+  async function toggleFavoritePhoto(photo, nextFav, btnEl = null) {
+    try {
+      const res = await apiJson("/api/photos/favorite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: [photo.id], favorite: nextFav }),
+      });
+      photo.is_favorite = nextFav;
+      if (btnEl) {
+        btnEl.classList.toggle("active", nextFav);
+        btnEl.textContent = nextFav ? "★" : "☆";
+      }
+      if (state.lightboxActivePhoto && state.lightboxActivePhoto.id === photo.id && el.btnLbFavorite) {
+        el.btnLbFavorite.textContent = i18n.t(
+          nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff"
+        );
+      }
+      state.totalFavorites = Number(res.total_favorites || 0);
+      if (el.favFilterCount) {
+        el.favFilterCount.textContent = formatNumber(state.totalFavorites);
+        el.favFilterCount.classList.toggle("hidden", state.totalFavorites === 0);
+      }
+      if (state.favoritesOnly && !nextFav) {
+        refreshView();
+      }
+      showToast(nextFav ? "已加入收藏" : "已取消收藏");
+    } catch (err) {
+      showToast(err.message || "更新收藏失败");
+    }
+  }
+
+  async function setFavoritesBatch(photoIds, nextFav) {
+    if (!photoIds || photoIds.length === 0) return;
+    try {
+      const res = await apiJson("/api/photos/favorite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds, favorite: nextFav }),
+      });
+      const idSet = new Set(photoIds);
+      for (const it of state.items) {
+        if (idSet.has(it.id)) it.is_favorite = nextFav;
+      }
+      state.totalFavorites = Number(res.total_favorites || 0);
+      showToast(`已收藏 ${photoIds.length} 张照片`);
+      await Promise.all([pollStatus(), refreshView()]);
+    } catch (err) {
+      showToast(err.message || "批量收藏失败");
+    }
+  }
+
+  async function updateTagsForPhotos(photoIds, addTags, removeTags, activePhotoObj = null) {
+    if (!photoIds || photoIds.length === 0) return;
+    try {
+      const res = await apiJson("/api/photos/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds, add_tags: addTags, remove_tags: removeTags }),
+      });
+      state.tagsCache = res.tags || [];
+      renderTagPills();
+
+      const idSet = new Set(photoIds);
+      const patchTags = (obj) => {
+        if (!obj || !idSet.has(obj.id)) return;
+        let cur = [...(obj.tags || [])];
+        for (const r of removeTags) cur = cur.filter((x) => x !== r);
+        for (const a of addTags) {
+          if (a && !cur.includes(a)) cur.push(a);
+        }
+        obj.tags = cur;
+      };
+      state.items.forEach(patchTags);
+      if (activePhotoObj) {
+        patchTags(activePhotoObj);
+        if (!el.lightbox.classList.contains("hidden")) {
+          showLightboxPhoto(activePhotoObj, lightboxToken);
+        }
+      }
+      showToast(addTags.length ? `已添加标签 #${addTags.join(" #")}` : "已更新标签");
+    } catch (err) {
+      showToast(err.message || "更新标签失败");
+    }
+  }
+
+  async function exportSelectedPhotos(photoIds) {
+    if (!photoIds || photoIds.length === 0) return;
+    try {
+      let destDir = null;
+      if (desktopBridge && typeof desktopBridge.pickFolder === "function") {
+        destDir = await desktopBridge.pickFolder();
+        if (!destDir) return;
+      }
+      const res = await apiJson("/api/photos/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds, dest_dir: destDir }),
+      });
+      if (res.cancelled) return;
+      showToast(`已导出 ${res.exported} 张照片到「${res.dest_dir}」`);
+    } catch (err) {
+      showToast(err.message || "导出失败");
+    }
+  }
+
+  function trashPhotosWithConfirm(photoIds) {
+    if (!photoIds || photoIds.length === 0) return;
+    openConfirmDialog(
+      i18n.t("trashConfirmTitle", { n: photoIds.length }),
+      i18n.t("trashConfirmDesc"),
+      i18n.t("trashConfirmOk"),
+      async () => {
+        try {
+          const res = await apiJson("/api/photos/trash", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ photo_ids: photoIds }),
+          });
+          state.selectedPhotoIds = state.selectedPhotoIds.filter((id) => !photoIds.includes(id));
+          if (!el.lightbox.classList.contains("hidden")) {
+            closeLightbox();
+          }
+          showToast(`已将 ${res.trashed} 个原文件安全移入系统回收站`);
+          await Promise.all([pollStatus(), refreshView()]);
+        } catch (err) {
+          showToast(err.message || "移入回收站失败");
+        }
+      }
+    );
+  }
+
+  function renderPacksModal() {
+    if (!el.packsList) return;
+    const lang = i18n.getLang();
+    if (el.toggleAutoWatch) {
+      el.toggleAutoWatch.checked = Boolean(state.autoWatchEnabled);
+    }
+    const frag = document.createDocumentFragment();
+    for (const pk of state.packsCache || []) {
+      const card = document.createElement("div");
+      card.className = "pack-card";
+
+      const top = document.createElement("div");
+      top.className = "pack-card-top";
+
+      const meta = document.createElement("div");
+      meta.className = "pack-meta";
+      const titleRow = document.createElement("div");
+      titleRow.className = "pack-title-row";
+      const nm = document.createElement("span");
+      nm.className = "pack-name";
+      nm.textContent = lang === "en" ? pk.name_en : pk.name_zh;
+      const sizeBadge = document.createElement("span");
+      sizeBadge.className = "pack-badge";
+      sizeBadge.textContent = `${pk.size_mb} MB`;
+      const reqBadge = document.createElement("span");
+      reqBadge.className = `pack-badge ${pk.installed ? "ok" : ""}`;
+      reqBadge.textContent = pk.installed
+        ? i18n.t("packInstalled")
+        : pk.required
+          ? i18n.t("packRequired")
+          : i18n.t("packOptional");
+      titleRow.append(nm, sizeBadge, reqBadge);
+
+      const desc = document.createElement("span");
+      desc.className = "pack-desc";
+      desc.textContent = lang === "en" ? pk.desc_en : pk.desc_zh;
+      meta.append(titleRow, desc);
+
+      const actWrap = document.createElement("div");
+      if (pk.downloading) {
+        const busyBtn = document.createElement("button");
+        busyBtn.type = "button";
+        busyBtn.className = "btn btn-secondary btn-sm";
+        busyBtn.disabled = true;
+        busyBtn.textContent = `${i18n.t("packDownloading")} ${Math.round(pk.progress_pct || 0)}%`;
+        actWrap.appendChild(busyBtn);
+      } else if (!pk.installed) {
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn btn-primary btn-sm";
+        dlBtn.textContent = i18n.t("packInstall");
+        dlBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiJson(`/api/models/packs/${pk.id}/download`, { method: "POST" });
+            state.packsCache = res.packs || [];
+            renderPacksModal();
+          } catch (err) {
+            showToast(err.message || "开始下载失败");
+          }
+        });
+        actWrap.appendChild(dlBtn);
+      } else if (!pk.required) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "btn btn-secondary btn-sm";
+        rmBtn.textContent = i18n.t("packRemove");
+        rmBtn.addEventListener("click", async () => {
+          try {
+            const res = await apiJson(`/api/models/packs/${pk.id}`, { method: "DELETE" });
+            state.packsCache = res.packs || [];
+            renderPacksModal();
+            showToast("已卸载该可选能力包");
+          } catch (err) {
+            showToast(err.message || "卸载失败");
+          }
+        });
+        actWrap.appendChild(rmBtn);
+      }
+
+      top.append(meta, actWrap);
+      card.appendChild(top);
+
+      if (pk.downloading) {
+        const track = document.createElement("div");
+        track.className = "pack-progress-track";
+        const fill = document.createElement("div");
+        fill.className = "pack-progress-fill";
+        fill.style.width = `${Math.max(4, Math.min(100, pk.progress_pct || 0))}%`;
+        track.appendChild(fill);
+        card.appendChild(track);
+      }
+      if (pk.error) {
+        const errEl = document.createElement("span");
+        errEl.className = "pack-err";
+        errEl.textContent = pk.error;
+        card.appendChild(errEl);
+      }
+      frag.appendChild(card);
+    }
+    el.packsList.replaceChildren(frag);
+  }
+
+  function openPacksModal() {
+    if (!el.packsModal) return;
+    renderPacksModal();
+    el.packsModal.classList.remove("hidden");
+  }
+
+  function closePacksModal() {
+    if (!el.packsModal) return;
+    el.packsModal.classList.add("hidden");
+  }
+
+  async function toggleFavoriteIds(photoIds, favorite) {
+    return setFavoritesBatch(photoIds, favorite);
   }
 
   async function revealItem(itemId, isVideo, directPath = "") {
@@ -2396,6 +2830,28 @@
         similarGroups: Number(s.total_similar_groups || 0),
         flaws: Number(s.total_flaws || 0),
       };
+      state.totalFavorites = Number(s.total_favorites || 0);
+      if (el.favFilterCount) {
+        el.favFilterCount.textContent = formatNumber(state.totalFavorites);
+        el.favFilterCount.classList.toggle("hidden", state.totalFavorites === 0);
+      }
+      if (Array.isArray(s.tags)) {
+        state.tagsCache = s.tags;
+        renderTagPills();
+      }
+      if (Array.isArray(s.packs)) {
+        state.packsCache = s.packs;
+        if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
+          renderPacksModal();
+        }
+      }
+      if (s.auto_watch) {
+        state.autoWatchEnabled = Boolean(s.auto_watch.enabled);
+      }
+      if (s.models_ready === false && !state.onboardingPrompted) {
+        state.onboardingPrompted = true;
+        openPacksModal();
+      }
       el.tabCountPhotos.textContent = formatNumber(state.totals.photos);
       el.tabCountPeople.textContent = formatNumber(state.totals.people);
       el.tabCountVideos.textContent = formatNumber(state.totals.videos);
@@ -2678,6 +3134,77 @@
     el.btnBenchmark.addEventListener("click", startBenchmark);
     el.btnAddFolder.addEventListener("click", pickAndAddFolder);
     el.btnReindex.addEventListener("click", triggerReindex);
+    el.btnPacks?.addEventListener("click", openPacksModal);
+    el.btnClosePacks?.addEventListener("click", closePacksModal);
+    el.packsModal?.addEventListener("click", (ev) => {
+      if (ev.target === el.packsModal) closePacksModal();
+    });
+    el.toggleAutoWatch?.addEventListener("change", async () => {
+      const enabled = Boolean(el.toggleAutoWatch.checked);
+      try {
+        await apiJson("/api/settings/auto-watch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled }),
+        });
+        state.autoWatchEnabled = enabled;
+        showToast(enabled ? "已开启后台自动监听文件夹" : "已暂停后台自动监听");
+      } catch (err) {
+        el.toggleAutoWatch.checked = !enabled;
+        showToast(err.message || "保存监听设置失败");
+      }
+    });
+
+    el.btnLang?.addEventListener("click", () => {
+      i18n.toggleLang();
+      updateTabChrome();
+      if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
+        renderPacksModal();
+      }
+      updateResultStatsText();
+    });
+
+    el.btnFilterFavs?.addEventListener("click", () => {
+      state.favoritesOnly = !state.favoritesOnly;
+      refreshView();
+    });
+    el.btnSelectMode?.addEventListener("click", () => {
+      state.selectMode = !state.selectMode;
+      state.selectedPhotoIds = [];
+      updateTabChrome();
+    });
+    el.btnBatchSelectAll?.addEventListener("click", () => {
+      state.selectedPhotoIds = state.items
+        .filter((it) => it._kind !== "video")
+        .map((it) => it.id);
+      updateBatchBarUI();
+    });
+    el.btnBatchClear?.addEventListener("click", () => {
+      state.selectedPhotoIds = [];
+      updateBatchBarUI();
+    });
+    el.btnBatchFav?.addEventListener("click", () => {
+      toggleFavoriteIds([...state.selectedPhotoIds], true);
+    });
+    const submitBatchTag = () => {
+      const raw = el.batchTagInput?.value.trim();
+      if (!raw || state.selectedPhotoIds.length === 0) return;
+      el.batchTagInput.value = "";
+      updateTagsForPhotos([...state.selectedPhotoIds], [raw], []);
+    };
+    el.btnBatchTag?.addEventListener("click", submitBatchTag);
+    el.batchTagInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitBatchTag();
+      }
+    });
+    el.btnBatchExport?.addEventListener("click", () => {
+      exportSelectedPhotos([...state.selectedPhotoIds]);
+    });
+    el.btnBatchTrash?.addEventListener("click", () => {
+      trashPhotosWithConfirm([...state.selectedPhotoIds]);
+    });
 
     el.btnConfirmCancel.addEventListener("click", closeConfirmDialog);
     el.btnConfirmOk.addEventListener("click", async () => {
@@ -2725,8 +3252,34 @@
         showToast(p.path);
       }
     });
+    el.btnLbFavorite?.addEventListener("click", () => {
+      const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+      if (active && state.items[state.lightboxIndex]?._kind === "photo") {
+        toggleFavoritePhoto(active, !Boolean(active.is_favorite));
+      }
+    });
+    el.lbTagInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        const raw = el.lbTagInput.value.trim();
+        const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+        if (!raw || !active) return;
+        el.lbTagInput.value = "";
+        updateTagsForPhotos([active.id], [raw], [], active);
+      }
+    });
+    el.btnLbTrash?.addEventListener("click", () => {
+      const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+      if (active && state.items[state.lightboxIndex]?._kind === "photo") {
+        trashPhotosWithConfirm([active.id]);
+      }
+    });
 
     document.addEventListener("keydown", (ev) => {
+      if (el.packsModal && !el.packsModal.classList.contains("hidden") && ev.key === "Escape") {
+        closePacksModal();
+        return;
+      }
       if (!el.confirmModal.classList.contains("hidden") && ev.key === "Escape") {
         closeConfirmDialog();
         return;
@@ -2754,6 +3307,7 @@
 
   async function init() {
     applyTheme();
+    i18n.applyDom();
     applyViewPreferences();
     bindEvents();
     setupInfiniteScroll();

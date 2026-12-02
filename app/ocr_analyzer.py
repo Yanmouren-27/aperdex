@@ -6,13 +6,13 @@ import math
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from app.npu_engine import MODELS_DIR, _setup_runtime_dlls
+from app.npu_engine import MODELS_DIR, _setup_runtime_dlls, resolve_model_path
 
 DET_MODEL_NAME = "ocr_det_v4.onnx"
 REC_MODEL_NAME = "ocr_rec_v4.onnx"
@@ -64,10 +64,15 @@ def _box_mean_score(prob_map: np.ndarray, box: np.ndarray) -> float:
 class LocalOcrAnalyzer:
     """Thread-safe offline OCR extractor for screenshots, receipts, slides, and signs."""
 
-    def __init__(self, models_dir: Path = MODELS_DIR) -> None:
-        self.models_dir = Path(models_dir)
-        self.det_path = self.models_dir / DET_MODEL_NAME
-        self.rec_path = self.models_dir / REC_MODEL_NAME
+    def __init__(self, models_dir: Optional[Path] = None) -> None:
+        if models_dir is None or Path(models_dir) == MODELS_DIR:
+            self.det_path = resolve_model_path(DET_MODEL_NAME)
+            self.rec_path = resolve_model_path(REC_MODEL_NAME)
+            self.models_dir = self.det_path.parent
+        else:
+            self.models_dir = Path(models_dir)
+            self.det_path = self.models_dir / DET_MODEL_NAME
+            self.rec_path = self.models_dir / REC_MODEL_NAME
         self._lock = threading.Lock()
         self._det_sess: Any = None
         self._rec_sess: Any = None

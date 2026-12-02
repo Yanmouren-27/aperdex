@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,10 +21,13 @@ from pydantic import BaseModel
 
 from app.face_analyzer import FaceAnalyzer
 from app.folder_picker import pick_folder_subprocess
+from app.folder_watcher import FolderWatcher
 from app.indexer import PhotoIndexer, normalize_dir_path
+from app.model_manager import ModelManager
 from app.npu_engine import NpuClipEngine, list_device_options
 from app.ocr_analyzer import LocalOcrAnalyzer
 from app.raw_utils import TRANSCODE_PREVIEW_EXTS, load_preview_jpeg_bytes
+from app.trash_utils import move_to_trash
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = (
@@ -126,10 +130,19 @@ _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
 _ocr_analyzer: Optional[LocalOcrAnalyzer] = None
 _indexer: Optional[PhotoIndexer] = None
+_model_manager: Optional[ModelManager] = None
+_folder_watcher: Optional[FolderWatcher] = None
 _custom_switched = False
 _engine_lock = threading.Lock()
 _bg_executor = ThreadPoolExecutor(max_workers=1)
 _benchmark_lock = threading.Lock()
+
+
+def get_model_manager() -> ModelManager:
+    global _model_manager
+    if _model_manager is None:
+        _model_manager = ModelManager()
+    return _model_manager
 
 
 def get_ocr_analyzer() -> Optional[LocalOcrAnalyzer]:
@@ -163,6 +176,10 @@ def get_face_analyzer() -> FaceAnalyzer:
             _face_analyzer = FaceAnalyzer(dml_device_id=dml_id, force_cpu=force_cpu)
             get_indexer().face_analyzer = _face_analyzer
         return _face_analyzer
+
+
+def get_folder_watcher() -> Optional[FolderWatcher]:
+    return _folder_watcher
 
 
 def _resolve_saved_device_pref(idx: PhotoIndexer) -> Optional[str]:
@@ -241,15 +258,73 @@ class PersonRejectMergeRequest(BaseModel):
     person_b_id: int
 
 
+class AutoWatchRequest(BaseModel):
+    enabled: bool
+
+
+class FavoriteRequest(BaseModel):
+    photo_ids: list[int]
+    favorite: bool
+
+
+class TagsUpdateRequest(BaseModel):
+    photo_ids: list[int]
+    add_tags: list[str] = []
+    remove_tags: list[str] = []
+
+
+class ExportPhotosRequest(BaseModel):
+    photo_ids: list[int]
+    dest_dir: Optional[str] = None
+
+
+class TrashPhotosRequest(BaseModel):
+    photo_ids: list[int]
+
+
+def _on_pack_ready(pack_id: str) -> None:
+    global _face_analyzer, _ocr_analyzer
+    idx = get_indexer()
+    if pack_id == "core":
+        try:
+            get_engine()
+        except Exception:
+            pass
+    elif pack_id == "faces":
+        with _engine_lock:
+            _face_analyzer = None
+        try:
+            idx.face_analyzer = get_face_analyzer()
+        except Exception:
+            pass
+    elif pack_id == "ocr":
+        _ocr_analyzer = None
+        idx.ocr_analyzer = get_ocr_analyzer()
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    global _engine, _face_analyzer
+    global _engine, _face_analyzer, _ocr_analyzer, _folder_watcher
     idx = get_indexer()
-    threading.Thread(target=get_engine, daemon=True).start()
+    mm = get_model_manager()
+    if mm.is_core_ready():
+        threading.Thread(target=get_engine, daemon=True).start()
+    auto_enabled = (idx.get_meta("auto_watch_enabled", "1") or "1") != "0"
+    _folder_watcher = FolderWatcher(
+        get_folders=lambda: [f["folder"] for f in idx.get_folders()],
+        is_busy=lambda: bool(idx.get_progress().get("indexing")) or not mm.is_core_ready(),
+        on_folders_changed=lambda changed: _bg_executor.submit(_run_sync_in_bg, changed),
+        interval_sec=12.0,
+        enabled=auto_enabled,
+    )
+    _folder_watcher.start()
     _ = idx.total_photos
     try:
         yield
     finally:
+        if _folder_watcher is not None:
+            _folder_watcher.stop()
+            _folder_watcher = None
         with _engine_lock:
             if _engine is not None:
                 _persist_npu_counter()
@@ -285,8 +360,10 @@ def _static_version_tag(filename: str) -> str:
 def read_root() -> Response:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     css_v = _static_version_tag("styles.css")
+    i18n_v = _static_version_tag("i18n.js")
     js_v = _static_version_tag("app.js")
     html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+    html = html.replace('src="/static/i18n.js"', f'src="/static/i18n.js?v={i18n_v}"')
     html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
     return Response(
         content=html,
@@ -336,8 +413,23 @@ def api_status() -> dict[str, Any]:
         devices = []
         npu_cores = 0
 
+    mm = get_model_manager()
+    core_ready = mm.is_core_ready()
+    watcher_snap = (
+        _folder_watcher.snapshot()
+        if _folder_watcher is not None
+        else {
+            "enabled": (idx.get_meta("auto_watch_enabled", "1") or "1") != "0",
+            "watching_count": len(idx.get_folders()),
+            "last_auto_sync_at": 0,
+        }
+    )
+
     return {
         "npu_ready": npu_ready,
+        "models_ready": core_ready,
+        "packs": mm.list_packs(),
+        "auto_watch": watcher_snap,
         "accel_mode": accel_mode,
         "accel_label": accel_label,
         "device_name": device_name,
@@ -355,6 +447,8 @@ def api_status() -> dict[str, Any]:
         "total_flaws": idx.total_flaws,
         "total_ocr_photos": idx.total_ocr_photos,
         "total_similar_groups": idx.total_similar_groups,
+        "total_favorites": idx.total_favorites,
+        "tags": idx.list_tags(),
         "folders": idx.get_folders(),
         "indexing": idx.get_progress(),
         "benchmark": bench,
@@ -369,6 +463,8 @@ def api_search(
     offset: int = Query(default=0, ge=0),
     mode: str = Query(default="latest"),
     fold_similar: bool = Query(default=False),
+    favorites_only: bool = Query(default=False),
+    tag: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -377,9 +473,20 @@ def api_search(
 
     if not query_text:
         results = idx.browse(
-            folder=norm_folder, limit=limit, mode=mode, offset=offset, fold_similar=fold_similar
+            folder=norm_folder,
+            limit=limit,
+            mode=mode,
+            offset=offset,
+            fold_similar=fold_similar,
+            favorites_only=favorites_only,
+            tag=tag,
         )
-        scope_count = idx.count_dedup_photos(folder=norm_folder, fold_similar=fold_similar)
+        scope_count = idx.count_dedup_photos(
+            folder=norm_folder,
+            fold_similar=fold_similar,
+            favorites_only=favorites_only,
+            tag=tag,
+        )
         return {
             "query": "",
             "results": results,
@@ -387,6 +494,12 @@ def api_search(
             "has_more": (mode != "random") and ((offset + len(results)) < scope_count),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
+
+    if not get_model_manager().is_core_ready() and _engine is None:
+        raise HTTPException(
+            status_code=503,
+            detail="核心搜图模型尚未下载，请先在「能力包」中完成下载。",
+        )
 
     eng = get_engine()
     raw_hits = idx.search_photos(
@@ -396,6 +509,8 @@ def api_search(
         limit=limit + 1,
         offset=offset,
         fold_similar=fold_similar,
+        favorites_only=favorites_only,
+        tag=tag,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
@@ -850,4 +965,148 @@ def api_switch_device(req: SwitchDeviceRequest) -> dict[str, Any]:
         "device_name": device_name,
         "npu_cores": new_eng.npu_cores,
         "devices": new_eng.get_device_options(),
+    }
+
+
+@app.get("/api/models/packs")
+def api_model_packs() -> dict[str, Any]:
+    return {"packs": get_model_manager().list_packs()}
+
+
+@app.post("/api/models/packs/{pack_id}/download")
+def api_model_pack_download(pack_id: str) -> dict[str, Any]:
+    mm = get_model_manager()
+    try:
+        started = mm.start_download(pack_id, on_complete=_on_pack_ready)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"started": started, "packs": mm.list_packs()}
+
+
+@app.delete("/api/models/packs/{pack_id}")
+def api_model_pack_remove(pack_id: str) -> dict[str, Any]:
+    global _face_analyzer, _ocr_analyzer
+    mm = get_model_manager()
+    idx = get_indexer()
+    if pack_id == "faces":
+        with _engine_lock:
+            _face_analyzer = None
+            idx.face_analyzer = None
+    elif pack_id == "ocr":
+        _ocr_analyzer = None
+        idx.ocr_analyzer = None
+    try:
+        removed = mm.remove_pack(pack_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"removed": removed, "packs": mm.list_packs()}
+
+
+@app.post("/api/settings/auto-watch")
+def api_set_auto_watch(req: AutoWatchRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    idx.set_meta("auto_watch_enabled", "1" if req.enabled else "0")
+    watcher = get_folder_watcher()
+    if watcher is not None:
+        watcher.set_enabled(req.enabled)
+        return watcher.snapshot()
+    return {"enabled": bool(req.enabled), "watching_count": 0, "last_auto_sync_at": 0}
+
+
+@app.get("/api/tags")
+def api_list_tags() -> dict[str, Any]:
+    idx = get_indexer()
+    return {"tags": idx.list_tags(), "total_favorites": idx.total_favorites}
+
+
+@app.post("/api/photos/favorite")
+def api_photos_favorite(req: FavoriteRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    updated = idx.set_favorites(req.photo_ids, req.favorite)
+    return {"updated": updated, "total_favorites": idx.total_favorites}
+
+
+@app.post("/api/photos/tags")
+def api_photos_tags(req: TagsUpdateRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    res = idx.update_tags(req.photo_ids, add_tags=req.add_tags, remove_tags=req.remove_tags)
+    return res
+
+
+@app.post("/api/photos/export")
+def api_photos_export(req: ExportPhotosRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    ids = sorted({int(pid) for pid in req.photo_ids if int(pid) > 0})
+    if not ids:
+        raise HTTPException(status_code=400, detail="请先选择要导出的照片")
+
+    raw_dest = (req.dest_dir or "").strip().strip('"').strip("'")
+    if not raw_dest:
+        try:
+            picked = pick_folder_subprocess()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"无法打开导出目录选择器：{exc}") from exc
+        if not picked:
+            return {"cancelled": True, "exported": 0}
+        raw_dest = picked
+
+    dest_root = Path(raw_dest)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    exported = 0
+    missing = 0
+    for pid in ids:
+        photo = idx.get_photo(pid)
+        if photo is None:
+            missing += 1
+            continue
+        src = Path(photo["path"])
+        if not src.exists():
+            missing += 1
+            continue
+        target = dest_root / src.name
+        counter = 1
+        while target.exists():
+            target = dest_root / f"{src.stem}_{counter}{src.suffix}"
+            counter += 1
+        shutil.copy2(src, target)
+        exported += 1
+    return {
+        "cancelled": False,
+        "dest_dir": str(dest_root),
+        "exported": exported,
+        "missing": missing,
+    }
+
+
+@app.post("/api/photos/trash")
+def api_photos_trash(req: TrashPhotosRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    ids = sorted({int(pid) for pid in req.photo_ids if int(pid) > 0})
+    if not ids:
+        raise HTTPException(status_code=400, detail="请先选择要移入回收站的照片")
+
+    trashed_ids: list[int] = []
+    failed: list[str] = []
+    for pid in ids:
+        photo = idx.get_photo(pid)
+        if photo is None:
+            continue
+        p = Path(photo["path"])
+        if not p.exists():
+            trashed_ids.append(pid)
+            continue
+        try:
+            move_to_trash(p)
+            trashed_ids.append(pid)
+        except Exception as exc:
+            failed.append(f"{p.name}: {exc}")
+
+    removed_index = idx.remove_photo_ids(trashed_ids) if trashed_ids else 0
+    if not trashed_ids and failed:
+        raise HTTPException(status_code=500, detail=failed[0])
+    return {
+        "trashed": len(trashed_ids),
+        "removed_index": removed_index,
+        "failed": failed,
+        "total_photos": idx.total_photos,
     }
