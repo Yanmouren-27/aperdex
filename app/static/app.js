@@ -45,6 +45,9 @@
     lightboxActivePhoto: null,
     graphRawData: null,
     graphMinShared: null,
+    graphFolder: "",
+    graphFocusPersonId: 0,
+    graphMaxNodes: 20,
     graphView: { tx: 0, ty: 0, scale: 1 },
     graphController: null,
     foldersCache: [],
@@ -124,6 +127,9 @@
     similarPeopleList: document.getElementById("similarPeopleList"),
     peopleGraphWrap: document.getElementById("peopleGraphWrap"),
     graphMinSharedGroup: document.getElementById("graphMinSharedGroup"),
+    graphFolderSelect: document.getElementById("graphFolderSelect"),
+    graphFocusSelect: document.getElementById("graphFocusSelect"),
+    graphLimitSelect: document.getElementById("graphLimitSelect"),
     graphStats: document.getElementById("graphStats"),
     btnGraphZoomOut: document.getElementById("btnGraphZoomOut"),
     btnGraphZoomReset: document.getElementById("btnGraphZoomReset"),
@@ -623,12 +629,66 @@
   }
 
   function pickAutoGraphMinShared(allEdges) {
-    if (!allEdges || allEdges.length <= 16) return 1;
+    if (!allEdges || allEdges.length <= 14) return 1;
     const e2 = allEdges.filter((e) => e.shared_photos >= 2);
     const e3 = allEdges.filter((e) => e.shared_photos >= 3);
-    if (e3.length >= 6 && e2.length > 36) return 3;
+    if (e3.length >= 6 && e2.length > 32) return 3;
     if (e2.length >= 4) return 2;
     return 1;
+  }
+
+  function syncGraphFilterControls(allNodes, allEdges) {
+    if (el.graphFolderSelect) {
+      const folderFrag = document.createDocumentFragment();
+      const optAll = document.createElement("option");
+      optAll.value = "";
+      optAll.textContent = "全部相册";
+      folderFrag.appendChild(optAll);
+      for (const f of state.foldersCache || []) {
+        const opt = document.createElement("option");
+        opt.value = f.folder;
+        opt.textContent = f.name;
+        folderFrag.appendChild(opt);
+      }
+      el.graphFolderSelect.replaceChildren(folderFrag);
+      el.graphFolderSelect.value = state.graphFolder || "";
+    }
+
+    if (el.graphFocusSelect) {
+      const connCounts = new Map();
+      for (const e of allEdges || []) {
+        connCounts.set(e.source, (connCounts.get(e.source) || 0) + e.shared_photos);
+        connCounts.set(e.target, (connCounts.get(e.target) || 0) + e.shared_photos);
+      }
+      const focusable = (allNodes || [])
+        .filter((n) => connCounts.has(n.id))
+        .sort(
+          (a, b) =>
+            (connCounts.get(b.id) || 0) - (connCounts.get(a.id) || 0) ||
+            (b.photo_count || 0) - (a.photo_count || 0)
+        );
+      if (state.graphFocusPersonId && !connCounts.has(state.graphFocusPersonId)) {
+        state.graphFocusPersonId = 0;
+      }
+      const pFrag = document.createDocumentFragment();
+      const optAllP = document.createElement("option");
+      optAllP.value = "";
+      optAllP.textContent = "全部人物";
+      pFrag.appendChild(optAllP);
+      for (const n of focusable) {
+        const opt = document.createElement("option");
+        opt.value = String(n.id);
+        opt.textContent = `${n.display_name} (${n.photo_count} 张)`;
+        pFrag.appendChild(opt);
+      }
+      el.graphFocusSelect.replaceChildren(pFrag);
+      el.graphFocusSelect.value = state.graphFocusPersonId ? String(state.graphFocusPersonId) : "";
+    }
+
+    if (el.graphLimitSelect) {
+      el.graphLimitSelect.value = String(state.graphMaxNodes || 20);
+      el.graphLimitSelect.disabled = Boolean(state.graphFocusPersonId);
+    }
   }
 
   function renderPeopleGraph(graphData) {
@@ -643,7 +703,9 @@
 
     const allNodes = graphData?.nodes || [];
     const allEdges = graphData?.edges || [];
-    if (allNodes.length === 0 || allEdges.length === 0) {
+    syncGraphFilterControls(allNodes, allEdges);
+
+    if ((allNodes.length === 0 || allEdges.length === 0) && !state.graphFolder) {
       el.peopleGraphWrap.classList.add("hidden");
       el.emptyState.classList.remove("hidden");
       el.emptyTitle.textContent = "暂时没有检测到多人合照关系";
@@ -662,31 +724,54 @@
     });
 
     const filteredEdges = allEdges.filter((e) => e.shared_photos >= minShared);
-    const connectedIds = new Set();
-    const degreeScore = new Map();
-    for (const e of filteredEdges) {
-      connectedIds.add(e.source);
-      connectedIds.add(e.target);
-      degreeScore.set(e.source, (degreeScore.get(e.source) || 0) + e.shared_photos);
-      degreeScore.set(e.target, (degreeScore.get(e.target) || 0) + e.shared_photos);
-    }
+    const focusId = Number(state.graphFocusPersonId || 0);
+    let visEdges = [];
+    let visNodesRaw = [];
 
-    const topNodesRaw = allNodes
-      .filter((n) => connectedIds.has(n.id))
-      .sort(
-        (a, b) =>
-          (degreeScore.get(b.id) || 0) - (degreeScore.get(a.id) || 0) ||
-          (b.photo_count || 0) - (a.photo_count || 0)
-      )
-      .slice(0, 48);
-    const topIdSet = new Set(topNodesRaw.map((n) => n.id));
-    const visEdges = filteredEdges.filter((e) => topIdSet.has(e.source) && topIdSet.has(e.target));
-    const activeEdgeIds = new Set();
-    for (const e of visEdges) {
-      activeEdgeIds.add(e.source);
-      activeEdgeIds.add(e.target);
+    if (focusId > 0) {
+      const egoEdges = filteredEdges.filter((e) => e.source === focusId || e.target === focusId);
+      const neighborWeight = new Map();
+      for (const e of egoEdges) {
+        const other = e.source === focusId ? e.target : e.source;
+        neighborWeight.set(other, e.shared_photos);
+      }
+      const topNeighbors = allNodes
+        .filter((n) => neighborWeight.has(n.id))
+        .sort((a, b) => (neighborWeight.get(b.id) || 0) - (neighborWeight.get(a.id) || 0))
+        .slice(0, 24);
+      const keepSet = new Set([focusId, ...topNeighbors.map((n) => n.id)]);
+      visNodesRaw = allNodes.filter((n) => keepSet.has(n.id));
+      visEdges =
+        topNeighbors.length <= 16
+          ? filteredEdges.filter((e) => keepSet.has(e.source) && keepSet.has(e.target))
+          : egoEdges.filter((e) => keepSet.has(e.source) && keepSet.has(e.target));
+    } else {
+      const connectedIds = new Set();
+      const degreeScore = new Map();
+      for (const e of filteredEdges) {
+        connectedIds.add(e.source);
+        connectedIds.add(e.target);
+        degreeScore.set(e.source, (degreeScore.get(e.source) || 0) + e.shared_photos);
+        degreeScore.set(e.target, (degreeScore.get(e.target) || 0) + e.shared_photos);
+      }
+
+      const topNodesRaw = allNodes
+        .filter((n) => connectedIds.has(n.id))
+        .sort(
+          (a, b) =>
+            (degreeScore.get(b.id) || 0) - (degreeScore.get(a.id) || 0) ||
+            (b.photo_count || 0) - (a.photo_count || 0)
+        )
+        .slice(0, Math.max(8, Number(state.graphMaxNodes || 20)));
+      const topIdSet = new Set(topNodesRaw.map((n) => n.id));
+      visEdges = filteredEdges.filter((e) => topIdSet.has(e.source) && topIdSet.has(e.target));
+      const activeEdgeIds = new Set();
+      for (const e of visEdges) {
+        activeEdgeIds.add(e.source);
+        activeEdgeIds.add(e.target);
+      }
+      visNodesRaw = topNodesRaw.filter((n) => activeEdgeIds.has(n.id));
     }
-    const visNodesRaw = topNodesRaw.filter((n) => activeEdgeIds.has(n.id));
 
     if (el.graphStats) {
       el.graphStats.textContent = `${visNodesRaw.length} 位人物 · ${visEdges.length} 条连线`;
@@ -705,7 +790,11 @@
       msg.setAttribute("text-anchor", "middle");
       msg.setAttribute("fill", "var(--text-sub)");
       msg.setAttribute("font-size", "14");
-      msg.textContent = `当前「≥${minShared} 合照」下暂无连线，可以点左上角“全部”或调低门槛。`;
+      msg.textContent = focusId
+        ? "当前门槛下该人物暂无符合条件的合照连线，请调低门槛或选回“全部人物”。"
+        : state.graphFolder
+          ? "该相册当前门槛下暂无多人合照连线，请切回“全部相册”或选“全部”门槛。"
+          : `当前「≥${minShared} 合照」下暂无连线，可以点左上角“全部”或调低门槛。`;
       svg.appendChild(msg);
       if (el.btnGraphZoomReset) el.btnGraphZoomReset.textContent = "100%";
       return;
@@ -715,7 +804,10 @@
       ...n,
       x: 0,
       y: 0,
-      r: Math.max(20, Math.min(30, 18 + Math.sqrt(n.photo_count || 1) * 1.15)),
+      r:
+        focusId > 0 && n.id === focusId
+          ? 34
+          : Math.max(24, Math.min(34, 21 + Math.sqrt(n.photo_count || 1) * 1.2)),
     }));
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
 
@@ -748,134 +840,156 @@
     }
     components.sort((a, b) => b.length - a.length);
 
-    // Deterministic force layout per component (unclamped local space + collision guard)
-    const compBoxes = [];
-    for (const comp of components) {
-      const compIds = new Set(comp.map((n) => n.id));
-      const compEdges = visEdges.filter((e) => compIds.has(e.source) && compIds.has(e.target));
-      const radius0 = comp.length <= 2 ? 95 : Math.max(145, comp.length * 42);
-      comp.forEach((n, idx) => {
-        const ang = (2 * Math.PI * idx) / Math.max(1, comp.length);
-        n.x = Math.cos(ang) * radius0;
-        n.y = Math.sin(ang) * radius0;
+    if (focusId > 0 && nodeById.has(focusId)) {
+      const centerNode = nodeById.get(focusId);
+      centerNode.x = 0;
+      centerNode.y = 0;
+      const others = nodes.filter((n) => n.id !== focusId);
+      const innerCount = Math.min(others.length, 10);
+      const rInner = Math.max(200, innerCount * 42);
+      const rOuter = rInner + 150;
+      others.forEach((n, idx) => {
+        if (idx < innerCount) {
+          const ang = (2 * Math.PI * idx) / Math.max(1, innerCount) - Math.PI / 2;
+          n.x = Math.cos(ang) * rInner;
+          n.y = Math.sin(ang) * rInner;
+        } else {
+          const outerCount = others.length - innerCount;
+          const ang = (2 * Math.PI * (idx - innerCount)) / Math.max(1, outerCount) - Math.PI / 3;
+          n.x = Math.cos(ang) * rOuter;
+          n.y = Math.sin(ang) * rOuter;
+        }
       });
+    } else {
+      // Deterministic force layout per component (unclamped local space + collision guard)
+      const compBoxes = [];
+      for (const comp of components) {
+        const compIds = new Set(comp.map((n) => n.id));
+        const compEdges = visEdges.filter((e) => compIds.has(e.source) && compIds.has(e.target));
+        const radius0 = comp.length <= 2 ? 105 : Math.max(155, comp.length * 46);
+        comp.forEach((n, idx) => {
+          const ang = (2 * Math.PI * idx) / Math.max(1, comp.length);
+          n.x = Math.cos(ang) * radius0;
+          n.y = Math.sin(ang) * radius0;
+        });
 
-      const iters = comp.length > 2 ? 220 : 60;
-      for (let iter = 0; iter < iters; iter++) {
-        for (let i = 0; i < comp.length; i++) {
-          for (let j = i + 1; j < comp.length; j++) {
-            const a = comp[i];
-            const b = comp[j];
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-              dx = 0.7;
-              dy = 0.5;
+        const iters = comp.length > 2 ? 220 : 60;
+        for (let iter = 0; iter < iters; iter++) {
+          for (let i = 0; i < comp.length; i++) {
+            for (let j = i + 1; j < comp.length; j++) {
+              const a = comp[i];
+              const b = comp[j];
+              let dx = b.x - a.x;
+              let dy = b.y - a.y;
+              if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+                dx = 0.7;
+                dy = 0.5;
+              }
+              const d2 = Math.max(400, dx * dx + dy * dy);
+              const dist = Math.sqrt(d2);
+              const push = 36000 / d2;
+              const fx = (dx / dist) * push;
+              const fy = (dy / dist) * push;
+              a.x -= fx;
+              a.y -= fy;
+              b.x += fx;
+              b.y += fy;
             }
-            const d2 = Math.max(400, dx * dx + dy * dy);
-            const dist = Math.sqrt(d2);
-            const push = 32000 / d2;
-            const fx = (dx / dist) * push;
-            const fy = (dy / dist) * push;
-            a.x -= fx;
-            a.y -= fy;
-            b.x += fx;
-            b.y += fy;
+          }
+          for (const e of compEdges) {
+            const a = nodeById.get(e.source);
+            const b = nodeById.get(e.target);
+            if (!a || !b) continue;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+            const desired = Math.max(165, 250 - Math.min(72, Math.log2(e.shared_photos + 1) * 28));
+            const pull = (dist - desired) * 0.042;
+            a.x += (dx / dist) * pull;
+            a.y += (dy / dist) * pull;
+            b.x -= (dx / dist) * pull;
+            b.y -= (dy / dist) * pull;
+          }
+          for (const n of comp) {
+            n.x *= 0.992;
+            n.y *= 0.992;
+          }
+          // Strict minimum distance every tick to prevent clumping & label collisions
+          for (let i = 0; i < comp.length; i++) {
+            for (let j = i + 1; j < comp.length; j++) {
+              const a = comp[i];
+              const b = comp[j];
+              const dx = b.x - a.x || 0.6;
+              const dy = b.y - a.y || 0.4;
+              const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
+              const minDist = a.r + b.r + 78;
+              if (dist < minDist) {
+                const sep = (minDist - dist) * 0.52;
+                a.x -= (dx / dist) * sep;
+                a.y -= (dy / dist) * sep;
+                b.x += (dx / dist) * sep;
+                b.y += (dy / dist) * sep;
+              }
+            }
           }
         }
-        for (const e of compEdges) {
-          const a = nodeById.get(e.source);
-          const b = nodeById.get(e.target);
-          if (!a || !b) continue;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-          const desired = Math.max(155, 240 - Math.min(72, Math.log2(e.shared_photos + 1) * 28));
-          const pull = (dist - desired) * 0.042;
-          a.x += (dx / dist) * pull;
-          a.y += (dy / dist) * pull;
-          b.x -= (dx / dist) * pull;
-          b.y -= (dy / dist) * pull;
+
+        // Final pure collision relaxation pass
+        for (let pass = 0; pass < 14; pass++) {
+          for (let i = 0; i < comp.length; i++) {
+            for (let j = i + 1; j < comp.length; j++) {
+              const a = comp[i];
+              const b = comp[j];
+              const dx = b.x - a.x || 0.6;
+              const dy = b.y - a.y || 0.4;
+              const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
+              const minDist = a.r + b.r + 78;
+              if (dist < minDist) {
+                const sep = (minDist - dist) * 0.56;
+                a.x -= (dx / dist) * sep;
+                a.y -= (dy / dist) * sep;
+                b.x += (dx / dist) * sep;
+                b.y += (dy / dist) * sep;
+              }
+            }
+          }
         }
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
         for (const n of comp) {
-          n.x *= 0.992;
-          n.y *= 0.992;
+          minX = Math.min(minX, n.x - n.r - 44);
+          maxX = Math.max(maxX, n.x + n.r + 44);
+          minY = Math.min(minY, n.y - n.r - 24);
+          maxY = Math.max(maxY, n.y + n.r + 50);
         }
-        // Strict minimum distance every tick to prevent clumping & label collisions
-        for (let i = 0; i < comp.length; i++) {
-          for (let j = i + 1; j < comp.length; j++) {
-            const a = comp[i];
-            const b = comp[j];
-            const dx = b.x - a.x || 0.6;
-            const dy = b.y - a.y || 0.4;
-            const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
-            const minDist = a.r + b.r + 74;
-            if (dist < minDist) {
-              const sep = (minDist - dist) * 0.52;
-              a.x -= (dx / dist) * sep;
-              a.y -= (dy / dist) * sep;
-              b.x += (dx / dist) * sep;
-              b.y += (dy / dist) * sep;
-            }
-          }
-        }
+        compBoxes.push({ comp, minX, minY, w: maxX - minX, h: maxY - minY });
       }
 
-      // Final pure collision relaxation pass
-      for (let pass = 0; pass < 14; pass++) {
-        for (let i = 0; i < comp.length; i++) {
-          for (let j = i + 1; j < comp.length; j++) {
-            const a = comp[i];
-            const b = comp[j];
-            const dx = b.x - a.x || 0.6;
-            const dy = b.y - a.y || 0.4;
-            const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
-            const minDist = a.r + b.r + 74;
-            if (dist < minDist) {
-              const sep = (minDist - dist) * 0.56;
-              a.x -= (dx / dist) * sep;
-              a.y -= (dy / dist) * sep;
-              b.x += (dx / dist) * sep;
-              b.y += (dy / dist) * sep;
-            }
-          }
+      // Shelf-pack multiple connected components cleanly into a widescreen aspect ratio
+      const totalArea = compBoxes.reduce((acc, b) => acc + b.w * b.h, 0);
+      const maxRowW = Math.max(1080, Math.sqrt(totalArea) * 1.85);
+      const gap = 82;
+      let curX = 0;
+      let curY = 0;
+      let rowH = 0;
+      for (const box of compBoxes) {
+        if (curX > 0 && curX + box.w > maxRowW) {
+          curX = 0;
+          curY += rowH + gap;
+          rowH = 0;
         }
+        const offX = curX - box.minX;
+        const offY = curY - box.minY;
+        for (const n of box.comp) {
+          n.x += offX;
+          n.y += offY;
+        }
+        curX += box.w + gap;
+        rowH = Math.max(rowH, box.h);
       }
-
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (const n of comp) {
-        minX = Math.min(minX, n.x - n.r - 40);
-        maxX = Math.max(maxX, n.x + n.r + 40);
-        minY = Math.min(minY, n.y - n.r - 24);
-        maxY = Math.max(maxY, n.y + n.r + 48);
-      }
-      compBoxes.push({ comp, minX, minY, w: maxX - minX, h: maxY - minY });
-    }
-
-    // Shelf-pack multiple connected components cleanly into a widescreen aspect ratio
-    const totalArea = compBoxes.reduce((acc, b) => acc + b.w * b.h, 0);
-    const maxRowW = Math.max(1080, Math.sqrt(totalArea) * 1.85);
-    const gap = 82;
-    let curX = 0;
-    let curY = 0;
-    let rowH = 0;
-    for (const box of compBoxes) {
-      if (curX > 0 && curX + box.w > maxRowW) {
-        curX = 0;
-        curY += rowH + gap;
-        rowH = 0;
-      }
-      const offX = curX - box.minX;
-      const offY = curY - box.minY;
-      for (const n of box.comp) {
-        n.x += offX;
-        n.y += offY;
-      }
-      curX += box.w + gap;
-      rowH = Math.max(rowH, box.h);
     }
 
     const defs = document.createElementNS(ns, "defs");
@@ -932,7 +1046,7 @@
 
     const edgeEls = [];
     const nodeEdgeMap = new Map(nodes.map((n) => [n.id, []]));
-    const showDefaultPills = visEdges.length <= 12;
+    const showDefaultPills = (focusId > 0 && visEdges.length <= 24) || visEdges.length <= 12;
 
     for (let eIdx = 0; eIdx < visEdges.length; eIdx++) {
       const e = visEdges[eIdx];
@@ -942,7 +1056,9 @@
 
       const g = document.createElementNS(ns, "g");
       g.classList.add("graph-edge-group");
-      if (showDefaultPills) g.classList.add("show-pill");
+      if (showDefaultPills || (focusId > 0 && (e.source === focusId || e.target === focusId))) {
+        g.classList.add("show-pill");
+      }
 
       const hitPath = document.createElementNS(ns, "path");
       hitPath.classList.add("graph-edge-hit");
@@ -1597,7 +1713,10 @@
       if (state.tab === "people") {
         if (!state.personId && !state.coPair) {
           if (state.peopleSubView === "graph") {
-            const gData = await apiJson("/api/people/graph");
+            const gUrl = state.graphFolder
+              ? `/api/people/graph?folder=${encodeURIComponent(state.graphFolder)}`
+              : "/api/people/graph";
+            const gData = await apiJson(gUrl);
             if (token !== activeLoadToken) return;
             state.graphRawData = gData;
             renderPeopleGraph(gData);
@@ -2500,6 +2619,24 @@
       const btn = ev.target.closest(".seg-btn");
       if (!btn) return;
       state.graphMinShared = Number(btn.dataset.min || 1);
+      if (state.graphRawData) {
+        renderPeopleGraph(state.graphRawData);
+      }
+    });
+    el.graphFolderSelect.addEventListener("change", () => {
+      state.graphFolder = el.graphFolderSelect.value || "";
+      state.graphFocusPersonId = 0;
+      state.graphMinShared = null;
+      refreshView();
+    });
+    el.graphFocusSelect.addEventListener("change", () => {
+      state.graphFocusPersonId = Number(el.graphFocusSelect.value || 0);
+      if (state.graphRawData) {
+        renderPeopleGraph(state.graphRawData);
+      }
+    });
+    el.graphLimitSelect.addEventListener("change", () => {
+      state.graphMaxNodes = Number(el.graphLimitSelect.value || 20);
       if (state.graphRawData) {
         renderPeopleGraph(state.graphRawData);
       }

@@ -1759,6 +1759,21 @@ def test_search_and_browse_fold_similar_photos(tmp_path: Path, monkeypatch) -> N
             assert res.status_code == 200
             payload = res.json()
             assert any(it.get("similar_stack_count", 1) == 2 for it in payload["results"])
+
+            root_res = client.get("/")
+            assert root_res.status_code == 200
+            assert "no-store" in root_res.headers.get("cache-control", "").lower()
+            assert "/static/styles.css?v=" in root_res.text
+            assert "/static/app.js?v=" in root_res.text
+
+            static_res = client.get("/static/app.js")
+            assert static_res.status_code == 200
+            assert "no-cache" in static_res.headers.get("cache-control", "").lower()
+
+            g_empty = client.get(
+                "/api/people/graph", params={"folder": str(tmp_path / "other_album")}
+            ).json()
+            assert g_empty["edges"] == []
     finally:
         srv._indexer = orig_idx
         srv._engine = orig_eng

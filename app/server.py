@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -266,9 +266,33 @@ app = FastAPI(title="Aperdex · 本地照片检索", docs_url=None, redoc_url=No
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.middleware("http")
+async def _no_stale_static_cache(request: Request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    return resp
+
+
+def _static_version_tag(filename: str) -> str:
+    try:
+        return str((STATIC_DIR / filename).stat().st_mtime_ns)
+    except OSError:
+        return "1"
+
+
 @app.get("/", include_in_schema=False)
-def read_root() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def read_root() -> Response:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css_v = _static_version_tag("styles.css")
+    js_v = _static_version_tag("app.js")
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store, must-revalidate"},
+    )
 
 
 @app.get("/api/status")
@@ -485,9 +509,12 @@ def api_people_reject_merge(req: PersonRejectMergeRequest) -> dict[str, bool]:
 
 
 @app.get("/api/people/graph")
-def api_people_graph(min_shared: int = Query(default=1, ge=1, le=50)) -> dict[str, Any]:
+def api_people_graph(
+    min_shared: int = Query(default=1, ge=1, le=50),
+    folder: Optional[str] = Query(default=None),
+) -> dict[str, Any]:
     idx = get_indexer()
-    return idx.get_people_graph(min_shared=min_shared)
+    return idx.get_people_graph(min_shared=min_shared, folder=folder)
 
 
 @app.get("/api/people/co-photos")

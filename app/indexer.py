@@ -2863,12 +2863,17 @@ class PhotoIndexer:
         self.reload_memory_index()
         return True
 
-    def get_people_graph(self, min_shared: int = 1) -> dict[str, Any]:
+    def get_people_graph(
+        self, min_shared: int = 1, folder: Optional[str] = None
+    ) -> dict[str, Any]:
         """Build co-occurrence people graph from deduplicated group photos."""
+        norm_folder = normalize_dir_path(folder) if folder else None
         with self._mem_lock:
             seen_sigs: set[tuple[int, int, int, bytes]] = set()
             edge_counts: dict[tuple[int, int], int] = {}
             for i, p in enumerate(self._photos):
+                if norm_folder and p["folder"] != norm_folder:
+                    continue
                 sig = self._dedup_sigs[i]
                 if sig in seen_sigs:
                     continue

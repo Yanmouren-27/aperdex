@@ -1780,6 +1780,27 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+.graph-select {
+  height: 28px;
+  max-width: 156px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.graph-select:hover {
+  border-color: var(--border-strong);
+}
+
+.graph-select:focus {
+  outline: none;
+  border-color: var(--ok);
+}
+
 .graph-canvas-box {
   width: 100%;
   height: min(74vh, 680px);

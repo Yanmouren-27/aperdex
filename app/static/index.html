@@ -213,6 +213,17 @@
             <button type="button" class="seg-btn" data-min="3">≥3 合照</button>
             <button type="button" class="seg-btn" data-min="5">≥5 合照</button>
           </div>
+          <select id="graphFolderSelect" class="graph-select" aria-label="按相册筛选图谱">
+            <option value="">全部相册</option>
+          </select>
+          <select id="graphFocusSelect" class="graph-select" aria-label="以某位人物为中心查看关系">
+            <option value="">全部人物</option>
+          </select>
+          <select id="graphLimitSelect" class="graph-select" aria-label="图谱人数上限">
+            <option value="20" selected>核心 20 人</option>
+            <option value="36">较多 36 人</option>
+            <option value="60">全部 (最多 60 人)</option>
+          </select>
           <span class="similar-sub" id="graphStats"></span>
         </div>
         <div class="graph-controls-right">
