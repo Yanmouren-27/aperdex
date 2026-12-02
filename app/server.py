@@ -344,6 +344,7 @@ def api_search(
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     mode: str = Query(default="latest"),
+    fold_similar: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -351,8 +352,10 @@ def api_search(
     query_text = q.strip()
 
     if not query_text:
-        results = idx.browse(folder=norm_folder, limit=limit, mode=mode, offset=offset)
-        scope_count = idx.count_dedup_photos(folder=norm_folder)
+        results = idx.browse(
+            folder=norm_folder, limit=limit, mode=mode, offset=offset, fold_similar=fold_similar
+        )
+        scope_count = idx.count_dedup_photos(folder=norm_folder, fold_similar=fold_similar)
         return {
             "query": "",
             "results": results,
@@ -363,7 +366,12 @@ def api_search(
 
     eng = get_engine()
     raw_hits = idx.search_photos(
-        query_text, eng, folder=norm_folder, limit=limit + 1, offset=offset
+        query_text,
+        eng,
+        folder=norm_folder,
+        limit=limit + 1,
+        offset=offset,
+        fold_similar=fold_similar,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
@@ -515,6 +523,7 @@ def api_person_photos(
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=80, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    fold_similar: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     person = idx.get_person(person_id)
@@ -531,6 +540,7 @@ def api_person_photos(
         folder=norm_folder,
         limit=limit + 1 if query_text else limit,
         offset=offset,
+        fold_similar=fold_similar,
     )
     if query_text:
         has_more = len(raw_results) > limit
@@ -538,7 +548,9 @@ def api_person_photos(
         total_scope = offset + len(results) + (1 if has_more else 0)
     else:
         results = raw_results
-        total_scope = idx.count_person_photos(person_id, folder=norm_folder)
+        total_scope = idx.count_person_photos(
+            person_id, folder=norm_folder, fold_similar=fold_similar
+        )
         has_more = (offset + len(results)) < total_scope
     return {
         "person": person,

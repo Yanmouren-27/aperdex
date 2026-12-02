@@ -9,8 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - **Folder removal & index lifecycle maintenance**: remove indexed folders cleanly (`×` on folder pills with non-destructive confirmation) and prune orphaned photos, videos, face crops, empty people clusters, similar groups, and thumbnails automatically.
 - **Infinite scroll pagination**: incremental `IntersectionObserver` loading across Photos, People, Co-occurrence photos, Videos, Flaws, and Similar Groups.
-- **Near-duplicate photo grouping (`相似分组`)**: surface ultra-similar / burst shots grouped together with automatic sharpest-frame recommendation and one-click `"忽略此提醒"`.
-- **People co-occurrence graph & merge workflows**: interactive force-directed relationship graph (`关系图谱`) built from group photos (click any link to inspect shared photos), plus `"疑似同一人"` suggestions and manual batch person merging with persistent replay across re-clustering.
+- **Near-duplicate photo grouping (`相似分组`) & search folding (`折叠相似`)**: surface ultra-similar / burst shots grouped together with automatic sharpest-frame recommendation and one-click `"忽略此提醒"`, plus a `"折叠相似"` toggle that collapses redundant similar hits during browse and search with an in-lightbox sibling filmstrip.
+- **People co-occurrence graph & merge workflows**: spacious multi-component interactive relationship graph (`关系图谱`) built from group photos with pan/zoom (`适应画布`), smooth avatar node dragging, hover focus isolation, minimum shared-photo threshold filtering, and click-edge shared photo drilldown (`共同合照`), plus `"疑似同一人"` suggestions and manual batch person merging persisted across re-clustering.
 - **Electron desktop packaging (`desktop/`)**: native desktop wrapper with Aperture app icons, splash bootstrap, native folder/file dialogs, and automated Windows `.exe` / macOS `.dmg` workflow (`.github/workflows/release-desktop.yml`).
 
 ### Fixed & Improved

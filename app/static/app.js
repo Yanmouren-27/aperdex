@@ -38,9 +38,15 @@
     flawKind: "all",
     aspect: localStorage.getItem("photoAspect") || "natural",
     density: localStorage.getItem("photoDensity") || "comfortable",
+    foldSimilar: localStorage.getItem("aperdex.foldSimilar") === "1",
     items: [],
     similarGroups: [],
     lightboxIndex: -1,
+    lightboxActivePhoto: null,
+    graphRawData: null,
+    graphMinShared: null,
+    graphView: { tx: 0, ty: 0, scale: 1 },
+    graphController: null,
     foldersCache: [],
     totals: { photos: 0, people: 0, videos: 0, similarGroups: 0, flaws: 0 },
     devices: [],
@@ -117,6 +123,12 @@
     similarPeopleWrap: document.getElementById("similarPeopleWrap"),
     similarPeopleList: document.getElementById("similarPeopleList"),
     peopleGraphWrap: document.getElementById("peopleGraphWrap"),
+    graphMinSharedGroup: document.getElementById("graphMinSharedGroup"),
+    graphStats: document.getElementById("graphStats"),
+    btnGraphZoomOut: document.getElementById("btnGraphZoomOut"),
+    btnGraphZoomReset: document.getElementById("btnGraphZoomReset"),
+    btnGraphZoomIn: document.getElementById("btnGraphZoomIn"),
+    btnGraphFit: document.getElementById("btnGraphFit"),
     graphCanvasBox: document.getElementById("graphCanvasBox"),
     peopleGraphSvg: document.getElementById("peopleGraphSvg"),
     flawBar: document.getElementById("flawBar"),
@@ -129,6 +141,7 @@
     controlsBar: document.getElementById("controlsBar"),
     albumPills: document.getElementById("albumPills"),
     resultStats: document.getElementById("resultStats"),
+    btnFoldSimilar: document.getElementById("btnFoldSimilar"),
     btnShuffle: document.getElementById("btnShuffle"),
     aspectGroup: document.getElementById("aspectGroup"),
     densityGroup: document.getElementById("densityGroup"),
@@ -152,6 +165,7 @@
     btnConfirmOk: document.getElementById("btnConfirmOk"),
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightboxImg"),
+    lbStackStrip: document.getElementById("lbStackStrip"),
     lightboxVideoWrap: document.getElementById("lightboxVideoWrap"),
     lightboxVideo: document.getElementById("lightboxVideo"),
     sceneStrip: document.getElementById("sceneStrip"),
@@ -379,6 +393,11 @@
     el.controlsBar.classList.toggle("hidden", isPeopleOverview);
     el.aspectGroup.classList.toggle("hidden", isSimilarGroups);
     el.densityGroup.classList.toggle("hidden", isSimilarGroups);
+    const showFoldToggle =
+      state.tab === "photos" || (state.tab === "people" && Boolean(state.personId));
+    el.btnFoldSimilar.classList.toggle("hidden", !showFoldToggle || Boolean(state.similarId));
+    el.btnFoldSimilar.classList.toggle("active", state.foldSimilar);
+    el.btnFoldSimilar.setAttribute("aria-pressed", state.foldSimilar ? "true" : "false");
     el.btnShuffle.classList.toggle("hidden", state.tab !== "photos" || Boolean(state.query) || Boolean(state.similarId));
 
     if (!isPeopleOverview) {
@@ -603,17 +622,28 @@
     updateMergeBarUI();
   }
 
+  function pickAutoGraphMinShared(allEdges) {
+    if (!allEdges || allEdges.length <= 16) return 1;
+    const e2 = allEdges.filter((e) => e.shared_photos >= 2);
+    const e3 = allEdges.filter((e) => e.shared_photos >= 3);
+    if (e3.length >= 6 && e2.length > 36) return 3;
+    if (e2.length >= 4) return 2;
+    return 1;
+  }
+
   function renderPeopleGraph(graphData) {
     const svg = el.peopleGraphSvg;
     svg.replaceChildren();
+    svg.classList.remove("has-focus", "is-panning");
+    state.graphController = null;
     el.emptyState.classList.add("hidden");
     el.gallery.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.loadMoreSentinel.classList.add("hidden");
 
-    const allNodes = graphData.nodes || [];
-    const edges = graphData.edges || [];
-    if (allNodes.length === 0 || edges.length === 0) {
+    const allNodes = graphData?.nodes || [];
+    const allEdges = graphData?.edges || [];
+    if (allNodes.length === 0 || allEdges.length === 0) {
       el.peopleGraphWrap.classList.add("hidden");
       el.emptyState.classList.remove("hidden");
       el.emptyTitle.textContent = "暂时没有检测到多人合照关系";
@@ -622,76 +652,232 @@
     }
 
     el.peopleGraphWrap.classList.remove("hidden");
+
+    if (state.graphMinShared === null) {
+      state.graphMinShared = pickAutoGraphMinShared(allEdges);
+    }
+    const minShared = state.graphMinShared;
+    el.graphMinSharedGroup.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.min || 1) === minShared);
+    });
+
+    const filteredEdges = allEdges.filter((e) => e.shared_photos >= minShared);
     const connectedIds = new Set();
-    for (const e of edges) {
+    const degreeScore = new Map();
+    for (const e of filteredEdges) {
       connectedIds.add(e.source);
       connectedIds.add(e.target);
+      degreeScore.set(e.source, (degreeScore.get(e.source) || 0) + e.shared_photos);
+      degreeScore.set(e.target, (degreeScore.get(e.target) || 0) + e.shared_photos);
     }
-    const visNodes = allNodes.filter((n) => connectedIds.has(n.id)).slice(0, 42);
-    const visIdSet = new Set(visNodes.map((n) => n.id));
-    const visEdges = edges.filter((e) => visIdSet.has(e.source) && visIdSet.has(e.target));
+
+    const topNodesRaw = allNodes
+      .filter((n) => connectedIds.has(n.id))
+      .sort(
+        (a, b) =>
+          (degreeScore.get(b.id) || 0) - (degreeScore.get(a.id) || 0) ||
+          (b.photo_count || 0) - (a.photo_count || 0)
+      )
+      .slice(0, 48);
+    const topIdSet = new Set(topNodesRaw.map((n) => n.id));
+    const visEdges = filteredEdges.filter((e) => topIdSet.has(e.source) && topIdSet.has(e.target));
+    const activeEdgeIds = new Set();
+    for (const e of visEdges) {
+      activeEdgeIds.add(e.source);
+      activeEdgeIds.add(e.target);
+    }
+    const visNodesRaw = topNodesRaw.filter((n) => activeEdgeIds.has(n.id));
+
+    if (el.graphStats) {
+      el.graphStats.textContent = `${visNodesRaw.length} 位人物 · ${visEdges.length} 条连线`;
+    }
 
     const rect = el.graphCanvasBox.getBoundingClientRect();
-    const W = Math.max(640, Math.round(rect.width || 960));
-    const H = Math.max(420, Math.round(rect.height || 520));
+    const W = Math.max(760, Math.round(rect.width || 1100));
+    const H = Math.max(500, Math.round(rect.height || 580));
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    const cx = W / 2;
-    const cy = H / 2;
-    const baseR = Math.min(W, H) * 0.34;
-    const nodes = visNodes.map((n, i) => {
-      const ang = (2 * Math.PI * i) / Math.max(1, visNodes.length);
-      return {
-        ...n,
-        x: cx + Math.cos(ang) * baseR,
-        y: cy + Math.sin(ang) * baseR,
-        r: Math.max(24, Math.min(36, 22 + Math.sqrt(n.photo_count || 1) * 1.6)),
-      };
-    });
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-
-    // Quick deterministic force relaxation
-    for (let iter = 0; iter < 140; iter++) {
-      for (let i = 0; i < nodes.length; i++) {
-        for (let j = i + 1; j < nodes.length; j++) {
-          const a = nodes[i];
-          const b = nodes[j];
-          const dx = b.x - a.x || 0.5;
-          const dy = b.y - a.y || 0.5;
-          const d2 = Math.max(220, dx * dx + dy * dy);
-          const dist = Math.sqrt(d2);
-          const push = 3800 / d2;
-          const fx = (dx / dist) * push;
-          const fy = (dy / dist) * push;
-          a.x -= fx;
-          a.y -= fy;
-          b.x += fx;
-          b.y += fy;
-        }
-      }
-      for (const e of visEdges) {
-        const a = nodeById.get(e.source);
-        const b = nodeById.get(e.target);
-        if (!a || !b) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-        const desired = Math.max(120, 190 - Math.min(60, e.shared_photos * 5));
-        const pull = (dist - desired) * 0.045;
-        a.x += (dx / dist) * pull;
-        a.y += (dy / dist) * pull;
-        b.x -= (dx / dist) * pull;
-        b.y -= (dy / dist) * pull;
-      }
-      for (const n of nodes) {
-        n.x += (cx - n.x) * 0.018;
-        n.y += (cy - n.y) * 0.018;
-        n.x = Math.max(n.r + 28, Math.min(W - n.r - 28, n.x));
-        n.y = Math.max(n.r + 24, Math.min(H - n.r - 36, n.y));
-      }
+    const ns = "http://www.w3.org/2000/svg";
+    if (visNodesRaw.length === 0 || visEdges.length === 0) {
+      const msg = document.createElementNS(ns, "text");
+      msg.setAttribute("x", String(W / 2));
+      msg.setAttribute("y", String(H / 2));
+      msg.setAttribute("text-anchor", "middle");
+      msg.setAttribute("fill", "var(--text-sub)");
+      msg.setAttribute("font-size", "14");
+      msg.textContent = `当前「≥${minShared} 合照」下暂无连线，可以点左上角“全部”或调低门槛。`;
+      svg.appendChild(msg);
+      if (el.btnGraphZoomReset) el.btnGraphZoomReset.textContent = "100%";
+      return;
     }
 
-    const ns = "http://www.w3.org/2000/svg";
+    const nodes = visNodesRaw.map((n) => ({
+      ...n,
+      x: 0,
+      y: 0,
+      r: Math.max(20, Math.min(30, 18 + Math.sqrt(n.photo_count || 1) * 1.15)),
+    }));
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    // Build adjacency list & connected components so separate social circles pack cleanly
+    const adj = new Map(nodes.map((n) => [n.id, []]));
+    for (const e of visEdges) {
+      adj.get(e.source)?.push(e.target);
+      adj.get(e.target)?.push(e.source);
+    }
+
+    const visited = new Set();
+    const components = [];
+    for (const n of nodes) {
+      if (visited.has(n.id)) continue;
+      const queue = [n.id];
+      visited.add(n.id);
+      const compNodes = [];
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const curNode = nodeById.get(cur);
+        if (curNode) compNodes.push(curNode);
+        for (const nxt of adj.get(cur) || []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      components.push(compNodes);
+    }
+    components.sort((a, b) => b.length - a.length);
+
+    // Deterministic force layout per component (unclamped local space + collision guard)
+    const compBoxes = [];
+    for (const comp of components) {
+      const compIds = new Set(comp.map((n) => n.id));
+      const compEdges = visEdges.filter((e) => compIds.has(e.source) && compIds.has(e.target));
+      const radius0 = comp.length <= 2 ? 95 : Math.max(145, comp.length * 42);
+      comp.forEach((n, idx) => {
+        const ang = (2 * Math.PI * idx) / Math.max(1, comp.length);
+        n.x = Math.cos(ang) * radius0;
+        n.y = Math.sin(ang) * radius0;
+      });
+
+      const iters = comp.length > 2 ? 220 : 60;
+      for (let iter = 0; iter < iters; iter++) {
+        for (let i = 0; i < comp.length; i++) {
+          for (let j = i + 1; j < comp.length; j++) {
+            const a = comp[i];
+            const b = comp[j];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+              dx = 0.7;
+              dy = 0.5;
+            }
+            const d2 = Math.max(400, dx * dx + dy * dy);
+            const dist = Math.sqrt(d2);
+            const push = 32000 / d2;
+            const fx = (dx / dist) * push;
+            const fy = (dy / dist) * push;
+            a.x -= fx;
+            a.y -= fy;
+            b.x += fx;
+            b.y += fy;
+          }
+        }
+        for (const e of compEdges) {
+          const a = nodeById.get(e.source);
+          const b = nodeById.get(e.target);
+          if (!a || !b) continue;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+          const desired = Math.max(155, 240 - Math.min(72, Math.log2(e.shared_photos + 1) * 28));
+          const pull = (dist - desired) * 0.042;
+          a.x += (dx / dist) * pull;
+          a.y += (dy / dist) * pull;
+          b.x -= (dx / dist) * pull;
+          b.y -= (dy / dist) * pull;
+        }
+        for (const n of comp) {
+          n.x *= 0.992;
+          n.y *= 0.992;
+        }
+        // Strict minimum distance every tick to prevent clumping & label collisions
+        for (let i = 0; i < comp.length; i++) {
+          for (let j = i + 1; j < comp.length; j++) {
+            const a = comp[i];
+            const b = comp[j];
+            const dx = b.x - a.x || 0.6;
+            const dy = b.y - a.y || 0.4;
+            const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
+            const minDist = a.r + b.r + 74;
+            if (dist < minDist) {
+              const sep = (minDist - dist) * 0.52;
+              a.x -= (dx / dist) * sep;
+              a.y -= (dy / dist) * sep;
+              b.x += (dx / dist) * sep;
+              b.y += (dy / dist) * sep;
+            }
+          }
+        }
+      }
+
+      // Final pure collision relaxation pass
+      for (let pass = 0; pass < 14; pass++) {
+        for (let i = 0; i < comp.length; i++) {
+          for (let j = i + 1; j < comp.length; j++) {
+            const a = comp[i];
+            const b = comp[j];
+            const dx = b.x - a.x || 0.6;
+            const dy = b.y - a.y || 0.4;
+            const dist = Math.max(0.1, Math.sqrt(dx * dx + dy * dy));
+            const minDist = a.r + b.r + 74;
+            if (dist < minDist) {
+              const sep = (minDist - dist) * 0.56;
+              a.x -= (dx / dist) * sep;
+              a.y -= (dy / dist) * sep;
+              b.x += (dx / dist) * sep;
+              b.y += (dy / dist) * sep;
+            }
+          }
+        }
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of comp) {
+        minX = Math.min(minX, n.x - n.r - 40);
+        maxX = Math.max(maxX, n.x + n.r + 40);
+        minY = Math.min(minY, n.y - n.r - 24);
+        maxY = Math.max(maxY, n.y + n.r + 48);
+      }
+      compBoxes.push({ comp, minX, minY, w: maxX - minX, h: maxY - minY });
+    }
+
+    // Shelf-pack multiple connected components cleanly into a widescreen aspect ratio
+    const totalArea = compBoxes.reduce((acc, b) => acc + b.w * b.h, 0);
+    const maxRowW = Math.max(1080, Math.sqrt(totalArea) * 1.85);
+    const gap = 82;
+    let curX = 0;
+    let curY = 0;
+    let rowH = 0;
+    for (const box of compBoxes) {
+      if (curX > 0 && curX + box.w > maxRowW) {
+        curX = 0;
+        curY += rowH + gap;
+        rowH = 0;
+      }
+      const offX = curX - box.minX;
+      const offY = curY - box.minY;
+      for (const n of box.comp) {
+        n.x += offX;
+        n.y += offY;
+      }
+      curX += box.w + gap;
+      rowH = Math.max(rowH, box.h);
+    }
+
     const defs = document.createElementNS(ns, "defs");
     for (const n of nodes) {
       const cp = document.createElementNS(ns, "clipPath");
@@ -705,64 +891,177 @@
     }
     svg.appendChild(defs);
 
+    const world = document.createElementNS(ns, "g");
+    world.id = "graphWorld";
     const edgesLayer = document.createElementNS(ns, "g");
     const nodesLayer = document.createElementNS(ns, "g");
-    svg.append(edgesLayer, nodesLayer);
+    world.append(edgesLayer, nodesLayer);
+    svg.appendChild(world);
+
+    const view = state.graphView;
+    const applyWorldTransform = () => {
+      world.setAttribute("transform", `translate(${view.tx},${view.ty}) scale(${view.scale})`);
+      if (el.btnGraphZoomReset) {
+        el.btnGraphZoomReset.textContent = `${Math.round(view.scale * 100)}%`;
+      }
+    };
+
+    const fitGraphToView = () => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of nodes) {
+        minX = Math.min(minX, n.x - n.r - 44);
+        maxX = Math.max(maxX, n.x + n.r + 44);
+        minY = Math.min(minY, n.y - n.r - 24);
+        maxY = Math.max(maxY, n.y + n.r + 48);
+      }
+      const bw = Math.max(120, maxX - minX);
+      const bh = Math.max(120, maxY - minY);
+      const padX = 56;
+      const padTop = 36;
+      const padBottom = 64;
+      const availH = Math.max(160, H - padTop - padBottom);
+      const s = Math.max(0.28, Math.min(1.15, Math.min((W - padX) / bw, availH / bh)));
+      view.scale = s;
+      view.tx = (W - bw * s) / 2 - minX * s;
+      view.ty = padTop + (availH - bh * s) / 2 - minY * s;
+      applyWorldTransform();
+    };
 
     const edgeEls = [];
-    for (const e of visEdges) {
+    const nodeEdgeMap = new Map(nodes.map((n) => [n.id, []]));
+    const showDefaultPills = visEdges.length <= 12;
+
+    for (let eIdx = 0; eIdx < visEdges.length; eIdx++) {
+      const e = visEdges[eIdx];
       const a = nodeById.get(e.source);
       const b = nodeById.get(e.target);
       if (!a || !b) continue;
 
       const g = document.createElementNS(ns, "g");
       g.classList.add("graph-edge-group");
-      const line = document.createElementNS(ns, "line");
-      line.classList.add("graph-edge-line");
-      line.setAttribute("stroke-width", String(Math.min(6, 1.5 + Math.sqrt(e.shared_photos))));
-      line.setAttribute("stroke-opacity", "0.68");
+      if (showDefaultPills) g.classList.add("show-pill");
+
+      const hitPath = document.createElementNS(ns, "path");
+      hitPath.classList.add("graph-edge-hit");
+
+      const linePath = document.createElementNS(ns, "path");
+      linePath.classList.add("graph-edge-line");
+      linePath.setAttribute(
+        "stroke-width",
+        String(Math.min(5.5, 1.4 + Math.sqrt(e.shared_photos) * 0.72))
+      );
+      linePath.setAttribute("stroke-opacity", showDefaultPills ? "0.62" : "0.42");
 
       const pill = document.createElementNS(ns, "g");
       pill.classList.add("graph-edge-pill");
+      const labelTxt = `${e.shared_photos} 合照`;
+      const pillW = Math.max(52, labelTxt.length * 8 + 16);
       const rectBg = document.createElementNS(ns, "rect");
-      rectBg.setAttribute("width", "54");
+      rectBg.setAttribute("width", String(pillW));
       rectBg.setAttribute("height", "20");
-      rectBg.setAttribute("x", "-27");
+      rectBg.setAttribute("x", String(-pillW / 2));
       rectBg.setAttribute("y", "-10");
       rectBg.setAttribute("rx", "10");
       const txt = document.createElementNS(ns, "text");
-      txt.textContent = `${e.shared_photos} 合照`;
+      txt.textContent = labelTxt;
       pill.append(rectBg, txt);
 
-      g.append(line, pill);
-      g.addEventListener("click", () => openCoPhotos(a, b));
+      g.append(hitPath, linePath, pill);
+      const curveSign = eIdx % 2 === 0 ? 1 : -1;
+      const item = { e, a, b, g, hitPath, linePath, pill, curveSign };
+      g.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openCoPhotos(a, b);
+      });
       edgesLayer.appendChild(g);
-      edgeEls.push({ e, a, b, g, line, pill });
+      edgeEls.push(item);
+      nodeEdgeMap.get(a.id)?.push(item);
+      nodeEdgeMap.get(b.id)?.push(item);
     }
 
-    function syncEdges() {
-      for (const item of edgeEls) {
-        item.line.setAttribute("x1", String(item.a.x));
-        item.line.setAttribute("y1", String(item.a.y));
-        item.line.setAttribute("x2", String(item.b.x));
-        item.line.setAttribute("y2", String(item.b.y));
-        const mx = (item.a.x + item.b.x) / 2;
-        const my = (item.a.y + item.b.y) / 2;
-        item.pill.setAttribute("transform", `translate(${mx},${my})`);
+    const updateEdgeGeometry = (item) => {
+      const ax = item.a.x;
+      const ay = item.a.y;
+      const bx = item.b.x;
+      const by = item.b.y;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+      const curve = Math.min(28, dist * 0.11) * item.curveSign;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const qx = (ax + bx) / 2 + nx * curve;
+      const qy = (ay + by) / 2 + ny * curve;
+      const dStr = `M ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+      item.hitPath.setAttribute("d", dStr);
+      item.linePath.setAttribute("d", dStr);
+      const mx = 0.25 * ax + 0.5 * qx + 0.25 * bx;
+      const my = 0.25 * ay + 0.5 * qy + 0.25 * by;
+      item.pill.setAttribute("transform", `translate(${mx.toFixed(1)},${my.toFixed(1)})`);
+    };
+
+    const syncAllEdges = () => {
+      for (const item of edgeEls) updateEdgeGeometry(item);
+    };
+    const syncIncidentEdges = (nodeId) => {
+      for (const item of nodeEdgeMap.get(nodeId) || []) {
+        updateEdgeGeometry(item);
       }
+    };
+    syncAllEdges();
+
+    const nodeGroupMap = new Map();
+    const clearFocus = () => {
+      svg.classList.remove("has-focus");
+      for (const ng of nodeGroupMap.values()) {
+        ng.classList.remove("is-focused", "is-neighbor");
+      }
+      for (const item of edgeEls) {
+        item.g.classList.remove("is-active");
+      }
+    };
+
+    const focusNode = (focusId) => {
+      svg.classList.add("has-focus");
+      nodeGroupMap.get(focusId)?.classList.add("is-focused");
+      for (const item of nodeEdgeMap.get(focusId) || []) {
+        item.g.classList.add("is-active");
+        const otherId = item.a.id === focusId ? item.b.id : item.a.id;
+        nodeGroupMap.get(otherId)?.classList.add("is-neighbor");
+      }
+    };
+
+    const focusEdge = (item) => {
+      svg.classList.add("has-focus");
+      item.g.classList.add("is-active");
+      nodeGroupMap.get(item.a.id)?.classList.add("is-neighbor");
+      nodeGroupMap.get(item.b.id)?.classList.add("is-neighbor");
+    };
+
+    for (const item of edgeEls) {
+      item.g.addEventListener("pointerenter", () => {
+        if (!dragState.mode) focusEdge(item);
+      });
+      item.g.addEventListener("pointerleave", () => {
+        if (!dragState.mode) clearFocus();
+      });
     }
-    syncEdges();
 
     for (const n of nodes) {
       const g = document.createElementNS(ns, "g");
       g.classList.add("graph-node");
-      g.setAttribute("transform", `translate(${n.x},${n.y})`);
+      g.dataset.nid = String(n.id);
+      g.setAttribute("transform", `translate(${n.x.toFixed(1)},${n.y.toFixed(1)})`);
 
       const ring = document.createElementNS(ns, "circle");
       ring.classList.add("graph-node-ring");
       ring.setAttribute("r", String(n.r));
 
       const img = document.createElementNS(ns, "image");
+      img.classList.add("graph-node-avatar");
       img.setAttribute("href", `/api/face/${n.cover_face_id}`);
       img.setAttribute("x", String(-(n.r - 2)));
       img.setAttribute("y", String(-(n.r - 2)));
@@ -771,49 +1070,175 @@
       img.setAttribute("preserveAspectRatio", "xMidYMid slice");
       img.setAttribute("clip-path", `url(#gclip-${n.id})`);
 
+      const hit = document.createElementNS(ns, "circle");
+      hit.classList.add("graph-node-hit");
+      hit.setAttribute("r", String(n.r + 5));
+
+      const dispName = String(n.display_name || "人物");
+      const pillW = Math.max(48, dispName.length * 10.5 + 16);
+      const labelBg = document.createElementNS(ns, "rect");
+      labelBg.classList.add("graph-node-label-bg");
+      labelBg.setAttribute("x", String(-pillW / 2));
+      labelBg.setAttribute("y", String(n.r + 6));
+      labelBg.setAttribute("width", String(pillW));
+      labelBg.setAttribute("height", "20");
+      labelBg.setAttribute("rx", "10");
+
       const label = document.createElementNS(ns, "text");
       label.classList.add("graph-node-label");
       label.setAttribute("y", String(n.r + 16));
-      label.textContent = n.display_name;
+      label.textContent = dispName;
 
-      g.append(ring, img, label);
+      g.append(ring, img, hit, labelBg, label);
       nodesLayer.appendChild(g);
+      nodeGroupMap.set(n.id, g);
 
-      let dragging = false;
-      let moved = false;
-      let startX = 0;
-      let startY = 0;
-
-      g.addEventListener("pointerdown", (ev) => {
-        dragging = true;
-        moved = false;
-        startX = ev.clientX;
-        startY = ev.clientY;
-        g.setPointerCapture(ev.pointerId);
+      g.addEventListener("pointerenter", () => {
+        if (!dragState.mode) focusNode(n.id);
       });
-      g.addEventListener("pointermove", (ev) => {
-        if (!dragging) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
-        const box = svg.getBoundingClientRect();
-        const scaleX = W / Math.max(1, box.width);
-        const scaleY = H / Math.max(1, box.height);
-        n.x = Math.max(n.r + 16, Math.min(W - n.r - 16, n.x + dx * scaleX));
-        n.y = Math.max(n.r + 16, Math.min(H - n.r - 28, n.y + dy * scaleY));
-        startX = ev.clientX;
-        startY = ev.clientY;
-        g.setAttribute("transform", `translate(${n.x},${n.y})`);
-        syncEdges();
-      });
-      g.addEventListener("pointerup", () => {
-        if (!dragging) return;
-        dragging = false;
-        if (!moved) {
-          selectPerson(n.id);
-        }
+      g.addEventListener("pointerleave", () => {
+        if (!dragState.mode) clearFocus();
       });
     }
+
+    // Unified SVG pointer drag (moves nodes seamlessly without native image-drag interception) + pan + wheel zoom
+    const dragState = {
+      mode: null, // "node" | "pan" | null
+      pointerId: null,
+      node: null,
+      nodeEl: null,
+      lastX: 0,
+      lastY: 0,
+      totalDist: 0,
+    };
+
+    svg.ondragstart = (ev) => {
+      ev.preventDefault();
+      return false;
+    };
+
+    svg.onpointerdown = (ev) => {
+      if (ev.button !== 0) return;
+      const nodeEl = ev.target.closest(".graph-node");
+      if (nodeEl) {
+        const nid = Number(nodeEl.dataset.nid || 0);
+        const nodeObj = nodeById.get(nid);
+        if (!nodeObj) return;
+        ev.preventDefault();
+        clearFocus();
+        focusNode(nid);
+        nodeEl.classList.add("is-dragging");
+        dragState.mode = "node";
+        dragState.pointerId = ev.pointerId;
+        dragState.node = nodeObj;
+        dragState.nodeEl = nodeEl;
+        dragState.lastX = ev.clientX;
+        dragState.lastY = ev.clientY;
+        dragState.totalDist = 0;
+        svg.setPointerCapture(ev.pointerId);
+        return;
+      }
+      if (ev.target.closest(".graph-edge-group")) {
+        return;
+      }
+      ev.preventDefault();
+      dragState.mode = "pan";
+      dragState.pointerId = ev.pointerId;
+      dragState.lastX = ev.clientX;
+      dragState.lastY = ev.clientY;
+      dragState.totalDist = 0;
+      svg.classList.add("is-panning");
+      svg.setPointerCapture(ev.pointerId);
+    };
+
+    svg.onpointermove = (ev) => {
+      if (!dragState.mode || ev.pointerId !== dragState.pointerId) return;
+      const dx = ev.clientX - dragState.lastX;
+      const dy = ev.clientY - dragState.lastY;
+      dragState.lastX = ev.clientX;
+      dragState.lastY = ev.clientY;
+      dragState.totalDist += Math.hypot(dx, dy);
+
+      const box = svg.getBoundingClientRect();
+      const vbScaleX = W / Math.max(1, box.width);
+      const vbScaleY = H / Math.max(1, box.height);
+      const vdx = dx * vbScaleX;
+      const vdy = dy * vbScaleY;
+
+      if (dragState.mode === "node" && dragState.node && dragState.nodeEl) {
+        dragState.node.x += vdx / Math.max(0.1, view.scale);
+        dragState.node.y += vdy / Math.max(0.1, view.scale);
+        dragState.nodeEl.setAttribute(
+          "transform",
+          `translate(${dragState.node.x.toFixed(1)},${dragState.node.y.toFixed(1)})`
+        );
+        syncIncidentEdges(dragState.node.id);
+      } else if (dragState.mode === "pan") {
+        view.tx += vdx;
+        view.ty += vdy;
+        applyWorldTransform();
+      }
+    };
+
+    const endDrag = (ev) => {
+      if (!dragState.mode || ev.pointerId !== dragState.pointerId) return;
+      const wasMode = dragState.mode;
+      const movedDist = dragState.totalDist;
+      const targetNode = dragState.node;
+      if (dragState.nodeEl) dragState.nodeEl.classList.remove("is-dragging");
+      svg.classList.remove("is-panning");
+      try {
+        if (svg.hasPointerCapture(ev.pointerId)) {
+          svg.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        // Ignore release errors when pointer already detached.
+      }
+      dragState.mode = null;
+      dragState.pointerId = null;
+      dragState.node = null;
+      dragState.nodeEl = null;
+
+      if (wasMode === "node" && targetNode && movedDist <= 5) {
+        selectPerson(targetNode.id);
+      }
+    };
+
+    svg.onpointerup = endDrag;
+    svg.onpointercancel = endDrag;
+
+    const zoomAtPoint = (factor, clientX, clientY) => {
+      const box = svg.getBoundingClientRect();
+      const vx = ((clientX - box.left) / Math.max(1, box.width)) * W;
+      const vy = ((clientY - box.top) / Math.max(1, box.height)) * H;
+      const nextScale = Math.max(0.25, Math.min(2.8, view.scale * factor));
+      const ratio = nextScale / view.scale;
+      view.tx = vx - (vx - view.tx) * ratio;
+      view.ty = vy - (vy - view.ty) * ratio;
+      view.scale = nextScale;
+      applyWorldTransform();
+    };
+
+    svg.onwheel = (ev) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+      zoomAtPoint(factor, ev.clientX, ev.clientY);
+    };
+
+    state.graphController = {
+      zoomBy: (factor) => {
+        const box = svg.getBoundingClientRect();
+        zoomAtPoint(factor, box.left + box.width / 2, box.top + box.height / 2);
+      },
+      resetZoom: () => {
+        const box = svg.getBoundingClientRect();
+        const factor = 1 / Math.max(0.1, view.scale);
+        zoomAtPoint(factor, box.left + box.width / 2, box.top + box.height / 2);
+      },
+      fitToView: fitGraphToView,
+    };
+
+    fitGraphToView();
   }
 
   function buildPhotoCard(p, idx, { isVideos = false, isGroupCard = false } = {}) {
@@ -834,11 +1259,24 @@
     }
     card.appendChild(img);
 
+    const stackCount = Number(p.similar_stack_count || 1);
     if (isGroupCard && p.recommended) {
       const rec = document.createElement("span");
       rec.className = "rec-badge";
       rec.textContent = "推荐保留";
       card.appendChild(rec);
+    } else if (!isVideos && !isGroupCard && stackCount > 1) {
+      card.classList.add("is-folded-stack");
+      const sbadge = document.createElement("button");
+      sbadge.type = "button";
+      sbadge.className = "stack-badge";
+      sbadge.textContent = `${stackCount} 张相似`;
+      sbadge.title = `点击展开查看已折叠的 ${stackCount} 张相似照片`;
+      sbadge.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openLightbox(idx);
+      });
+      card.appendChild(sbadge);
     } else if (isVideos) {
       const vbadge = document.createElement("span");
       vbadge.className = "video-badge";
@@ -1161,6 +1599,7 @@
           if (state.peopleSubView === "graph") {
             const gData = await apiJson("/api/people/graph");
             if (token !== activeLoadToken) return;
+            state.graphRawData = gData;
             renderPeopleGraph(gData);
           } else {
             const [pData, sugData] = await Promise.all([
@@ -1207,6 +1646,7 @@
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
         if (state.query) params.set("q", state.query);
         if (state.folder) params.set("folder", state.folder);
+        if (state.foldSimilar) params.set("fold_similar", "1");
         const data = await apiJson(`/api/people/${state.personId}/photos?${params.toString()}`);
         if (token !== activeLoadToken) return;
         const person = data.person;
@@ -1305,6 +1745,7 @@
         offset: String(offset),
       });
       if (state.folder) params.set("folder", state.folder);
+      if (state.foldSimilar) params.set("fold_similar", "1");
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
       renderGallery(data.results || [], false, append);
@@ -1501,6 +1942,97 @@
     el.sceneStrip.classList.remove("hidden");
   }
 
+  function showLightboxPhoto(photo, token) {
+    state.lightboxActivePhoto = photo;
+    el.lbAlbum.textContent = photo.album_name || "相册";
+    el.lbFilename.textContent = photo.filename;
+    el.lbDate.textContent = photo.taken_at || "-";
+    el.lbDimLabel.textContent = "图片尺寸";
+    el.lbDim.textContent = photo.width && photo.height ? `${photo.width} × ${photo.height}` : "-";
+    el.lbSize.textContent = formatSize(photo.size_bytes);
+    el.lbPath.textContent = photo.path;
+
+    el.lightboxImg.classList.remove("hidden");
+    el.lightboxImg.src = `/api/photo/${photo.id}?thumb=1`;
+    el.lightboxImg.alt = photo.filename;
+    const fullImg = new Image();
+    fullImg.onload = () => {
+      if (
+        token === lightboxToken &&
+        !el.lightbox.classList.contains("hidden") &&
+        state.lightboxActivePhoto &&
+        state.lightboxActivePhoto.id === photo.id
+      ) {
+        el.lightboxImg.src = fullImg.src;
+      }
+    };
+    fullImg.src = `/api/photo/${photo.id}?thumb=0`;
+
+    const people = photo.people || [];
+    if (people.length > 0) {
+      const frag = document.createDocumentFragment();
+      for (const per of people) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "lb-person-chip";
+        const av = document.createElement("img");
+        av.src = `/api/face/${per.face_id}`;
+        av.alt = per.name;
+        const nm = document.createElement("span");
+        nm.textContent = per.name;
+        chip.append(av, nm);
+        chip.addEventListener("click", () => selectPerson(per.id));
+        frag.appendChild(chip);
+      }
+      el.lbPeopleChips.replaceChildren(frag);
+      el.lbPeopleBlock.classList.remove("hidden");
+    } else {
+      el.lbPeopleBlock.classList.add("hidden");
+    }
+
+    if (photo.flaw) {
+      el.lbFlawText.textContent = photo.flaw.detail_label;
+      el.lbFlawBox.classList.remove("hidden");
+      el.btnLbDismissFlaw.classList.remove("hidden");
+    } else {
+      el.lbFlawBox.classList.add("hidden");
+      el.btnLbDismissFlaw.classList.add("hidden");
+    }
+
+    el.lbStackStrip.querySelectorAll(".stack-thumb-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.pid || 0) === photo.id);
+    });
+  }
+
+  function renderStackStrip(stackItems, activeId, token) {
+    if (!stackItems || stackItems.length <= 1) {
+      el.lbStackStrip.classList.add("hidden");
+      el.lbStackStrip.replaceChildren();
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const label = document.createElement("span");
+    label.className = "stack-strip-label";
+    label.textContent = `已折叠 ${stackItems.length} 张相似`;
+    frag.appendChild(label);
+
+    for (const sib of stackItems) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `stack-thumb-btn ${sib.id === activeId ? "active" : ""}`;
+      btn.dataset.pid = String(sib.id);
+      btn.title = sib.filename;
+      const img = document.createElement("img");
+      img.src = `/api/photo/${sib.id}?thumb=1`;
+      img.alt = sib.filename;
+      btn.appendChild(img);
+      btn.addEventListener("click", () => showLightboxPhoto(sib, token));
+      frag.appendChild(btn);
+    }
+    el.lbStackStrip.replaceChildren(frag);
+    el.lbStackStrip.classList.remove("hidden");
+  }
+
   function openLightbox(idx) {
     if (idx < 0 || idx >= state.items.length) return;
     state.lightboxIndex = idx;
@@ -1508,21 +2040,23 @@
     const token = ++lightboxToken;
     const isVideo = item._kind === "video";
 
-    el.lbAlbum.textContent = item.album_name || "相册";
-    el.lbFilename.textContent = item.filename;
-    el.lbDate.textContent = item.taken_at || "-";
-    el.lbDimLabel.textContent = isVideo ? "视频分辨率" : "图片尺寸";
-    el.lbDim.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "-";
-    el.lbSize.textContent = formatSize(item.size_bytes);
-    el.lbPath.textContent = item.path;
-
     el.lightboxVideo.pause();
     el.lightboxVideo.removeAttribute("src");
     el.lightboxVideo.load();
 
     if (isVideo) {
+      state.lightboxActivePhoto = null;
+      el.lbAlbum.textContent = item.album_name || "相册";
+      el.lbFilename.textContent = item.filename;
+      el.lbDate.textContent = item.taken_at || "-";
+      el.lbDimLabel.textContent = "视频分辨率";
+      el.lbDim.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "-";
+      el.lbSize.textContent = formatSize(item.size_bytes);
+      el.lbPath.textContent = item.path;
+
       el.lightboxImg.classList.add("hidden");
       el.lightboxImg.src = "";
+      el.lbStackStrip.classList.add("hidden");
       el.lightboxVideoWrap.classList.remove("hidden");
       el.lbDurationRow.classList.remove("hidden");
       el.lbDuration.textContent = formatDuration(item.duration_sec);
@@ -1549,50 +2083,10 @@
     } else {
       el.lightboxVideoWrap.classList.add("hidden");
       el.sceneStrip.classList.add("hidden");
-      el.lightboxImg.classList.remove("hidden");
       el.lbDurationRow.classList.add("hidden");
       el.btnLbSimilar.classList.remove("hidden");
-
-      el.lightboxImg.src = `/api/photo/${item.id}?thumb=1`;
-      el.lightboxImg.alt = item.filename;
-      const fullImg = new Image();
-      fullImg.onload = () => {
-        if (token === lightboxToken && !el.lightbox.classList.contains("hidden")) {
-          el.lightboxImg.src = fullImg.src;
-        }
-      };
-      fullImg.src = `/api/photo/${item.id}?thumb=0`;
-
-      const people = item.people || [];
-      if (people.length > 0) {
-        const frag = document.createDocumentFragment();
-        for (const per of people) {
-          const chip = document.createElement("button");
-          chip.type = "button";
-          chip.className = "lb-person-chip";
-          const av = document.createElement("img");
-          av.src = `/api/face/${per.face_id}`;
-          av.alt = per.name;
-          const nm = document.createElement("span");
-          nm.textContent = per.name;
-          chip.append(av, nm);
-          chip.addEventListener("click", () => selectPerson(per.id));
-          frag.appendChild(chip);
-        }
-        el.lbPeopleChips.replaceChildren(frag);
-        el.lbPeopleBlock.classList.remove("hidden");
-      } else {
-        el.lbPeopleBlock.classList.add("hidden");
-      }
-
-      if (item.flaw) {
-        el.lbFlawText.textContent = item.flaw.detail_label;
-        el.lbFlawBox.classList.remove("hidden");
-        el.btnLbDismissFlaw.classList.remove("hidden");
-      } else {
-        el.lbFlawBox.classList.add("hidden");
-        el.btnLbDismissFlaw.classList.add("hidden");
-      }
+      showLightboxPhoto(item, token);
+      renderStackStrip(item.similar_stack_items || [], item.id, token);
     }
 
     el.lightbox.classList.remove("hidden");
@@ -1601,8 +2095,11 @@
 
   function closeLightbox() {
     lightboxToken += 1;
+    state.lightboxActivePhoto = null;
     el.lightbox.classList.add("hidden");
     el.lightboxImg.src = "";
+    el.lbStackStrip.classList.add("hidden");
+    el.lbStackStrip.replaceChildren();
     el.lightboxVideo.pause();
     el.lightboxVideo.removeAttribute("src");
     el.lightboxVideo.load();
@@ -1991,6 +2488,27 @@
       refreshView();
     });
 
+    el.btnFoldSimilar.addEventListener("click", () => {
+      state.foldSimilar = !state.foldSimilar;
+      localStorage.setItem("aperdex.foldSimilar", state.foldSimilar ? "1" : "0");
+      updateTabChrome();
+      showToast(state.foldSimilar ? "已开启搜图与浏览折叠相似照片" : "已关闭折叠相似，显示全部照片");
+      refreshView();
+    });
+
+    el.graphMinSharedGroup.addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".seg-btn");
+      if (!btn) return;
+      state.graphMinShared = Number(btn.dataset.min || 1);
+      if (state.graphRawData) {
+        renderPeopleGraph(state.graphRawData);
+      }
+    });
+    el.btnGraphZoomIn.addEventListener("click", () => state.graphController?.zoomBy(1.22));
+    el.btnGraphZoomOut.addEventListener("click", () => state.graphController?.zoomBy(1 / 1.22));
+    el.btnGraphZoomReset.addEventListener("click", () => state.graphController?.resetZoom());
+    el.btnGraphFit.addEventListener("click", () => state.graphController?.fitToView());
+
     el.btnShuffle.addEventListener("click", () => {
       state.mode = "random";
       refreshView();
@@ -2042,24 +2560,27 @@
     });
 
     el.btnLbSimilar.addEventListener("click", () => {
-      if (state.lightboxIndex >= 0 && state.items[state.lightboxIndex]._kind === "photo") {
-        startSimilarSearch(state.items[state.lightboxIndex]);
+      const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+      if (active && state.items[state.lightboxIndex]?._kind === "photo") {
+        startSimilarSearch(active);
       }
     });
     el.btnLbDismissFlaw.addEventListener("click", () => {
-      if (state.lightboxIndex >= 0 && state.items[state.lightboxIndex]._kind === "photo") {
-        dismissFlaw(state.items[state.lightboxIndex].id);
+      const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+      if (active && state.items[state.lightboxIndex]?._kind === "photo") {
+        dismissFlaw(active.id);
       }
     });
     el.btnLbReveal.addEventListener("click", () => {
       if (state.lightboxIndex >= 0) {
-        const cur = state.items[state.lightboxIndex];
-        revealItem(cur.id, cur._kind === "video", cur.path || "");
+        const base = state.items[state.lightboxIndex];
+        const cur = state.lightboxActivePhoto || base;
+        revealItem(cur.id, base._kind === "video", cur.path || "");
       }
     });
     el.btnLbCopyPath.addEventListener("click", async () => {
       if (state.lightboxIndex < 0) return;
-      const p = state.items[state.lightboxIndex];
+      const p = state.lightboxActivePhoto || state.items[state.lightboxIndex];
       try {
         await navigator.clipboard.writeText(p.path);
         showToast("已复制完整文件路径");

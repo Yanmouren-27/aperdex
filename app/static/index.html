@@ -206,10 +206,29 @@
 
     <section class="people-graph-wrap hidden" id="peopleGraphWrap">
       <div class="graph-topbar">
-        <span class="similar-sub" id="graphHint">拖动头像可调整位置 · 点击连线可查看两人共同合照 · 点击头像查看个人照片</span>
+        <div class="graph-controls-left">
+          <div class="segmented" id="graphMinSharedGroup" role="group" aria-label="关系显示门槛">
+            <button type="button" class="seg-btn" data-min="1">全部</button>
+            <button type="button" class="seg-btn active" data-min="2">≥2 合照</button>
+            <button type="button" class="seg-btn" data-min="3">≥3 合照</button>
+            <button type="button" class="seg-btn" data-min="5">≥5 合照</button>
+          </div>
+          <span class="similar-sub" id="graphStats"></span>
+        </div>
+        <div class="graph-controls-right">
+          <div class="graph-zoom-group" role="group" aria-label="画布缩放控制">
+            <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomOut" title="缩小">−</button>
+            <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomReset" title="重置为 100%">100%</button>
+            <button type="button" class="pill-control graph-tool-btn" id="btnGraphZoomIn" title="放大">+</button>
+            <button type="button" class="pill-control graph-tool-btn" id="btnGraphFit" title="自适应查看全部关系">适应画布</button>
+          </div>
+        </div>
       </div>
       <div class="graph-canvas-box" id="graphCanvasBox">
         <svg id="peopleGraphSvg" class="people-graph-svg" aria-label="人物合照关系图谱"></svg>
+        <div class="graph-floating-hint" id="graphHint">
+          拖拽头像移动 · 拖拽空白平移 · 滚轮缩放 · 悬停高亮关系 · 点击连线看合照
+        </div>
       </div>
     </section>
 
@@ -229,6 +248,7 @@
 
       <div class="view-controls">
         <span class="result-stats" id="resultStats">加载照片库中…</span>
+        <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张">折叠相似</button>
         <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看">随机逛逛</button>
         <div class="segmented" id="aspectGroup" role="group" aria-label="画面比例">
           <button type="button" class="seg-btn active" data-aspect="natural" id="btnAspectNatural">原图比例</button>
@@ -280,6 +300,7 @@
       <div class="lightbox-stage">
         <button type="button" class="nav-arrow prev" id="btnLightboxPrev" aria-label="上一项">‹</button>
         <img id="lightboxImg" src="" alt="" />
+        <div class="stack-strip hidden" id="lbStackStrip" aria-label="同组折叠的相似照片"></div>
         <div class="video-stage hidden" id="lightboxVideoWrap">
           <video id="lightboxVideo" controls playsinline preload="metadata"></video>
           <div class="scene-strip hidden" id="sceneStrip" aria-label="视频关键时间点"></div>

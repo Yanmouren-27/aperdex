@@ -1684,8 +1684,84 @@ def test_windows_reveal_command_and_aperture_logo_copy(
     assert "移除索引" in html
     assert "相似分组" in html
     assert "关系图谱" in html
+    assert "折叠相似" in html
     assert "保留正常" not in html
     assert "保留正常" not in js
+
+
+def test_search_and_browse_fold_similar_photos(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    album = tmp_path / "trip"
+    album.mkdir()
+    for i, col in enumerate(((20, 40, 80), (22, 42, 82), (200, 120, 30))):
+        img_bytes = _make_jpeg_bytes(col, (320 + i * 2, 240))
+        (album / f"shot_{i}.jpg").write_bytes(img_bytes)
+
+    q_vec = np.zeros(512, dtype=np.float32)
+    q_vec[0] = 1.0
+    v_dup = np.zeros(512, dtype=np.float32)
+    v_dup[0] = 0.985
+    v_dup[1] = float(np.sqrt(1.0 - 0.985**2))
+    v_other = np.zeros(512, dtype=np.float32)
+    v_other[20] = 1.0
+
+    class _SeqEngine(_StubEngine):
+        accel_mode = "cpu"
+
+        def __init__(self) -> None:
+            self.encode_calls = 0
+
+        def close(self) -> None:
+            return None
+
+        def encode_image(self, _pil_img: Image.Image) -> tuple[np.ndarray, float]:
+            self.encode_calls += 1
+            if self.encode_calls == 1:
+                return q_vec.copy(), 2.0
+            if self.encode_calls == 2:
+                return v_dup.copy(), 2.0
+            return v_other.copy(), 2.0
+
+        def encode_text(self, _text: str) -> np.ndarray:
+            return q_vec.copy()
+
+    eng = _SeqEngine()
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "photos.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        engine=eng,
+    )
+    idx.sync_folders([album], analyze_photos=False, index_videos=False, index_ocr=False)
+
+    assert idx.count_dedup_photos(fold_similar=False) == 3
+    assert idx.count_dedup_photos(fold_similar=True) == 2
+    assert len(idx.browse(limit=20, fold_similar=False)) == 3
+    folded_browse = idx.browse(limit=20, fold_similar=True)
+    assert len(folded_browse) == 2
+    stacked = [item for item in folded_browse if item.get("similar_stack_count", 1) > 1]
+    assert len(stacked) == 1
+    assert stacked[0]["similar_stack_count"] == 2
+    assert len(stacked[0]["similar_stack_items"]) == 2
+
+    raw_search = idx.search_photos("sunset", eng, limit=20, fold_similar=False)
+    folded_search = idx.search_photos("sunset", eng, limit=20, fold_similar=True)
+    assert len(raw_search) >= 2
+    assert any(it.get("similar_stack_count", 1) == 2 for it in folded_search)
+
+    orig_idx = srv._indexer
+    orig_eng = srv._engine
+    monkeypatch.setattr(srv, "_indexer", idx)
+    monkeypatch.setattr(srv, "_engine", eng)
+    try:
+        with TestClient(app) as client:
+            res = client.get("/api/search", params={"q": "sunset", "fold_similar": "true"})
+            assert res.status_code == 200
+            payload = res.json()
+            assert any(it.get("similar_stack_count", 1) == 2 for it in payload["results"])
+    finally:
+        srv._indexer = orig_idx
+        srv._engine = orig_eng
 
 
 

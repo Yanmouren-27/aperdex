@@ -295,6 +295,8 @@ class PhotoIndexer:
         self._video_id_to_frame_indices: dict[int, list[int]] = {}
         self._video_emb_matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
         self._similar_groups_cache: Optional[list[dict[str, Any]]] = None
+        self._similar_cluster_by_photo_id: dict[int, int] = {}
+        self._similar_clusters_built: bool = False
         self._dismissed_similar_groups: set[str] = set()
 
         self._progress: dict[str, Any] = {
@@ -776,6 +778,8 @@ class PhotoIndexer:
             self._video_emb_matrix = v_matrix
             self._dismissed_similar_groups = {str(r["group_key"]) for r in dismissed_sg_rows}
             self._similar_groups_cache = None
+            self._similar_cluster_by_photo_id = {}
+            self._similar_clusters_built = False
             if avg_ms > 0:
                 self._avg_image_ms = avg_ms
 
@@ -1917,15 +1921,31 @@ class PhotoIndexer:
                     self._save_thumb(int(pid_row["id"]), pil_img)
             conn.commit()
 
-    def count_dedup_photos(self, folder: Optional[str] = None) -> int:
+    def count_dedup_photos(
+        self, folder: Optional[str] = None, fold_similar: bool = False
+    ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        seen_cids: set[int] = set()
+        count = 0
         with self._mem_lock:
+            if fold_similar:
+                self._ensure_similar_clusters_locked()
             for i, p in enumerate(self._photos):
                 if norm_folder and p["folder"] != norm_folder:
                     continue
-                seen_sigs.add(self._dedup_sigs[i])
-        return len(seen_sigs)
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                if fold_similar:
+                    cid = self._similar_cluster_by_photo_id.get(p["id"])
+                    if cid is not None:
+                        if cid in seen_cids:
+                            continue
+                        seen_cids.add(cid)
+                count += 1
+        return count
 
     def browse(
         self,
@@ -1933,6 +1953,7 @@ class PhotoIndexer:
         limit: int = 80,
         mode: str = "latest",
         offset: int = 0,
+        fold_similar: bool = False,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
@@ -1946,6 +1967,13 @@ class PhotoIndexer:
                     continue
                 seen_sigs.add(sig)
                 items.append(p)
+            if fold_similar:
+                enriched = [{**self._enrich_photo(p), "score": None} for p in items]
+                folded = self._fold_similar_items_locked(enriched, use_embedding_fallback=False)
+                if mode == "random":
+                    return random.sample(folded, min(limit, len(folded)))
+                start = max(0, int(offset))
+                return folded[start : start + limit]
             if mode == "random":
                 items = random.sample(items, min(limit, len(items)))
             else:
@@ -2016,6 +2044,7 @@ class PhotoIndexer:
         limit: int = 60,
         person_id_whitelist: Optional[set[int]] = None,
         offset: int = 0,
+        fold_similar: bool = False,
     ) -> list[dict[str, Any]]:
         """Hybrid search using parsed time/person filters, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
@@ -2075,6 +2104,10 @@ class PhotoIndexer:
                         continue
                     seen_sigs.add(sig)
                     results.append({**self._enrich_photo(self._photos[orig_idx]), "score": None})
+                if fold_similar:
+                    results = self._fold_similar_items_locked(
+                        results, use_embedding_fallback=True
+                    )
                 start = max(0, int(offset))
                 return results[start : start + limit]
 
@@ -2105,6 +2138,10 @@ class PhotoIndexer:
                                 "score": None,
                                 "match_pct": 99 if is_exact else 90,
                             }
+                        )
+                    if fold_similar:
+                        results = self._fold_similar_items_locked(
+                            results, use_embedding_fallback=True
                         )
                     start = max(0, int(offset))
                     return results[start : start + limit]
@@ -2169,6 +2206,8 @@ class PhotoIndexer:
                         ),
                     }
                 )
+            if fold_similar:
+                results = self._fold_similar_items_locked(results, use_embedding_fallback=True)
             start = max(0, int(offset))
             return results[start : start + limit]
 
@@ -2219,18 +2258,34 @@ class PhotoIndexer:
         self.reload_memory_index()
         return self.get_person(person_id)
 
-    def count_person_photos(self, person_id: int, folder: Optional[str] = None) -> int:
+    def count_person_photos(
+        self, person_id: int, folder: Optional[str] = None, fold_similar: bool = False
+    ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        seen_cids: set[int] = set()
+        count = 0
         with self._mem_lock:
+            if fold_similar:
+                self._ensure_similar_clusters_locked()
             target_ids = self._person_to_photo_ids.get(person_id, set())
             for i, p in enumerate(self._photos):
                 if p["id"] not in target_ids:
                     continue
                 if norm_folder and p["folder"] != norm_folder:
                     continue
-                seen_sigs.add(self._dedup_sigs[i])
-        return len(seen_sigs)
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                if fold_similar:
+                    cid = self._similar_cluster_by_photo_id.get(p["id"])
+                    if cid is not None:
+                        if cid in seen_cids:
+                            continue
+                        seen_cids.add(cid)
+                count += 1
+        return count
 
     def person_photos(
         self,
@@ -2241,6 +2296,7 @@ class PhotoIndexer:
         query_text: str = "",
         engine: Any = None,
         offset: int = 0,
+        fold_similar: bool = False,
     ) -> list[dict[str, Any]]:
         with self._mem_lock:
             if person_id not in self._person_by_id:
@@ -2258,6 +2314,7 @@ class PhotoIndexer:
                 limit=limit,
                 person_id_whitelist=target_ids,
                 offset=offset,
+                fold_similar=fold_similar,
             )
 
         if query_vec is not None:
@@ -2279,6 +2336,8 @@ class PhotoIndexer:
                     continue
                 seen_sigs.add(sig)
                 results.append({**self._enrich_photo(p), "score": None})
+            if fold_similar:
+                results = self._fold_similar_items_locked(results, use_embedding_fallback=False)
         start = max(0, int(offset))
         return results[start : start + limit]
 
@@ -2561,114 +2620,217 @@ class PhotoIndexer:
         except Exception:
             return None
 
+    @staticmethod
+    def _compact_stack_entry(item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": item["id"],
+            "filename": item["filename"],
+            "taken_at": item["taken_at"],
+            "width": item.get("width", 0),
+            "height": item.get("height", 0),
+            "size_bytes": item.get("size_bytes", 0),
+            "album_name": item.get("album_name", ""),
+            "path": item.get("path", ""),
+            "score": item.get("score"),
+            "match_pct": item.get("match_pct"),
+            "people": item.get("people", []),
+            "flaw": item.get("flaw"),
+        }
+
+    def _ensure_similar_clusters_locked(self) -> list[dict[str, Any]]:
+        """Build raw near-duplicate/burst cluster map and filtered group cards (holds _mem_lock)."""
+        if self._similar_clusters_built and self._similar_groups_cache is not None:
+            return self._similar_groups_cache
+
+        self._similar_cluster_by_photo_id = {}
+        if len(self._photos) < 2 or self._emb_matrix.size == 0:
+            self._similar_groups_cache = []
+            self._similar_clusters_built = True
+            return self._similar_groups_cache
+
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        dedup_indices: list[int] = []
+        for i, _p in enumerate(self._photos):
+            sig = self._dedup_sigs[i]
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            dedup_indices.append(i)
+
+        n = len(dedup_indices)
+        if n < 2:
+            self._similar_groups_cache = []
+            self._similar_clusters_built = True
+            return self._similar_groups_cache
+
+        mat = self._emb_matrix[np.asarray(dedup_indices, dtype=np.int64)]
+        ts_arr = [self._parse_ts(self._photos[i]["taken_at"]) for i in dedup_indices]
+        folders = [self._photos[i]["folder"] for i in dedup_indices]
+
+        used = [False] * n
+        groups: list[dict[str, Any]] = []
+        chunk = 128
+        cluster_seq = 0
+
+        for start in range(0, n, chunk):
+            end = min(n, start + chunk)
+            sims_block = mat[start:end] @ mat.T
+            for local_r in range(end - start):
+                anchor = start + local_r
+                if used[anchor]:
+                    continue
+                row_sims = sims_block[local_r]
+                cand_idxs = np.where(row_sims >= 0.895)[0]
+                if len(cand_idxs) < 2:
+                    continue
+
+                members: list[int] = [anchor]
+                anchor_ts = ts_arr[anchor]
+                anchor_folder = folders[anchor]
+                max_sim = 0.0
+                for c_raw in cand_idxs:
+                    c = int(c_raw)
+                    if c == anchor or used[c]:
+                        continue
+                    sim_val = float(row_sims[c])
+                    is_dup = sim_val >= 0.935
+                    is_burst = (
+                        not is_dup
+                        and folders[c] == anchor_folder
+                        and anchor_ts is not None
+                        and ts_arr[c] is not None
+                        and abs(ts_arr[c] - anchor_ts) <= 180.0
+                    )
+                    if is_dup or is_burst:
+                        members.append(c)
+                        if sim_val > max_sim:
+                            max_sim = sim_val
+
+                if len(members) < 2:
+                    continue
+                cid = cluster_seq
+                cluster_seq += 1
+                for m in members:
+                    used[m] = True
+                    self._similar_cluster_by_photo_id[self._photos[dedup_indices[m]]["id"]] = cid
+
+                orig_ids = sorted(self._photos[dedup_indices[m]]["id"] for m in members)
+                digest = hashlib.sha1(
+                    ",".join(str(pid) for pid in orig_ids).encode("ascii")
+                ).hexdigest()[:16]
+                group_key = f"sg:{digest}"
+                if group_key in self._dismissed_similar_groups:
+                    continue
+
+                enriched_members = []
+                for m in members:
+                    orig_i = dedup_indices[m]
+                    ph = self._photos[orig_i]
+                    has_flaw = ph["id"] in self._photo_to_flaw
+                    px = int(ph.get("width", 0)) * int(ph.get("height", 0))
+                    rank_key = (0 if has_flaw else 1, px, int(ph.get("size_bytes", 0)))
+                    enriched_members.append((rank_key, {**self._enrich_photo(ph), "score": None}))
+                enriched_members.sort(key=lambda x: x[0], reverse=True)
+                photos_out: list[dict[str, Any]] = []
+                for pos, (_rk, item) in enumerate(enriched_members):
+                    item["recommended"] = pos == 0
+                    photos_out.append(item)
+
+                groups.append(
+                    {
+                        "group_key": group_key,
+                        "count": len(photos_out),
+                        "similarity_pct": max(85, min(99, int(round(max_sim * 100)))),
+                        "taken_at": photos_out[0]["taken_at"],
+                        "folders": sorted({ph["folder"] for ph in photos_out}),
+                        "photos": photos_out,
+                    }
+                )
+
+        groups.sort(key=lambda g: (g["similarity_pct"], g["taken_at"]), reverse=True)
+        self._similar_groups_cache = groups
+        self._similar_clusters_built = True
+        return self._similar_groups_cache
+
+    def _fold_similar_items_locked(
+        self, items: list[dict[str, Any]], *, use_embedding_fallback: bool = False
+    ) -> list[dict[str, Any]]:
+        """Collapse near-duplicate / burst siblings while keeping top-ranked representatives."""
+        if len(items) < 2:
+            return items
+        self._ensure_similar_clusters_locked()
+
+        has_emb = self._emb_matrix.size > 0
+        kept: list[dict[str, Any]] = []
+        rep_by_cluster: dict[int, dict[str, Any]] = {}
+        kept_vecs: list[np.ndarray] = []
+        kept_meta: list[tuple[str, Optional[float]]] = []
+
+        for item in items:
+            pid = int(item["id"])
+            cid = self._similar_cluster_by_photo_id.get(pid)
+            target_rep: Optional[dict[str, Any]] = (
+                rep_by_cluster.get(cid) if cid is not None else None
+            )
+
+            vec: Optional[np.ndarray] = None
+            if target_rep is None and use_embedding_fallback and has_emb:
+                idx = self._id_to_idx.get(pid)
+                if idx is not None:
+                    vec = self._emb_matrix[idx]
+                    if kept_vecs and len(kept_vecs) <= 600:
+                        mat = np.vstack(kept_vecs)
+                        sims = mat @ vec
+                        best_pos = int(np.argmax(sims))
+                        best_sim = float(sims[best_pos])
+                        item_ts = self._parse_ts(item.get("taken_at", ""))
+                        item_folder = item.get("folder", "")
+                        rep_folder, rep_ts = kept_meta[best_pos]
+                        is_dup = best_sim >= 0.92
+                        is_burst = (
+                            not is_dup
+                            and best_sim >= 0.895
+                            and item_folder == rep_folder
+                            and item_ts is not None
+                            and rep_ts is not None
+                            and abs(item_ts - rep_ts) <= 180.0
+                        )
+                        if is_dup or is_burst:
+                            target_rep = kept[best_pos]
+
+            if target_rep is not None:
+                target_rep["similar_stack_count"] += 1
+                if len(target_rep["similar_stack_items"]) < 24:
+                    target_rep["similar_stack_items"].append(self._compact_stack_entry(item))
+                continue
+
+            rep = {
+                **item,
+                "similar_stack_count": 1,
+                "similar_stack_items": [self._compact_stack_entry(item)],
+            }
+            kept.append(rep)
+            if cid is not None and cid not in rep_by_cluster:
+                rep_by_cluster[cid] = rep
+            if use_embedding_fallback and has_emb:
+                if vec is None:
+                    idx = self._id_to_idx.get(pid)
+                    vec = self._emb_matrix[idx] if idx is not None else None
+                if vec is not None:
+                    kept_vecs.append(vec)
+                    kept_meta.append(
+                        (item.get("folder", ""), self._parse_ts(item.get("taken_at", "")))
+                    )
+
+        for rep in kept:
+            if rep["similar_stack_count"] <= 1:
+                rep["similar_stack_items"] = []
+        return kept
+
     def _get_similar_groups(self) -> list[dict[str, Any]]:
         """Lazily group visually near-identical and burst-sequence photos."""
         with self._mem_lock:
-            if self._similar_groups_cache is not None:
-                return self._similar_groups_cache
-            if len(self._photos) < 2 or self._emb_matrix.size == 0:
-                self._similar_groups_cache = []
-                return self._similar_groups_cache
-
-            seen_sigs: set[tuple[int, int, int, bytes]] = set()
-            dedup_indices: list[int] = []
-            for i, _p in enumerate(self._photos):
-                sig = self._dedup_sigs[i]
-                if sig in seen_sigs:
-                    continue
-                seen_sigs.add(sig)
-                dedup_indices.append(i)
-
-            n = len(dedup_indices)
-            if n < 2:
-                self._similar_groups_cache = []
-                return self._similar_groups_cache
-
-            mat = self._emb_matrix[np.asarray(dedup_indices, dtype=np.int64)]
-            ts_arr = [self._parse_ts(self._photos[i]["taken_at"]) for i in dedup_indices]
-            folders = [self._photos[i]["folder"] for i in dedup_indices]
-
-            used = [False] * n
-            groups: list[dict[str, Any]] = []
-            chunk = 128
-
-            for start in range(0, n, chunk):
-                end = min(n, start + chunk)
-                sims_block = mat[start:end] @ mat.T
-                for local_r in range(end - start):
-                    anchor = start + local_r
-                    if used[anchor]:
-                        continue
-                    row_sims = sims_block[local_r]
-                    cand_idxs = np.where(row_sims >= 0.895)[0]
-                    if len(cand_idxs) < 2:
-                        continue
-
-                    members: list[int] = [anchor]
-                    anchor_ts = ts_arr[anchor]
-                    anchor_folder = folders[anchor]
-                    max_sim = 0.0
-                    for c_raw in cand_idxs:
-                        c = int(c_raw)
-                        if c == anchor or used[c]:
-                            continue
-                        sim_val = float(row_sims[c])
-                        is_dup = sim_val >= 0.935
-                        is_burst = (
-                            not is_dup
-                            and folders[c] == anchor_folder
-                            and anchor_ts is not None
-                            and ts_arr[c] is not None
-                            and abs(ts_arr[c] - anchor_ts) <= 180.0
-                        )
-                        if is_dup or is_burst:
-                            members.append(c)
-                            if sim_val > max_sim:
-                                max_sim = sim_val
-
-                    if len(members) < 2:
-                        continue
-                    for m in members:
-                        used[m] = True
-
-                    orig_ids = sorted(self._photos[dedup_indices[m]]["id"] for m in members)
-                    digest = hashlib.sha1(
-                        ",".join(str(pid) for pid in orig_ids).encode("ascii")
-                    ).hexdigest()[:16]
-                    group_key = f"sg:{digest}"
-                    if group_key in self._dismissed_similar_groups:
-                        continue
-
-                    enriched_members = []
-                    for m in members:
-                        orig_i = dedup_indices[m]
-                        ph = self._photos[orig_i]
-                        has_flaw = ph["id"] in self._photo_to_flaw
-                        px = int(ph.get("width", 0)) * int(ph.get("height", 0))
-                        rank_key = (0 if has_flaw else 1, px, int(ph.get("size_bytes", 0)))
-                        enriched_members.append(
-                            (rank_key, {**self._enrich_photo(ph), "score": None})
-                        )
-                    enriched_members.sort(key=lambda x: x[0], reverse=True)
-                    photos_out: list[dict[str, Any]] = []
-                    for pos, (_rk, item) in enumerate(enriched_members):
-                        item["recommended"] = pos == 0
-                        photos_out.append(item)
-
-                    groups.append(
-                        {
-                            "group_key": group_key,
-                            "count": len(photos_out),
-                            "similarity_pct": max(85, min(99, int(round(max_sim * 100)))),
-                            "taken_at": photos_out[0]["taken_at"],
-                            "folders": sorted({ph["folder"] for ph in photos_out}),
-                            "photos": photos_out,
-                        }
-                    )
-
-            groups.sort(key=lambda g: (g["similarity_pct"], g["taken_at"]), reverse=True)
-            self._similar_groups_cache = groups
-            return self._similar_groups_cache
+            return self._ensure_similar_clusters_locked()
 
     def list_similar_groups(
         self, folder: Optional[str] = None, limit: int = 20, offset: int = 0

@@ -1751,19 +1751,44 @@ input {
 }
 
 .graph-topbar {
-  padding: 12px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.graph-controls-left,
+.graph-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.graph-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-tool-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .graph-canvas-box {
   width: 100%;
-  height: min(64vh, 580px);
-  min-height: 400px;
+  height: min(74vh, 680px);
+  min-height: 500px;
   position: relative;
-  background: radial-gradient(circle at 50% 45%, var(--surface-muted) 0%, transparent 72%);
+  overflow: hidden;
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .people-graph-svg {
@@ -1771,20 +1796,50 @@ input {
   height: 100%;
   display: block;
   user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+.people-graph-svg.is-panning {
+  cursor: grabbing;
 }
 
 .graph-edge-group {
   cursor: pointer;
+  transition: opacity 0.16s ease;
+}
+
+.graph-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 18;
+  cursor: pointer;
 }
 
 .graph-edge-line {
+  fill: none;
   stroke: var(--border-strong);
-  transition: stroke 0.16s ease, opacity 0.16s ease;
+  stroke-linecap: round;
+  transition: stroke 0.16s ease, stroke-opacity 0.16s ease, stroke-width 0.16s ease;
 }
 
-.graph-edge-group:hover .graph-edge-line {
+.graph-edge-pill {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.graph-edge-group.show-pill .graph-edge-pill,
+.graph-edge-group.is-active .graph-edge-pill,
+.graph-edge-group:hover .graph-edge-pill {
+  opacity: 1;
+}
+
+.graph-edge-group:hover .graph-edge-line,
+.graph-edge-group.is-active .graph-edge-line {
   stroke: var(--ok);
-  opacity: 1 !important;
+  stroke-opacity: 0.96;
 }
 
 .graph-edge-pill rect {
@@ -1792,23 +1847,42 @@ input {
   stroke: var(--border-strong);
 }
 
-.graph-edge-group:hover .graph-edge-pill rect {
+.graph-edge-group:hover .graph-edge-pill rect,
+.graph-edge-group.is-active .graph-edge-pill rect {
   stroke: var(--ok);
 }
 
 .graph-edge-pill text {
   fill: var(--text);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   text-anchor: middle;
   dominant-baseline: central;
 }
 
-.graph-node {
-  cursor: grab;
+.people-graph-svg.has-focus .graph-node {
+  opacity: 0.22;
 }
 
-.graph-node:active {
+.people-graph-svg.has-focus .graph-node.is-focused,
+.people-graph-svg.has-focus .graph-node.is-neighbor {
+  opacity: 1;
+}
+
+.people-graph-svg.has-focus .graph-edge-group {
+  opacity: 0.08;
+}
+
+.people-graph-svg.has-focus .graph-edge-group.is-active {
+  opacity: 1;
+}
+
+.graph-node {
+  cursor: grab;
+  transition: opacity 0.16s ease;
+}
+
+.graph-node.is-dragging {
   cursor: grabbing;
 }
 
@@ -1816,24 +1890,156 @@ input {
   fill: var(--surface);
   stroke: var(--border-strong);
   stroke-width: 2.5;
-  transition: stroke 0.16s ease;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.22));
+  transition: stroke 0.16s ease, stroke-width 0.16s ease;
 }
 
-.graph-node:hover .graph-node-ring {
+.graph-node:hover .graph-node-ring,
+.graph-node.is-focused .graph-node-ring {
   stroke: var(--ok);
+  stroke-width: 3.4;
+}
+
+.graph-node.is-neighbor .graph-node-ring {
+  stroke: var(--ok);
+  stroke-opacity: 0.72;
+}
+
+.graph-node-avatar {
+  pointer-events: none;
+}
+
+.graph-node-hit {
+  fill: transparent;
+  cursor: grab;
+}
+
+.graph-node.is-dragging .graph-node-hit {
+  cursor: grabbing;
+}
+
+.graph-node-label-bg {
+  fill: var(--surface);
+  fill-opacity: 0.9;
+  stroke: var(--border);
+  stroke-width: 1;
+  pointer-events: none;
 }
 
 .graph-node-label {
   fill: var(--text);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
 }
 
-.graph-node-sub {
-  fill: var(--text-sub);
-  font-size: 10.5px;
-  text-anchor: middle;
+.graph-floating-hint {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  color: var(--text-sub);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* Folded Search Stack Badge & Lightbox Strip */
+.photo-card.is-folded-stack {
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.16),
+    4px 4px 0 -1px var(--surface),
+    4px 4px 0 0 var(--border-strong);
+}
+
+.stack-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.stack-badge:hover {
+  background: rgba(15, 23, 42, 0.92);
+}
+
+.stack-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 48px);
+  overflow-x: auto;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(12, 13, 17, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.stack-strip-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.82);
+  padding: 0 4px 0 2px;
+  white-space: nowrap;
+}
+
+.stack-thumb-btn {
+  flex-shrink: 0;
+  padding: 0;
+  width: 52px;
+  height: 38px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: #18181b;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.stack-thumb-btn:hover {
+  opacity: 0.96;
+}
+
+.stack-thumb-btn.active {
+  opacity: 1;
+  border-color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.stack-thumb-btn img {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  border-radius: 0 !important;
+  display: block;
 }
 
 /* Co-occurrence Header Bar */
