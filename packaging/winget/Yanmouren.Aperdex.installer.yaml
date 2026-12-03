@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: Yanmouren.Aperdex
+PackageVersion: 1.5.0
+InstallerType: nullsoft
+Scope: user
+UpgradeBehavior: install
+FileExtensions:
+  - jpg
+  - jpeg
+  - png
+  - heic
+  - arw
+  - cr2
+  - cr3
+  - nef
+  - dng
+  - raf
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Yanmouren-27/aperdex/releases/download/v1.5.0/Aperdex.Setup.1.5.0.exe
+    InstallerSha256: REPLACE_WITH_GENERATE_PACKAGE_MANIFESTS_SCRIPT_SHA256_000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0

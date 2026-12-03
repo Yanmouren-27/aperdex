@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+PackageIdentifier: Yanmouren.Aperdex
+PackageVersion: 1.5.0
+PackageLocale: en-US
+Publisher: Yanmouren
+PackageName: Aperdex
+PackageUrl: https://aperdex.yanmouren.cc
+License: MIT
+ShortDescription: Zero-cloud offline AI search for local photos, OCR, RAWs, and video timestamps.
+ManifestType: locale
+ManifestVersion: 1.6.0

@@ -152,9 +152,9 @@
     </div>
     <div class="panel reveal">
       <h3 data-en="Formats it reads">支持的格式</h3>
-      <p data-en="Including iPhone photos and Sony RAW, stacked with their JPEG twin.">包括 iPhone 照片和索尼原片，原片与同名 JPG 自动叠成一张。</p>
+      <p data-en="Including iPhone photos and 10 major camera RAW formats, stacked with their JPEG twin.">包括 iPhone 照片和 10 种主流相机原片，RAW 与同名 JPG 自动叠成一张。</p>
       <div class="chips-label" data-en="Photos">照片</div>
-      <div class="chips"><span>JPG</span><span>PNG</span><span>WEBP</span><span>BMP</span><span class="hi">HEIC</span><span class="hi">HEIF</span><span class="hi">SONY ARW</span></div>
+      <div class="chips"><span>JPG</span><span>PNG</span><span>WEBP</span><span>BMP</span><span class="hi">HEIC</span><span class="hi">HEIF</span><span class="hi">SONY ARW</span><span class="hi">CANON CR2/CR3</span><span class="hi">NIKON NEF</span><span class="hi">FUJI RAF</span><span class="hi">DNG / ORF / RW2</span></div>
       <div class="chips-label" data-en="Video">视频</div>
       <div class="chips"><span>MP4</span><span>MOV</span><span>M4V</span><span>MKV</span><span>WEBM</span><span>AVI</span></div>
       <div class="chips-label" data-en="Systems">系统</div>
@@ -176,17 +176,17 @@
       <thead><tr>
         <th></th>
         <th class="us">Aperdex</th>
-        <th data-en="Cloud albums">云相册</th>
-        <th class="hide-sm" data-en="Self-hosted (Immich etc.)">自建相册（Immich 等）</th>
-        <th class="hide-sm" data-en="File explorer">系统文件管理器</th>
+        <th data-en="Desktop AI Catalogs (Excire etc.)">桌面 AI 图库（Excire 等）</th>
+        <th class="hide-sm" data-en="Self-hosted (Immich etc.)">自建容器（Immich 等）</th>
+        <th class="hide-sm" data-en="Asset Vaults (Eagle etc.)">素材软件（Eagle 等）</th>
       </tr></thead>
       <tbody>
-        <tr><td data-en="Setup">上手</td><td class="us" data-en="Install & double-click">安装后双击</td><td data-en="App + account">装 App + 注册</td><td class="hide-sm" data-en="Server, Docker, database">服务器、Docker、数据库</td><td class="hide-sm" data-en="Built in">系统自带</td></tr>
-        <tr><td data-en="Where photos go">照片去哪</td><td class="us yes" data-en="Stay on your disk">留在你的硬盘</td><td data-en="Uploaded to the vendor">上传到厂商服务器</td><td class="hide-sm" data-en="Your own server">你自己的服务器</td><td class="hide-sm" data-en="Your disk">你的硬盘</td></tr>
-        <tr><td data-en="Search by sentence">一句话搜图</td><td class="us yes" data-en="Yes, CN / EN">支持，中英文</td><td data-en="Yes">支持</td><td class="hide-sm" data-en="Yes">支持</td><td class="hide-sm" data-en="Filenames only">只能搜文件名</td></tr>
-        <tr><td data-en="Text in screenshots">截图搜文字</td><td class="us yes" data-en="Built in">内置</td><td data-en="Some">部分支持</td><td class="hide-sm" data-en="Plugins">需插件</td><td class="hide-sm" data-en="No">不支持</td></tr>
-        <tr><td data-en="Jump inside videos">视频定位到秒</td><td class="us yes" data-en="Yes">支持</td><td data-en="No">不支持</td><td class="hide-sm" data-en="No">不支持</td><td class="hide-sm" data-en="No">不支持</td></tr>
-        <tr><td data-en="Cost">费用</td><td class="us yes" data-en="Free, open source">免费开源</td><td data-en="Storage subscription">按容量订阅</td><td class="hide-sm" data-en="Your hardware & time">硬件和时间成本</td><td class="hide-sm" data-en="Free">免费</td></tr>
+        <tr><td data-en="Setup & Disk">上手与占盘</td><td class="us yes" data-en="Double-click · Zero file copy">双击即用 · 零双倍占盘</td><td data-en="Account activation + catalog">需账号激活与专有目录</td><td class="hide-sm" data-en="Docker + Postgres + Redis">需配 Docker 与数据库</td><td class="hide-sm" data-en="Copies files into .library">强制复制进 .library 包</td></tr>
+        <tr><td data-en="Original safety">原片安全</td><td class="us yes" data-en="100% Read-only + Drag out">绝对只读 · 原图直拖剪辑</td><td data-en="Catalog managed">受图库目录管理</td><td class="hide-sm" data-en="Server storage layout">接管服务端存储目录</td><td class="hide-sm" data-en="Proprietary folder tree">私有目录结构托管</td></tr>
+        <tr><td data-en="Screenshot OCR">搜截图/发票文字</td><td class="us yes" data-en="Built-in 16 MB CN/EN OCR">内置 16 MB 中英离线包</td><td data-en="Primarily EN/DE">偏英文/德文语境</td><td class="hide-sm" data-en="Extra ML container">需额外部署推理容器</td><td class="hide-sm" data-en="Manual tags / plugins">依赖手动打标或插件</td></tr>
+        <tr><td data-en="Jump inside videos">B-roll 视频跳秒</td><td class="us yes" data-en="Search scene -> play @ 01:42">搜画面直达对应秒数起播</td><td data-en="Clip management only">仅基础片段管理</td><td class="hide-sm" data-en="File-level playback">不支持按画面秒级跳播</td><td class="hide-sm" data-en="Manual bookmarks">需手动打时间戳书签</td></tr>
+        <tr><td data-en="RAW & Offline GPS">十种 RAW + 离线地点</td><td class="us yes" data-en="ARW/CR3/NEF/RAF/DNG + City">全主流 RAW + 离线城市检索</td><td data-en="Yes">支持</td><td class="hide-sm" data-en="Server transcoding">需服务端重度转码</td><td class="hide-sm" data-en="Preview plugins">部分需装扩展</td></tr>
+        <tr><td data-en="Price">价格</td><td class="us yes" data-en="$0 · MIT Open Source">$0 · MIT 免费开源</td><td data-en="Up to $249 one-time">高达 $249 买断</td><td class="hide-sm" data-en="NAS & server upkeep">NAS 硬件与运维成本</td><td class="hide-sm" data-en="Paid per-seat license">商业付费买断</td></tr>
       </tbody>
     </table>
   </div>
@@ -206,7 +206,7 @@
     <details><summary data-en="Will it change or delete my photos?">会改动或删除我的照片吗？</summary><p data-en="Never. It only reads your folders. If you choose to clean up, files go to the system Recycle Bin / Trash where you can restore them.">不会。它只读取文件夹；你主动整理时，文件只会进入系统回收站，随时可以还原。</p></details>
     <details><summary data-en="What computer do I need?">电脑配置有要求吗？</summary><p data-en="Any 64-bit Windows 10/11 PC or Apple Silicon Mac works. A graphics card or Apple M-series chip makes indexing much faster (select AMD Ryzen AI laptops also support optional low-power NPU acceleration).">64 位 Windows 10 / 11 或 Apple 芯片的 Mac 都能用；有独立/集成显卡或 M 系列芯片会快很多（部分锐龙 AI 机型也支持 NPU 低功耗可选加速）。</p></details>
     <details><summary data-en="How fast is it with a big library?">照片很多会不会很慢？</summary><p data-en="The first scan takes a while; after that searching tens of thousands of photos returns in well under a second, and only new or changed files are re-scanned.">第一次整理需要一些时间；之后在几万张照片里搜索通常不到一秒出结果，后续只会处理新增和改动的文件。</p></details>
-    <details><summary data-en="Which photos does it support?">支持哪些照片？</summary><p data-en="JPG, PNG, WEBP, BMP, iPhone HEIC/HEIF and Sony ARW RAW (stacked with the matching JPEG), plus common video formats.">JPG、PNG、WEBP、BMP、iPhone 的 HEIC / HEIF 和索尼 ARW 原片（与同名 JPG 叠放），以及常见视频格式。</p></details>
+    <details><summary data-en="Which photos does it support?">支持哪些照片？</summary><p data-en="JPG, PNG, WEBP, BMP, iPhone HEIC/HEIF and 10 major camera RAW formats (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW — stacked with matching JPEGs), plus common video formats.">JPG、PNG、WEBP、BMP、iPhone 的 HEIC / HEIF，以及索尼、佳能、尼康、富士等 10 种主流相机 RAW 原片（与同名 JPG 叠放），加上常见视频格式。</p></details>
   </div>
 </section>
 

@@ -50,6 +50,8 @@
     favoritesOnly: false,
     activeTag: "",
     tagsCache: [],
+    activeLocation: "",
+    locationsCache: [],
     totalFavorites: 0,
     selectMode: false,
     selectedPhotoIds: [],
@@ -169,6 +171,7 @@
     resultStats: document.getElementById("resultStats"),
     btnFilterFavs: document.getElementById("btnFilterFavs"),
     favFilterCount: document.getElementById("favFilterCount"),
+    locationPills: document.getElementById("locationPills"),
     tagPills: document.getElementById("tagPills"),
     btnSelectMode: document.getElementById("btnSelectMode"),
     batchActionBar: document.getElementById("batchActionBar"),
@@ -215,6 +218,12 @@
     lbFilename: document.getElementById("lbFilename"),
     lbDateLabel: document.getElementById("lbDateLabel"),
     lbDate: document.getElementById("lbDate"),
+    lbLocationRow: document.getElementById("lbLocationRow"),
+    lbLocation: document.getElementById("lbLocation"),
+    manualFolderModal: document.getElementById("manualFolderModal"),
+    manualFolderInput: document.getElementById("manualFolderInput"),
+    btnManualFolderCancel: document.getElementById("btnManualFolderCancel"),
+    btnManualFolderSubmit: document.getElementById("btnManualFolderSubmit"),
     lbDimLabel: document.getElementById("lbDimLabel"),
     lbDim: document.getElementById("lbDim"),
     lbDurationRow: document.getElementById("lbDurationRow"),
@@ -341,6 +350,104 @@
       frag.appendChild(btn);
     }
     el.quickChips.replaceChildren(frag);
+  }
+
+  function captureImgThumbDataUrl(imgEl) {
+    if (!imgEl || !imgEl.complete || !imgEl.naturalWidth) return "";
+    try {
+      const c = document.createElement("canvas");
+      const ratio = imgEl.naturalHeight / imgEl.naturalWidth;
+      c.width = 96;
+      c.height = Math.max(54, Math.min(128, Math.round(96 * ratio)));
+      const ctx = c.getContext("2d");
+      if (!ctx) return "";
+      ctx.drawImage(imgEl, 0, 0, c.width, c.height);
+      return c.toDataURL("image/png");
+    } catch {
+      return "";
+    }
+  }
+
+  function attachMediaDragOut(elNode, mediaItem, imgEl, { isVideo = false } = {}) {
+    if (!elNode || !mediaItem || !mediaItem.path) return;
+    elNode.setAttribute("draggable", "true");
+    elNode.addEventListener("dragstart", (ev) => {
+      let targetPaths = [mediaItem.path];
+      if (
+        !isVideo &&
+        state.selectMode &&
+        state.selectedPhotoIds.length > 1 &&
+        state.selectedPhotoIds.includes(mediaItem.id)
+      ) {
+        const allItems = getAllVisibleSelectablePhotos();
+        const byId = new Map(allItems.map((it) => [it.id, it.path]));
+        const batchPaths = state.selectedPhotoIds
+          .map((id) => byId.get(id))
+          .filter((p) => typeof p === "string" && p.length > 0);
+        if (batchPaths.length > 1) {
+          targetPaths = batchPaths;
+        }
+      }
+
+      elNode.classList.add("is-dragging");
+      if (desktopBridge && typeof desktopBridge.startFileDrag === "function") {
+        ev.preventDefault();
+        const thumbDataUrl = captureImgThumbDataUrl(imgEl);
+        desktopBridge.startFileDrag({ paths: targetPaths, thumbDataUrl });
+        if (targetPaths.length > 1) {
+          showToast(i18n.t("toastBatchDrag", { n: targetPaths.length }));
+        }
+        setTimeout(() => elNode.classList.remove("is-dragging"), 350);
+        return;
+      }
+
+      if (ev.dataTransfer) {
+        const dlUrl = isVideo
+          ? `${window.location.origin}/api/video/stream/${mediaItem.id}`
+          : `${window.location.origin}/api/photo/${mediaItem.id}?thumb=0`;
+        const safeName = (mediaItem.filename || "media").replace(/:/g, "_");
+        ev.dataTransfer.effectAllowed = "copy";
+        ev.dataTransfer.setData("DownloadURL", `application/octet-stream:${safeName}:${dlUrl}`);
+        ev.dataTransfer.setData("text/uri-list", dlUrl);
+        ev.dataTransfer.setData("text/plain", mediaItem.path);
+      }
+    });
+    elNode.addEventListener("dragend", () => {
+      elNode.classList.remove("is-dragging");
+    });
+  }
+
+  function renderLocationPills() {
+    if (!el.locationPills) return;
+    const locs = state.locationsCache || [];
+    if (locs.length === 0 || state.tab !== "photos") {
+      el.locationPills.classList.add("hidden");
+      el.locationPills.replaceChildren();
+      return;
+    }
+    el.locationPills.classList.remove("hidden");
+    const frag = document.createDocumentFragment();
+    const isEn = i18n.getLang() === "en";
+    for (const item of locs.slice(0, 8)) {
+      const key = item.location_zh || item.location;
+      const label = isEn ? item.location_en || key : key;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `tag-filter-pill loc-filter-pill ${state.activeLocation === key ? "active" : ""}`;
+      const nm = document.createElement("span");
+      nm.textContent = `⌖ ${label}`;
+      const cnt = document.createElement("span");
+      cnt.className = "album-count";
+      cnt.textContent = formatNumber(item.count);
+      btn.append(nm, cnt);
+      btn.addEventListener("click", () => {
+        state.activeLocation = state.activeLocation === key ? "" : key;
+        clearSelectedPhotos();
+        refreshView();
+      });
+      frag.appendChild(btn);
+    }
+    el.locationPills.replaceChildren(frag);
   }
 
   function renderTagPills() {
@@ -1761,7 +1868,9 @@
       img.width = p.width;
       img.height = p.height;
     }
+    img.draggable = false;
     card.appendChild(img);
+    attachMediaDragOut(card, p, img, { isVideo: isVideos });
 
     const stackCount = Number(p.similar_stack_count || 1);
     if (isGroupCard && p.recommended) {
@@ -1941,6 +2050,7 @@
         !state.folder &&
         !state.favoritesOnly &&
         !state.activeTag &&
+        !state.activeLocation &&
         state.tab === "photos"
       ) {
         el.emptyTitle.textContent = i18n.t("emptyNoFolderTitle");
@@ -2345,6 +2455,7 @@
       if (state.foldSimilar) params.set("fold_similar", "1");
       if (state.favoritesOnly) params.set("favorites_only", "1");
       if (state.activeTag) params.set("tag", state.activeTag);
+      if (state.activeLocation) params.set("location", state.activeLocation);
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
       renderGallery(data.results || [], false, append);
@@ -2548,6 +2659,18 @@
     el.lbAlbum.textContent = photo.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
     el.lbFilename.textContent = photo.filename;
     el.lbDate.textContent = photo.taken_at || "-";
+    if (el.lbLocationRow && el.lbLocation) {
+      const locText =
+        i18n.getLang() === "en"
+          ? photo.location_en || photo.location_zh || ""
+          : photo.location_zh || photo.location_en || "";
+      if (locText) {
+        el.lbLocation.textContent = locText;
+        el.lbLocationRow.classList.remove("hidden");
+      } else {
+        el.lbLocationRow.classList.add("hidden");
+      }
+    }
     el.lbDimLabel.textContent = i18n.t("lbDimPhoto");
     el.lbDim.textContent = photo.width && photo.height ? `${photo.width} × ${photo.height}` : "-";
     el.lbSize.textContent = formatSize(photo.size_bytes);
@@ -2555,6 +2678,16 @@
 
     el.lightboxImg.classList.remove("hidden");
     el.lightboxImg.src = `/api/photo/${photo.id}?thumb=1`;
+    el.lightboxImg.title = i18n.t("dragCardHint");
+    el.lightboxImg.ondragstart = (ev) => {
+      if (desktopBridge && typeof desktopBridge.startFileDrag === "function" && photo.path) {
+        ev.preventDefault();
+        desktopBridge.startFileDrag({
+          paths: [photo.path],
+          thumbDataUrl: captureImgThumbDataUrl(el.lightboxImg),
+        });
+      }
+    };
     el.lightboxImg.alt = photo.filename;
     const fullImg = new Image();
     fullImg.onload = () => {
@@ -2680,6 +2813,7 @@
       el.lbAlbum.textContent = item.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
       el.lbFilename.textContent = item.filename;
       el.lbDate.textContent = item.taken_at || "-";
+      el.lbLocationRow?.classList.add("hidden");
       el.lbDimLabel.textContent = i18n.t("lbDimVideo");
       el.lbDim.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "-";
       el.lbSize.textContent = formatSize(item.size_bytes);
@@ -3245,6 +3379,10 @@
         state.tagsCache = s.tags;
         renderTagPills();
       }
+      if (Array.isArray(s.locations)) {
+        state.locationsCache = s.locations;
+        renderLocationPills();
+      }
       if (Array.isArray(s.packs)) {
         state.packsCache = s.packs;
         if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
@@ -3291,7 +3429,43 @@
     }
   }
 
-  async function pickAndAddFolder() {
+  function openManualFolderModal() {
+    if (!el.manualFolderModal || !el.manualFolderInput) return;
+    el.manualFolderInput.value = "";
+    el.manualFolderModal.classList.remove("hidden");
+    setTimeout(() => el.manualFolderInput.focus(), 30);
+  }
+
+  function closeManualFolderModal() {
+    el.manualFolderModal?.classList.add("hidden");
+  }
+
+  async function submitManualFolder() {
+    const raw = (el.manualFolderInput?.value || "").trim();
+    if (!raw) return;
+    el.btnManualFolderSubmit.disabled = true;
+    try {
+      const res = await apiJson("/api/folders/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: raw }),
+      });
+      closeManualFolderModal();
+      showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
+      pollStatus();
+      setTimeout(refreshView, 1200);
+    } catch (err) {
+      showToast(err.message || "添加文件夹失败");
+    } finally {
+      el.btnManualFolderSubmit.disabled = false;
+    }
+  }
+
+  async function pickAndAddFolder(ev) {
+    if (ev && ev.shiftKey) {
+      openManualFolderModal();
+      return;
+    }
     el.btnAddFolder.disabled = true;
     const origHtml = el.btnAddFolder.innerHTML;
     el.btnAddFolder.textContent = i18n.t("btnAddingFolder");
@@ -3306,8 +3480,18 @@
           body: JSON.stringify({ folder: chosen }),
         });
       } else {
-        res = await apiJson("/api/folders/pick", { method: "POST" });
-        if (res.cancelled) return;
+        try {
+          res = await apiJson("/api/folders/pick", { method: "POST" });
+        } catch {
+          openManualFolderModal();
+          return;
+        }
+        if (res.cancelled) {
+          if (window.location.hostname !== "127.0.0.1" && window.location.hostname !== "localhost") {
+            openManualFolderModal();
+          }
+          return;
+        }
       }
       showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
       pollStatus();
@@ -3447,6 +3631,7 @@
         !state.folder &&
         !state.favoritesOnly &&
         !state.activeTag &&
+        !state.activeLocation &&
         state.tab === "photos"
       ) {
         pickAndAddFolder();
@@ -3458,6 +3643,7 @@
       state.coPair = null;
       state.favoritesOnly = false;
       state.activeTag = "";
+      state.activeLocation = "";
       clearSelectedPhotos();
       if (state.tab === "similar") {
         state.tab = "photos";
@@ -3549,7 +3735,17 @@
     });
 
     el.btnBenchmark.addEventListener("click", startBenchmark);
-    el.btnAddFolder.addEventListener("click", pickAndAddFolder);
+    el.btnAddFolder.addEventListener("click", (ev) => pickAndAddFolder(ev));
+    el.btnManualFolderCancel?.addEventListener("click", closeManualFolderModal);
+    el.btnManualFolderSubmit?.addEventListener("click", submitManualFolder);
+    el.manualFolderInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        submitManualFolder();
+      } else if (ev.key === "Escape") {
+        closeManualFolderModal();
+      }
+    });
     el.btnReindex.addEventListener("click", triggerReindex);
     el.btnPacks?.addEventListener("click", openPacksModal);
     el.btnClosePacks?.addEventListener("click", closePacksModal);

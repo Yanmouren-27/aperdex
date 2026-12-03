@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: Yanmouren.Aperdex
+PackageVersion: 1.5.0
+PackageLocale: zh-CN
+Publisher: Yanmouren
+PublisherUrl: https://github.com/Yanmouren-27
+PublisherSupportUrl: https://github.com/Yanmouren-27/aperdex/issues
+PackageName: Aperdex
+PackageUrl: https://aperdex.yanmouren.cc
+License: MIT
+LicenseUrl: https://github.com/Yanmouren-27/aperdex/blob/main/LICENSE
+ShortDescription: 完全离线的本地 AI 照片、截图文字、视频跳秒与人物图谱检索引擎（零上传、原盘只读）
+Tags:
+  - photo-search
+  - ocr
+  - clip
+  - offline
+  - local-ai
+  - raw
+  - video-search
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

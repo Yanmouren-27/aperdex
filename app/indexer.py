@@ -31,6 +31,40 @@ THUMB_MAX_EDGE = 480
 _COPY_SUFFIX_RE = re.compile(r"\(\d+\)$")
 
 
+
+_MATMUL_CHUNK_ROWS = 32768
+
+
+def _resolve_index_dtype(total_count: int) -> np.dtype:
+    """Select float16 vs float32 embedding matrix storage (auto -> float16 at >=50k items)."""
+    pref = os.environ.get("APERDEX_INDEX_DTYPE", "auto").strip().lower()
+    if pref in ("fp16", "float16", "half"):
+        return np.dtype(np.float16)
+    if pref in ("fp32", "float32", "full"):
+        return np.dtype(np.float32)
+    return np.dtype(np.float16) if total_count >= 50_000 else np.dtype(np.float32)
+
+
+def _matmul_embeddings_chunked(
+    matrix: np.ndarray, q_vec: np.ndarray, chunk_rows: int = _MATMUL_CHUNK_ROWS
+) -> np.ndarray:
+    """Compute matrix @ q_vec in float32 blocks without allocating a full-matrix float32 copy."""
+    n = int(matrix.shape[0])
+    if n == 0:
+        return np.empty((0,), dtype=np.float32)
+    q32 = np.asarray(q_vec, dtype=np.float32).ravel()
+    if matrix.dtype == np.float32 and n <= chunk_rows:
+        return matrix @ q32
+    out = np.empty((n,), dtype=np.float32)
+    for start in range(0, n, chunk_rows):
+        end = min(start + chunk_rows, n)
+        block = matrix[start:end]
+        if block.dtype != np.float32:
+            block = block.astype(np.float32, copy=False)
+        out[start:end] = block @ q32
+    return out
+
+
 def _encode_query_vec(engine: Any, text: str) -> np.ndarray:
     fn = getattr(engine, "encode_query", None)
     vec = fn(text) if callable(fn) else engine.encode_text(text)
@@ -92,13 +126,24 @@ def _lexical_boost(item: dict[str, Any], parsed: ParsedQuery) -> tuple[float, bo
             code_boost += 0.40
             exact_hit = True
 
+    loc_zh_low = str(item.get("location_zh") or "").lower()
+    loc_en_low = str(item.get("location_en") or "").lower()
+    loc_tok_low = str(item.get("location_tokens") or "").lower()
+
     text_boost = 0.0
+    loc_boost = 0.0
     for term in parsed.lexical_terms:
         low = term.lower()
         if low in fname or low in album_low or low in folder_low or low in path_low:
             text_boost += 0.06
+        if loc_zh_low or loc_en_low or loc_tok_low:
+            if low == loc_zh_low or low == loc_en_low or low in loc_tok_low.split():
+                loc_boost += 0.24
+                exact_hit = True
+            elif (loc_zh_low and low in loc_zh_low) or (loc_en_low and low in loc_en_low):
+                loc_boost += 0.18
 
-    return code_boost + min(0.14, text_boost), exact_hit
+    return code_boost + min(0.14, text_boost) + min(0.30, loc_boost), exact_hit
 
 
 def _compute_adaptive_cutoff(
@@ -467,6 +512,28 @@ class PhotoIndexer:
                     "ALTER TABLE photo_analysis_state "
                     "ADD COLUMN faces_done INTEGER NOT NULL DEFAULT 1"
                 )
+            has_loc_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='photo_locations'"
+            ).fetchone()
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS photo_locations (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    lat REAL,
+                    lon REAL,
+                    location_zh TEXT NOT NULL DEFAULT '',
+                    location_en TEXT NOT NULL DEFAULT '',
+                    location_tokens TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_photo_locations_zh
+                    ON photo_locations(location_zh);
+                """
+            )
+            if not has_loc_tbl:
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES ('gps_backfill_needed', '1')"
+                )
             conn.commit()
 
     def get_meta(self, key: str, default: str = "") -> str:
@@ -543,6 +610,7 @@ class PhotoIndexer:
                 "photo_ocr",
                 "photo_favorites",
                 "photo_tags",
+                "photo_locations",
             ):
                 conn.execute(f"DELETE FROM {tbl} WHERE photo_id IN ({ph})", part)
             conn.execute(f"DELETE FROM photos WHERE id IN ({ph})", part)
@@ -678,7 +746,13 @@ class PhotoIndexer:
             photos: list[dict[str, Any]] = []
             dedup_sigs: list[tuple[int, int, int, bytes]] = []
             id_to_idx: dict[int, int] = {}
-            matrix: np.ndarray = np.empty((0, 0), dtype=np.float32)
+            target_dtype = _resolve_index_dtype(total_photo_cnt)
+            loc_rows = conn.execute(
+                "SELECT photo_id, lat, lon, location_zh, location_en, location_tokens "
+                "FROM photo_locations"
+            ).fetchall()
+            loc_map = {int(lr["photo_id"]): lr for lr in loc_rows}
+            matrix: np.ndarray = np.empty((0, 0), dtype=target_dtype)
             row_idx = 0
 
             for row in photo_cur:
@@ -689,16 +763,16 @@ class PhotoIndexer:
                 else:
                     emb = emb.copy()
                 if matrix.size == 0 and total_photo_cnt > 0:
-                    matrix = np.empty((total_photo_cnt, emb.shape[0]), dtype=np.float32)
+                    matrix = np.empty((total_photo_cnt, emb.shape[0]), dtype=target_dtype)
                 if row_idx >= matrix.shape[0]:
-                    # Defensive grow if concurrent writer inserted mid-read.
-                    extra = np.empty((emb.shape[0],), dtype=np.float32)
+                    extra = np.empty((emb.shape[0],), dtype=target_dtype)
                     matrix = np.vstack([matrix, extra.reshape(1, -1)])
-                matrix[row_idx] = emb
+                matrix[row_idx] = emb.astype(target_dtype, copy=False)
                 pid = int(row["id"])
                 size_b = int(row["size_bytes"])
                 w = int(row["width"])
                 h = int(row["height"])
+                lrow = loc_map.get(pid)
                 photos.append(
                     {
                         "id": pid,
@@ -712,6 +786,11 @@ class PhotoIndexer:
                         "width": w,
                         "height": h,
                         "taken_at": row["taken_at"],
+                        "lat": float(lrow["lat"]) if lrow and lrow["lat"] is not None else None,
+                        "lon": float(lrow["lon"]) if lrow and lrow["lon"] is not None else None,
+                        "location_zh": str(lrow["location_zh"] or "") if lrow else "",
+                        "location_en": str(lrow["location_en"] or "") if lrow else "",
+                        "location_tokens": str(lrow["location_tokens"] or "") if lrow else "",
                     }
                 )
                 dedup_sigs.append((size_b, w, h, emb[:8].round(3).tobytes()))
@@ -1020,6 +1099,87 @@ class PhotoIndexer:
         out.sort(key=lambda x: (-int(x["count"]), str(x["tag"])))
         return out
 
+    def list_locations(self) -> list[dict[str, Any]]:
+        """Return aggregated offline GPS city counts sorted by photo count descending."""
+        counts: dict[str, dict[str, Any]] = {}
+        with self._mem_lock:
+            seen_sigs: set[tuple[int, int, int, bytes]] = set()
+            for i, p in enumerate(self._photos):
+                loc_zh = str(p.get("location_zh") or "").strip()
+                if not loc_zh:
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                entry = counts.get(loc_zh)
+                if entry is None:
+                    counts[loc_zh] = {
+                        "location": loc_zh,
+                        "location_zh": loc_zh,
+                        "location_en": str(p.get("location_en") or loc_zh),
+                        "count": 1,
+                    }
+                else:
+                    entry["count"] += 1
+        out = list(counts.values())
+        out.sort(key=lambda item: (-int(item["count"]), str(item["location_zh"])))
+        return out
+
+    def backfill_missing_gps(self) -> int:
+        """Populate photo_locations for existing indexed photos without re-encoding."""
+        from app.geo_utils import resolve_offline_location, validate_gps_pair
+        from app.raw_utils import _extract_exif_meta_and_gps, extract_raw_preview_bytes
+
+        with self._db_lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT p.id, p.path, p.ext, p.mtime_ns
+                FROM photos p
+                LEFT JOIN photo_locations pl ON pl.photo_id = p.id
+                WHERE pl.photo_id IS NULL OR pl.mtime_ns != p.mtime_ns
+                """
+            ).fetchall()
+        if not rows:
+            self.set_meta("gps_backfill_needed", "0")
+            return 0
+
+        upserts: list[tuple[int, int, Optional[float], Optional[float], str, str, str]] = []
+        hit_count = 0
+        for r in rows:
+            p = Path(r["path"])
+            pid = int(r["id"])
+            mtime_ns = int(r["mtime_ns"])
+            if not p.exists():
+                continue
+            lat, lon, zh, en, toks = None, None, "", "", ""
+            try:
+                ext = str(r["ext"] or p.suffix).lower()
+                preview = extract_raw_preview_bytes(p) if ext == ".raf" else None
+                _t, _ori, gps = _extract_exif_meta_and_gps(p, preview_jpeg=preview)
+                valid = validate_gps_pair(*(gps or (None, None)))
+                if valid:
+                    lat, lon = valid
+                    zh, en, toks = resolve_offline_location(lat, lon)
+                    hit_count += 1
+            except Exception:
+                pass
+            upserts.append((pid, mtime_ns, lat, lon, zh, en, toks))
+
+        if upserts:
+            with self._db_lock, self._connect() as conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO photo_locations "
+                    "(photo_id, mtime_ns, lat, lon, location_zh, location_en, location_tokens) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    upserts,
+                )
+                conn.commit()
+            if hit_count > 0:
+                self.reload_memory_index()
+        self.set_meta("gps_backfill_needed", "0")
+        return hit_count
+
     def set_favorites(self, photo_ids: list[int], favorite: bool) -> int:
         with self._mem_lock:
             clean = sorted({int(pid) for pid in photo_ids if int(pid) in self._id_to_idx})
@@ -1272,6 +1432,13 @@ class PhotoIndexer:
                             meta["taken_at"],
                             emb.astype(np.float32).tobytes(),
                             item["thumb"],
+                            (
+                                meta.get("lat"),
+                                meta.get("lon"),
+                                meta.get("location_zh", ""),
+                                meta.get("location_en", ""),
+                                meta.get("location_tokens", ""),
+                            ),
                         )
 
                     def _flush_encode_micro(done_count: int) -> None:
@@ -1322,23 +1489,7 @@ class PhotoIndexer:
                                         emb, infer_ms = self.engine.encode_image(item["thumb"])
                                     ms_accum += infer_ms
                                     indexed_count += 1
-                                    meta = item["meta"]
-                                    pending_batch.append(
-                                        (
-                                            item["path"],
-                                            item["folder"],
-                                            item["album_name"],
-                                            item["filename"],
-                                            item["ext"],
-                                            meta["mtime_ns"],
-                                            meta["size_bytes"],
-                                            meta["width"],
-                                            meta["height"],
-                                            meta["taken_at"],
-                                            emb.astype(np.float32).tobytes(),
-                                            item["thumb"],
-                                        )
-                                    )
+                                    pending_batch.append(_build_photo_row(item, emb))
                                 except Exception as exc:
                                     skipped_count += 1
                                     with self._progress_lock:
@@ -2164,20 +2315,38 @@ class PhotoIndexer:
     def _commit_batch(self, batch: list[tuple]) -> None:
         with self._db_lock, self._connect() as conn:
             for row in batch:
-                (
-                    path_str,
-                    folder_str,
-                    album_name,
-                    filename,
-                    ext,
-                    mtime_ns,
-                    size_bytes,
-                    width,
-                    height,
-                    taken_at,
-                    emb_bytes,
-                    pil_img,
-                ) = row
+                if len(row) == 13:
+                    (
+                        path_str,
+                        folder_str,
+                        album_name,
+                        filename,
+                        ext,
+                        mtime_ns,
+                        size_bytes,
+                        width,
+                        height,
+                        taken_at,
+                        emb_bytes,
+                        pil_img,
+                        gps_pack,
+                    ) = row
+                else:
+                    (
+                        path_str,
+                        folder_str,
+                        album_name,
+                        filename,
+                        ext,
+                        mtime_ns,
+                        size_bytes,
+                        width,
+                        height,
+                        taken_at,
+                        emb_bytes,
+                        pil_img,
+                    ) = row
+                    gps_pack = (None, None, "", "", "")
                 conn.execute(
                     """
                     INSERT INTO photos (
@@ -2214,7 +2383,15 @@ class PhotoIndexer:
                     "SELECT id FROM photos WHERE path = ?", (path_str,)
                 ).fetchone()
                 if pid_row is not None:
-                    self._save_thumb(int(pid_row["id"]), pil_img)
+                    pid_val = int(pid_row["id"])
+                    self._save_thumb(pid_val, pil_img)
+                    lat, lon, loc_zh, loc_en, loc_tokens = gps_pack
+                    conn.execute(
+                        "INSERT OR REPLACE INTO photo_locations "
+                        "(photo_id, mtime_ns, lat, lon, location_zh, location_en, location_tokens) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (pid_val, mtime_ns, lat, lon, loc_zh, loc_en, loc_tokens),
+                    )
             conn.commit()
 
     def count_dedup_photos(
@@ -2223,9 +2400,11 @@ class PhotoIndexer:
         fold_similar: bool = False,
         favorites_only: bool = False,
         tag: Optional[str] = None,
+        location: Optional[str] = None,
     ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
+        clean_loc = location.strip().lower() if location else ""
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         seen_cids: set[int] = set()
         count = 0
@@ -2239,6 +2418,11 @@ class PhotoIndexer:
                 if favorites_only and p["id"] not in self._favorite_photo_ids:
                     continue
                 if tag_ids is not None and p["id"] not in tag_ids:
+                    continue
+                if clean_loc and clean_loc not in (
+                    str(p.get("location_zh") or "").lower(),
+                    str(p.get("location_en") or "").lower(),
+                ):
                     continue
                 sig = self._dedup_sigs[i]
                 if sig in seen_sigs:
@@ -2262,9 +2446,11 @@ class PhotoIndexer:
         fold_similar: bool = False,
         favorites_only: bool = False,
         tag: Optional[str] = None,
+        location: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
+        clean_loc = location.strip().lower() if location else ""
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         items: list[dict[str, Any]] = []
         with self._mem_lock:
@@ -2275,6 +2461,11 @@ class PhotoIndexer:
                 if favorites_only and p["id"] not in self._favorite_photo_ids:
                     continue
                 if tag_ids is not None and p["id"] not in tag_ids:
+                    continue
+                if clean_loc and clean_loc not in (
+                    str(p.get("location_zh") or "").lower(),
+                    str(p.get("location_en") or "").lower(),
+                ):
                     continue
                 sig = self._dedup_sigs[i]
                 if sig in seen_sigs:
@@ -2312,7 +2503,7 @@ class PhotoIndexer:
         with self._mem_lock:
             if len(self._photos) == 0 or self._emb_matrix.size == 0:
                 return []
-            scores = self._emb_matrix @ q
+            scores = _matmul_embeddings_chunked(self._emb_matrix, q)
             indices = [
                 i
                 for i, p in enumerate(self._photos)
@@ -2361,10 +2552,12 @@ class PhotoIndexer:
         fold_similar: bool = False,
         favorites_only: bool = False,
         tag: Optional[str] = None,
+        location: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """Hybrid search using parsed time/person filters, lexical boosts, and semantic ranking."""
+        """Hybrid search using time, person, GPS, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
+        clean_loc = location.strip().lower() if location else ""
         parsed = parse_search_query(query_text, named_people=self.list_people())
 
         with self._mem_lock:
@@ -2399,10 +2592,49 @@ class PhotoIndexer:
                 for i, p in enumerate(self._photos)
                 if (not norm_folder or p["folder"] == norm_folder)
                 and (allowed_ids is None or p["id"] in allowed_ids)
+                and (
+                    not clean_loc
+                    or clean_loc
+                    in (
+                        str(p.get("location_zh") or "").lower(),
+                        str(p.get("location_en") or "").lower(),
+                    )
+                )
                 and _matches_time(p["taken_at"], parsed, use_season=False)
             ]
             if not base_indices:
                 return []
+
+            # Smart offline GPS location narrowing with graceful semantic fallback
+            gps_residual_sem = parsed.semantic_text
+            if not clean_loc and parsed.lexical_terms:
+                matched_terms: list[str] = []
+                gps_hit_indices: list[int] = []
+                for term in parsed.lexical_terms:
+                    low_t = term.lower()
+                    hits_for_t = [
+                        i
+                        for i in base_indices
+                        if low_t
+                        in (
+                            str(self._photos[i].get("location_zh") or "").lower(),
+                            str(self._photos[i].get("location_en") or "").lower(),
+                            *str(self._photos[i].get("location_tokens") or "").lower().split(),
+                        )
+                    ]
+                    if hits_for_t:
+                        matched_terms.append(term)
+                        gps_hit_indices = (
+                            hits_for_t
+                            if not gps_hit_indices
+                            else [i for i in gps_hit_indices if i in set(hits_for_t)]
+                        )
+                if gps_hit_indices and matched_terms:
+                    base_indices = gps_hit_indices
+                    rem = gps_residual_sem
+                    for mt in matched_terms:
+                        rem = rem.replace(mt, " ")
+                    gps_residual_sem = " ".join(rem.split()).strip(" ,，、的在里拍")
 
             soft_season = False
             candidate_indices = base_indices
@@ -2434,7 +2666,7 @@ class PhotoIndexer:
                 start = max(0, int(offset))
                 return results[start : start + limit]
 
-            if not parsed.semantic_text and has_lex:
+            if not gps_residual_sem and has_lex:
                 lex_hits: list[tuple[bool, float, str, int]] = []
                 for orig_idx in candidate_indices:
                     p = self._photos[orig_idx]
@@ -2469,7 +2701,7 @@ class PhotoIndexer:
                     start = max(0, int(offset))
                     return results[start : start + limit]
 
-            sem_query = parsed.semantic_text or parsed.raw
+            sem_query = gps_residual_sem or parsed.semantic_text or parsed.raw
             if self._emb_matrix.size == 0:
                 return []
             emb_dim = int(self._emb_matrix.shape[1]) if self._emb_matrix.ndim == 2 else 0
@@ -2478,7 +2710,7 @@ class PhotoIndexer:
             cand_matrix = self._emb_matrix[idx_arr]
 
         q_vec = _encode_query_vec(engine, sem_query)
-        raw_scores = cand_matrix @ q_vec
+        raw_scores = _matmul_embeddings_chunked(cand_matrix, q_vec)
         cutoff, median, std, no_visual_match = _compute_adaptive_cutoff(
             raw_scores, emb_dim, min_pool=20
         )
@@ -2774,7 +3006,7 @@ class PhotoIndexer:
                 return {"results": [], "total_in_scope": 0}
 
             frame_scores = (
-                self._video_emb_matrix @ q
+                _matmul_embeddings_chunked(self._video_emb_matrix, q)
                 if q is not None and self._video_emb_matrix.size > 0
                 else None
             )

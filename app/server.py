@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -145,6 +147,35 @@ _bg_executor_lock = threading.Lock()
 _benchmark_lock = threading.Lock()
 
 _ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
+
+
+def _is_lan_enabled() -> bool:
+    return os.environ.get("APERDEX_ALLOW_LAN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_allowed_host(host_name: str) -> bool:
+    if not host_name or host_name in _ALLOWED_LOCAL_HOSTS:
+        return True
+    extra = os.environ.get("APERDEX_ALLOWED_HOSTS", "").strip()
+    if extra:
+        allowed_extra = {h.strip().lower() for h in extra.split(",") if h.strip()}
+        if "*" in allowed_extra or host_name in allowed_extra:
+            return True
+    if _is_lan_enabled():
+        if host_name.endswith(".local") or host_name.endswith(".lan"):
+            return True
+        clean_ip = host_name.strip("[]")
+        try:
+            ip_obj = ipaddress.ip_address(clean_ip)
+            if ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local:
+                return True
+            if isinstance(ip_obj, ipaddress.IPv4Address) and (
+                ip_obj in ipaddress.ip_network("100.64.0.0/10")
+            ):
+                return True
+        except ValueError:
+            pass
+    return False
 
 
 def _submit_bg_task(fn: Any, *args: Any) -> Any:
@@ -403,8 +434,20 @@ async def _local_security_and_cache_headers(request: Request, call_next):
     host_header = request.headers.get("host", "")
     if host_header:
         host_name = _extract_host_name(host_header)
-        if host_name not in _ALLOWED_LOCAL_HOSTS:
+        if not _is_allowed_host(host_name):
             return JSONResponse({"detail": "Forbidden host"}, status_code=403)
+
+    req_token = os.environ.get("APERDEX_ACCESS_TOKEN", "").strip()
+    if req_token:
+        auth_hdr = (request.headers.get("authorization") or "").strip()
+        bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        q_tok = request.query_params.get("token", "").strip()
+        c_tok = (request.cookies.get("aperdex_token") or "").strip()
+        if req_token not in (bearer, q_tok, c_tok):
+            return JSONResponse(
+                {"detail": "Unauthorized: valid APERDEX_ACCESS_TOKEN required"},
+                status_code=401,
+            )
 
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
         sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
@@ -414,7 +457,7 @@ async def _local_security_and_cache_headers(request: Request, call_next):
         if origin and origin.lower() != "null":
             parsed_origin = urllib.parse.urlparse(origin)
             origin_host = (parsed_origin.hostname or "").lower()
-            if origin_host not in _ALLOWED_LOCAL_HOSTS:
+            if not _is_allowed_host(origin_host):
                 return JSONResponse({"detail": "Cross-origin mutation rejected"}, status_code=403)
 
     resp = await call_next(request)
@@ -524,6 +567,8 @@ def api_status() -> dict[str, Any]:
         "total_similar_groups": idx.cached_similar_groups_count,
         "total_favorites": idx.total_favorites,
         "tags": idx.list_tags(),
+        "locations": idx.list_locations()[:24],
+        "lan_enabled": _is_lan_enabled(),
         "folders": folders,
         "indexing": idx.get_progress(),
         "benchmark": bench,
@@ -540,6 +585,7 @@ def api_search(
     fold_similar: bool = Query(default=False),
     favorites_only: bool = Query(default=False),
     tag: Optional[str] = Query(default=None),
+    location: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -555,12 +601,14 @@ def api_search(
             fold_similar=fold_similar,
             favorites_only=favorites_only,
             tag=tag,
+            location=location,
         )
         scope_count = idx.count_dedup_photos(
             folder=norm_folder,
             fold_similar=fold_similar,
             favorites_only=favorites_only,
             tag=tag,
+            location=location,
         )
         return {
             "query": "",
@@ -582,6 +630,7 @@ def api_search(
         fold_similar=fold_similar,
         favorites_only=favorites_only,
         tag=tag,
+        location=location,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
@@ -849,8 +898,11 @@ def api_video_frame(frame_id: int) -> FileResponse:
     )
 
 
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
 @app.get("/api/video/stream/{video_id}")
-def api_video_stream(video_id: int) -> FileResponse:
+def api_video_stream(video_id: int, request: Request) -> Response:
     video = get_indexer().get_video(video_id)
     if video is None:
         raise HTTPException(status_code=404, detail="找不到该视频记录")
@@ -865,9 +917,58 @@ def api_video_stream(video_id: int) -> FileResponse:
         ".mkv": "video/x-matroska",
         ".avi": "video/x-msvideo",
     }
+    media_type = media_map.get(str(video["ext"]).lower(), "video/mp4")
+    file_size = target.stat().st_size
+    range_hdr = (request.headers.get("range") or "").strip()
+
+    if range_hdr:
+        m = _RANGE_RE.match(range_hdr)
+        if m:
+            s_str, e_str = m.group(1), m.group(2)
+            if s_str == "" and e_str != "":
+                suffix_len = int(e_str)
+                start = max(0, file_size - suffix_len)
+                end = file_size - 1
+            else:
+                start = int(s_str) if s_str else 0
+                end = int(e_str) if e_str else file_size - 1
+            if start >= file_size or start > end:
+                return Response(
+                    status_code=416,
+                    headers={
+                        "Content-Range": f"bytes */{file_size}",
+                        "Accept-Ranges": "bytes",
+                    },
+                )
+            end = min(end, file_size - 1)
+            chunk_len = end - start + 1
+
+            def _iter_range(p: Path, offset: int, length: int):
+                with p.open("rb") as fh:
+                    fh.seek(offset)
+                    rem = length
+                    while rem > 0:
+                        data = fh.read(min(256 * 1024, rem))
+                        if not data:
+                            break
+                        rem -= len(data)
+                        yield data
+
+            return StreamingResponse(
+                _iter_range(target, start, chunk_len),
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{file_size}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(chunk_len),
+                },
+            )
+
     return FileResponse(
         target,
-        media_type=media_map.get(str(video["ext"]).lower(), "video/mp4"),
+        media_type=media_type,
+        headers={"Accept-Ranges": "bytes"},
     )
 
 
@@ -1113,6 +1214,12 @@ def api_set_auto_watch(req: AutoWatchRequest) -> dict[str, Any]:
 def api_list_tags() -> dict[str, Any]:
     idx = get_indexer()
     return {"tags": idx.list_tags(), "total_favorites": idx.total_favorites}
+
+
+@app.get("/api/locations")
+def api_list_locations() -> dict[str, Any]:
+    idx = get_indexer()
+    return {"locations": idx.list_locations()}
 
 
 @app.post("/api/photos/favorite")

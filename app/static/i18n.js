@@ -412,6 +412,11 @@
       toastFoldOn: "Similar photo folding enabled",
       toastFoldOff: "Similar photo folding disabled",
       toastPackRemoved: "Optional capability pack uninstalled",
+      lbLocationLabel: "Location",
+      dragCardHint: "Drag original file directly into WeChat, Premiere, CapCut, or Finder",
+      toastBatchDrag: "Dragging {n} original files to external app…",
+      manualFolderTitle: "Enter Folder Path",
+      manualFolderDesc: "Paste the absolute directory path of photos/videos on this machine (Shift+Click '+ Add Folder' anytime):",
     },
   };
 

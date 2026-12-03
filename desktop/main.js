@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -277,6 +277,60 @@ ipcMain.handle("aperdex:reveal-path", async (_event, targetPath) => {
 });
 
 ipcMain.handle("aperdex:version", () => app.getVersion());
+
+function resolveDragIcon(thumbDataUrl) {
+  if (typeof thumbDataUrl === "string" && thumbDataUrl.startsWith("data:image/")) {
+    try {
+      const img = nativeImage.createFromDataURL(thumbDataUrl);
+      if (!img.isEmpty()) {
+        return img.resize({ width: 72 });
+      }
+    } catch {
+      // Fall back to app icon below
+    }
+  }
+  const fallbackPng = path.join(__dirname, "assets", "icon.png");
+  if (fs.existsSync(fallbackPng)) {
+    const icon = nativeImage.createFromPath(fallbackPng);
+    if (!icon.isEmpty()) {
+      return icon.resize({ width: 64, height: 64 });
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+ipcMain.on("aperdex:start-drag", (event, payload) => {
+  if (!payload || typeof payload !== "object") return;
+  const rawPaths = Array.isArray(payload.paths)
+    ? payload.paths
+    : typeof payload.path === "string"
+      ? [payload.path]
+      : [];
+  const validPaths = [];
+  for (const raw of rawPaths) {
+    if (typeof raw !== "string" || !raw.trim() || !path.isAbsolute(raw)) continue;
+    const resolved = path.resolve(raw);
+    try {
+      if (fs.statSync(resolved).isFile()) {
+        validPaths.push(resolved);
+      }
+    } catch {
+      // Skip missing files
+    }
+  }
+  if (validPaths.length === 0) return;
+
+  const icon = resolveDragIcon(payload.thumbDataUrl);
+  const dragOpts =
+    validPaths.length > 1
+      ? { file: validPaths[0], files: validPaths, icon }
+      : { file: validPaths[0], icon };
+  try {
+    event.sender.startDrag(dragOpts);
+  } catch (err) {
+    console.error("[aperdex-drag] startDrag failed:", err);
+  }
+});
 
 app.whenReady().then(async () => {
   createWindow();

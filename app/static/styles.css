@@ -2722,3 +2722,19 @@ input {
   font-size: 12px;
   color: var(--warn);
 }
+
+/* v1.5 Drag-out & Offline GPS Location Pills */
+.photo-card[draggable="true"],
+#lightboxImg[draggable="true"] {
+  cursor: pointer;
+  -webkit-user-drag: element;
+}
+.photo-card.is-dragging {
+  opacity: 0.68;
+  transform: scale(0.985);
+}
+.loc-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}

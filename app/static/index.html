@@ -266,6 +266,7 @@
           <span data-i18n="btnFilterFavs">收藏</span>
           <span class="album-count hidden" id="favFilterCount">0</span>
         </button>
+        <div class="tag-pills" id="locationPills" aria-label="拍摄地点筛选"></div>
         <div class="tag-pills" id="tagPills" aria-label="自定义标签筛选"></div>
         <button type="button" class="pill-control" id="btnSelectMode" aria-pressed="false" data-i18n="btnSelectMode">多选</button>
         <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张" data-i18n="btnFoldSimilar">折叠相似</button>
@@ -350,6 +351,7 @@
           <h3 class="meta-filename" id="lbFilename">文件名</h3>
           <dl class="meta-list">
             <div><dt id="lbDateLabel" data-i18n="lbDateLabel">拍摄时间</dt><dd id="lbDate">-</dd></div>
+            <div id="lbLocationRow" class="hidden"><dt data-i18n="lbLocationLabel">拍摄地点</dt><dd id="lbLocation">-</dd></div>
             <div><dt id="lbDimLabel" data-i18n="lbDimPhoto">图片尺寸</dt><dd id="lbDim">-</dd></div>
             <div id="lbDurationRow" class="hidden"><dt data-i18n="lbDurationLabel">视频时长</dt><dd id="lbDuration">-</dd></div>
             <div><dt data-i18n="lbSizeLabel">文件大小</dt><dd id="lbSize">-</dd></div>
@@ -423,6 +425,18 @@
       </label>
 
       <div class="packs-list" id="packsList"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="manualFolderModal" role="dialog" aria-modal="true" aria-labelledby="manualFolderTitle">
+    <div class="confirm-dialog">
+      <h3 id="manualFolderTitle" data-i18n="manualFolderTitle">输入服务器或本地文件夹路径</h3>
+      <p id="manualFolderDesc" data-i18n="manualFolderDesc">当前运行在远程或无桌面弹窗环境，请直接粘贴要索引的照片/视频目录绝对路径：</p>
+      <input type="text" id="manualFolderInput" class="lb-tag-input" style="margin: 10px 0 16px 0; width: 100%;" placeholder="例如：D:\Photos 或 /mnt/nas/photos" aria-label="文件夹绝对路径" />
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-secondary" id="btnManualFolderCancel" data-i18n="cancel">取消</button>
+        <button type="button" class="btn btn-primary" id="btnManualFolderSubmit" data-i18n="btnAddFolder">添加文件夹</button>
+      </div>
     </div>
   </div>
 

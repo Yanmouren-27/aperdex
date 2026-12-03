@@ -1,7 +1,17 @@
 (() => {
   const QUERIES = {
-    zh: ["木地板上的小黑狗", "抬头看镜头的小狗", "黑色的拉布拉多"],
-    en: ["black puppy on wood floor", "puppy looking up at camera", "black labrador"],
+    zh: [
+      { q: "去年报销的高铁发票", badge: "OCR 命中 · 12MS" },
+      { q: "航拍海浪拍打礁石", badge: "视频直达 01:42 · 24MS" },
+      { q: "代码报错黑底终端截图", badge: "文字+语义 · 18MS" },
+      { q: "去年夏天 大理 洱海日落", badge: "离线GPS+语义 · 31MS" },
+    ],
+    en: [
+      { q: "invoice INV2026 receipt", badge: "OCR HIT · 12MS" },
+      { q: "aerial ocean waves crashing", badge: "VIDEO 01:42 · 24MS" },
+      { q: "dark terminal stacktrace screenshot", badge: "OCR + SCENE · 18MS" },
+      { q: "last summer Kyoto sunset", badge: "OFFLINE GPS · 31MS" },
+    ],
   };
   const KEY = "aperdex.site.lang";
   const stored = localStorage.getItem(KEY);
@@ -47,7 +57,10 @@
   function runQuery() {
     if (!typed) return;
     const list = QUERIES[lang];
-    const q = list[qi % list.length];
+    const entry = list[qi % list.length];
+    const q = typeof entry === "string" ? entry : entry.q;
+    const badgeText = typeof entry === "string" ? "18 HITS · 41MS" : entry.badge;
+    if (res) res.textContent = badgeText;
     qi += 1;
     res.classList.remove("on");
     if (reduce) {
