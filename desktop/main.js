@@ -12,6 +12,103 @@ let backendProcess = null;
 let backendPort = null;
 let backendStderrTail = "";
 let isQuitting = false;
+let currentOverlay = null;
+
+const MIRROR_FEED = "https://dl.yanmouren.cc/shell";
+const GITHUB_FEED = "https://github.com/Yanmouren-27/aperdex/releases/download";
+const EXTERNAL_HOSTS = new Set(["github.com", "aperdex.yanmouren.cc", "dl.yanmouren.cc"]);
+
+function parseSemver(text) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(text || "").trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function compareSemver(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function shellKind() {
+  if (!app.isPackaged) return "source";
+  if (process.platform === "darwin") return "mac";
+  if (process.platform !== "win32") return "linux";
+  return process.env.PORTABLE_EXECUTABLE_DIR ? "portable" : "nsis";
+}
+
+function overlayRootDir() {
+  return path.join(app.getPath("userData"), "overlay");
+}
+
+function readCodeVersion(appParentDir) {
+  try {
+    const text = fs.readFileSync(path.join(appParentDir, "app", "version.py"), "utf8");
+    const m = /__version__\s*=\s*"(\d+\.\d+\.\d+)"/.exec(text);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// A downloaded code update is used only when it is newer than the code bundled in the
+// installer and the installed shell is new enough to run it.
+function loadOverlay(bundledRootDir, pointer = "active.json") {
+  const root = overlayRootDir();
+  try {
+    const active = JSON.parse(fs.readFileSync(path.join(root, pointer), "utf8"));
+    const dir = String(active.dir || "");
+    const version = parseSemver(active.version);
+    const minShell = parseSemver(active.min_shell || active.version);
+    const bundled = parseSemver(readCodeVersion(bundledRootDir));
+    const shellVer = parseSemver(app.getVersion());
+    const resolvedDir = path.resolve(dir);
+    if (!version || !minShell || !shellVer || !fs.existsSync(path.join(resolvedDir, "app", "server.py"))) {
+      return null;
+    }
+    if (!resolvedDir.startsWith(path.resolve(root) + path.sep)) return null;
+    if (compareSemver(minShell, shellVer) > 0) return null;
+    if (bundled && compareSemver(version, bundled) <= 0) {
+      fs.rmSync(root, { recursive: true, force: true });
+      return null;
+    }
+    if (readCodeVersion(resolvedDir) !== String(active.version)) return null;
+    return { ...active, dir: resolvedDir, version: String(active.version) };
+  } catch {
+    return null;
+  }
+}
+
+function discardOverlay(reason) {
+  const root = overlayRootDir();
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "last_error.txt"), String(reason || "").slice(0, 2000));
+    fs.rmSync(path.join(root, "active.json"), { force: true });
+  } catch {
+    // Best effort: the bundled code is started next either way.
+  }
+}
+
+function rememberOverlay() {
+  if (!currentOverlay) return;
+  const root = overlayRootDir();
+  try {
+    const temp = path.join(root, "last-good.json.tmp");
+    fs.writeFileSync(temp, JSON.stringify(currentOverlay), "utf8");
+    fs.renameSync(temp, path.join(root, "last-good.json"));
+    const versions = path.join(root, "versions");
+    // Do not prune versions that the live backend might be staging concurrently.
+    const active = JSON.parse(fs.readFileSync(path.join(root, "active.json"), "utf8"));
+    if (active.version !== currentOverlay.version) return;
+    for (const name of fs.readdirSync(versions)) {
+      const version = parseSemver(name);
+      if (version && compareSemver(version, parseSemver(currentOverlay.version)) < 0) {
+        fs.rmSync(path.join(versions, name), { recursive: true, force: true });
+      }
+    }
+  } catch { /* Best effort; updating and launching do not depend on cleanup. */ }
+}
 
 const singleLock = app.requestSingleInstanceLock();
 if (!singleLock) {
@@ -139,8 +236,9 @@ function stopBackend() {
   }
 }
 
-function startBackend(port) {
+function startBackend(port, pointer = "active.json") {
   const { rootDir, pythonBin } = resolveBackendRuntime();
+  currentOverlay = app.isPackaged && pointer ? loadOverlay(rootDir, pointer) : null;
   const dataDir = process.env.APERDEX_DATA_DIR
     ? process.env.APERDEX_DATA_DIR
     : app.isPackaged
@@ -156,13 +254,19 @@ function startBackend(port) {
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     PYTHONDONTWRITEBYTECODE: "1",
+    APERDEX_SHELL_VERSION: app.getVersion(),
+    APERDEX_SHELL_KIND: shellKind(),
+    APERDEX_UPDATE_DIR: app.isPackaged ? overlayRootDir() : "",
   };
+  if (currentOverlay) {
+    env.APERDEX_BUNDLE_ROOT = rootDir;
+  }
 
   backendProcess = spawn(
     pythonBin,
     [
-      "-m",
-      "uvicorn",
+      "-c",
+      "import os, runpy, sys; sys.path.insert(0, os.getcwd()); runpy.run_module('uvicorn', run_name='__main__', alter_sys=True)",
       "app.server:app",
       "--host",
       "127.0.0.1",
@@ -172,7 +276,7 @@ function startBackend(port) {
       "warning",
     ],
     {
-      cwd: rootDir,
+      cwd: currentOverlay ? currentOverlay.dir : rootDir,
       env,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -332,12 +436,117 @@ ipcMain.on("aperdex:start-drag", (event, payload) => {
   }
 });
 
+ipcMain.handle("aperdex:relaunch", () => {
+  isQuitting = true;
+  stopBackend();
+  app.relaunch({ execPath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath });
+  app.exit(0);
+});
+
+ipcMain.handle("aperdex:open-external", async (_event, url) => {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    throw new Error("无效链接");
+  }
+  if (parsed.protocol !== "https:" || !EXTERNAL_HOSTS.has(parsed.hostname)) {
+    throw new Error("不支持打开该链接");
+  }
+  await shell.openExternal(parsed.toString());
+  return true;
+});
+
+// Whole-installer updates (Windows installed version only). The mirror is tried first, then GitHub.
+let shellUpdater = null;
+let shellDownloadRunning = false;
+let shellUpdateReady = false;
+function getShellUpdater() {
+  if (shellUpdater || shellKind() !== "nsis") return shellUpdater;
+  const { autoUpdater } = require("electron-updater");
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.logger = null;
+  autoUpdater.on("download-progress", (p) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("aperdex:shell-update-progress", {
+        percent: Math.round(p.percent || 0),
+      });
+    }
+  });
+  shellUpdater = autoUpdater;
+  return shellUpdater;
+}
+
+ipcMain.handle("aperdex:shell-update-download", async (_event, version) => {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid update version");
+  const updater = getShellUpdater();
+  if (!updater) throw new Error("当前安装方式不支持自动更新");
+  if (shellDownloadRunning) throw new Error("An installer download is already running");
+  shellDownloadRunning = true;
+  shellUpdateReady = false;
+  try {
+    let lastError = null;
+    for (const base of [MIRROR_FEED, GITHUB_FEED]) {
+      try {
+        updater.previousBlockmapBaseUrlOverride = `${base}/v${app.getVersion()}/`;
+        updater.setFeedURL({ provider: "generic", url: `${base}/v${version}/`, useMultipleRangeRequest: false });
+        const result = await updater.checkForUpdates();
+        if (!result?.isUpdateAvailable || result.updateInfo.version !== version) throw new Error("Requested installer is unavailable");
+        await updater.downloadUpdate();
+        shellUpdateReady = true;
+        return { version };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error("下载更新失败");
+  } finally {
+    shellDownloadRunning = false;
+  }
+});
+
+ipcMain.handle("aperdex:shell-update-install", () => {
+  const updater = getShellUpdater();
+  if (!updater || !shellUpdateReady) throw new Error("Installer has not finished downloading");
+  isQuitting = true;
+  stopBackend();
+  updater.quitAndInstall(false, true);
+});
+
 app.whenReady().then(async () => {
   createWindow();
   try {
     backendPort = await findFreePort(18765);
     startBackend(backendPort);
-    await waitForBackend(backendPort);
+    try {
+      await waitForBackend(backendPort);
+    } catch (err) {
+      if (!currentOverlay || isQuitting) throw err;
+      const failedVersion = currentOverlay.version;
+      stopBackend();
+      discardOverlay(err?.message || err);
+      const lastGood = loadOverlay(resolveBackendRuntime().rootDir, "last-good.json");
+      const root = overlayRootDir();
+      const restore = lastGood && lastGood.version !== failedVersion;
+      if (restore) {
+        try { fs.copyFileSync(path.join(root, "last-good.json"), path.join(root, "active.json")); }
+        catch { /* The last-good pointer still works for this launch. */ }
+      }
+      backendPort = await findFreePort(backendPort + 1);
+      startBackend(backendPort, restore ? "last-good.json" : null);
+      try {
+        await waitForBackend(backendPort);
+      } catch (fallbackError) {
+        if (!currentOverlay || isQuitting) throw fallbackError;
+        stopBackend();
+        discardOverlay(fallbackError?.message || fallbackError);
+        backendPort = await findFreePort(backendPort + 1);
+        startBackend(backendPort, null);
+        await waitForBackend(backendPort);
+      }
+    }
+    rememberOverlay();
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(`http://127.0.0.1:${backendPort}`);
     }

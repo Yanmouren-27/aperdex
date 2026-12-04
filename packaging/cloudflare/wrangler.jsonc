@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "aperdex-update-mirror",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-04",
+  "workers_dev": false,
+  "routes": [{ "pattern": "dl.yanmouren.cc", "custom_domain": true }]
+}

@@ -87,6 +87,14 @@
   </header>
 
   <main class="container">
+    <section class="software-update-banner hidden" id="updateBanner" aria-labelledby="updateBannerTitle">
+      <span class="software-update-icon" aria-hidden="true">↑</span>
+      <div class="software-update-copy"><strong id="updateBannerTitle"></strong><span id="updateBannerSummary"></span></div>
+      <div class="software-update-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="updateDetails"></button>
+        <button type="button" class="btn btn-secondary btn-sm" id="updateLater"></button>
+      </div>
+    </section>
     <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
       <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
         <span data-i18n="tabPhotos">照片</span>
@@ -424,6 +432,21 @@
         <input type="checkbox" id="toggleAutoWatch" class="autowatch-check" checked />
       </label>
 
+      <section class="software-update" aria-labelledby="softwareUpdateTitle">
+        <div class="software-update-head">
+          <span class="software-update-icon" aria-hidden="true">↑</span>
+          <div class="software-update-copy">
+            <strong id="softwareUpdateTitle"></strong>
+            <span id="updateVersions"></span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="updateCheck"></button>
+        </div>
+        <p class="software-update-status" id="updateStatus" role="status"></p>
+        <progress id="updateProgress" class="hidden" max="100"></progress>
+        <details id="updateNotes" class="hidden"><summary id="updateNotesLabel"></summary><div id="updateNotesText"></div></details>
+        <button type="button" class="btn btn-primary btn-sm hidden" id="updateAction"></button>
+        <label class="software-update-option"><input type="checkbox" id="updateAuto" disabled /><span id="updateAutoLabel"></span></label>
+      </section>
       <div class="packs-list" id="packsList"></div>
     </div>
   </div>
@@ -444,5 +467,6 @@
 
   <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/software-update.js"></script>
 </body>
 </html>

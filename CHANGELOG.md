@@ -4,6 +4,17 @@ All notable milestone releases of **Aperdex** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-04
+
+### Added
+- **Optional Anime & Illustration Search pack** (~379 MB; WD ViT Tagger v3): downloads on demand and tags new and existing images locally. Illustration details and some character names improve search ranking without replacing the core model. Windows and macOS use the CPU for this pack.
+- **In-app updates**: the app checks for new releases in the background (toggle in Packs) and shows release notes with an "Update now" button. Everyday updates are a small code-only package (`aperdex-app-<version>.zip`, a few MB) verified by SHA-256, staged outside the install folder and applied on restart with automatic fallback to the bundled code if it fails to start; Windows installed builds can also update the whole installer in place, and other installs get a one-click link to the download page.
+- **Update mirror (`dl.yanmouren.cc`)**: a Cloudflare Worker that forwards GitHub release files and update feeds, tried first with GitHub as automatic fallback.
+- **10 major camera RAW formats** (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW) with JPEG pairing and paired trashing.
+- **Native drag-out** of photos/videos into other apps from the desktop shell.
+- **Offline EXIF GPS city search** with a built-in 110+ city/sight gazetteer and place filter chips.
+- **Large-library memory reduction** (float16 index above 50,000 photos), RFC 9110 `206 Partial Content` video streaming, optional LAN / NAS access (`APERDEX_ALLOW_LAN=1`), manual folder path input (Shift + Add Folder), Winget / Homebrew manifests.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added

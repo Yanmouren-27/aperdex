@@ -424,7 +424,7 @@ def _extract_exif_meta_and_gps(
 
 
 def load_photo_and_meta(
-    path: Path, max_decode_edge: Optional[int] = None
+    path: Path, max_decode_edge: Optional[int] = None, *, preserve_alpha: bool = False
 ) -> tuple[Image.Image, dict]:
     """Open any supported raster/HEIC or RAW image alongside EXIF & offline GPS metadata."""
     stat = path.stat()
@@ -461,7 +461,9 @@ def load_photo_and_meta(
                 src.draft("RGB", (max_decode_edge, max_decode_edge))
             im = ImageOps.exif_transpose(src)
 
-    if im.mode != "RGB":
+    if preserve_alpha and ("A" in im.getbands() or "transparency" in im.info):
+        im = im.convert("RGBA")
+    elif im.mode != "RGB":
         im = im.convert("RGB")
 
     taken_at = exif_taken or datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")

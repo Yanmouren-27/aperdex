@@ -1,7 +1,7 @@
 {
   "name": "aperdex-desktop",
   "productName": "Aperdex",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Local AI photo, people, OCR & video search powered by NPU / GPU / CoreML",
   "main": "main.js",
   "license": "MIT",
@@ -40,11 +40,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },
@@ -53,7 +57,8 @@
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "artifactName": "Aperdex.Setup.${version}.exe"
     },
     "mac": {
       "icon": "assets/icon.png",
@@ -61,13 +66,29 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         }
       ]
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://dl.yanmouren.cc/shell"
+      }
+    ],
+    "portable": {
+      "artifactName": "Aperdex.${version}.exe"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

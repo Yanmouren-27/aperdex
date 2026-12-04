@@ -2738,3 +2738,43 @@ input {
   align-items: center;
   gap: 5px;
 }
+
+.software-update, .software-update-banner {
+  --update-tint: #127466;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.software-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 15px;
+  padding: 11px 14px;
+  border-inline-start: 3px solid var(--update-tint);
+}
+.software-update { display: grid; gap: 10px; padding: 14px; margin-bottom: 14px; }
+.software-update-head, .software-update-actions { display: flex; align-items: center; gap: 8px; }
+.software-update-head { flex-wrap: wrap; }
+.software-update-icon {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: 10px;
+  background: #127466;
+  color: white;
+  font-size: 21px;
+  font-weight: 650;
+  flex: none;
+}
+.software-update-copy { display: grid; flex: 1 1 9rem; gap: 2px; min-width: 0; }
+.software-update-copy span, .software-update-status, .software-update-option { color: var(--text-sub); font-size: 13px; }
+.software-update-status { margin: 0; overflow-wrap: anywhere; }
+.software-update progress { width: 100%; accent-color: var(--update-tint); }
+.software-update details { font-size: 13px; }
+.software-update summary { cursor: pointer; }
+#updateNotesText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow-y: auto; padding: 6px 0; }
+#updateAction { justify-self: start; }
+.software-update-option { display: flex; align-items: center; gap: 8px; width: fit-content; }

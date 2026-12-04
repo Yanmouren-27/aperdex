@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import threading
 import urllib.request
@@ -10,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
+from app.anime_tagger import ANIME_FILES, ANIME_REPO, ANIME_REVISION, AnimeTagger
 from app.npu_engine import MODELS_DIR, USER_MODELS_DIR, resolve_model_path, writable_models_dir
 
 GITHUB_MODELS_TAG = "v1.4.0"
@@ -63,6 +65,17 @@ PACK_SPECS: dict[str, dict[str, Any]] = {
             ("ocr_rec_v4.onnx", "SWHL/RapidOCR", "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx"),
         ],
     },
+    "anime": {
+        "id": "anime",
+        "required": False,
+        "size_mb": 379,
+        "name_zh": "二次元图像识别",
+        "name_en": "Anime & Illustration Search",
+        "desc_zh": "离线识别发色、服饰、猫耳和部分角色，补强照片搜索。后台分析已有图库。",
+        "desc_en": "Recognizes hair colors, outfits, ears, and some characters in illustrations. "
+        "Analyzes existing photos locally after download.",
+        "files": [entry[0] for entry in ANIME_FILES],
+    },
 }
 
 
@@ -91,11 +104,24 @@ class ModelManager:
         spec = PACK_SPECS.get(pack_id)
         if not spec:
             return False
+        if pack_id == "anime":
+            try:
+                return all(
+                    self._find_file(name).stat().st_size == size
+                    for name, _, size, _ in ANIME_FILES
+                )
+            except OSError:
+                return False
         for fname in spec["files"]:
             p = self._find_file(fname)
             if not p.exists() or p.stat().st_size <= 0:
                 return False
         return True
+
+    def anime_tagger(self) -> Optional[AnimeTagger]:
+        if not self.is_pack_installed("anime"):
+            return None
+        return AnimeTagger(*(self._find_file(entry[0]) for entry in ANIME_FILES))
 
     def is_core_ready(self) -> bool:
         return self.is_pack_installed("core")
@@ -126,7 +152,8 @@ class ModelManager:
 
     @staticmethod
     def _stream_download(
-        urls: list[str], dest: Path, progress_cb: Callable[[float], None]
+        urls: list[str], dest: Path, progress_cb: Callable[[float], None],
+        *, expected_size: int = 0, expected_sha256: str = "",
     ) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".tmp")
@@ -138,7 +165,8 @@ class ModelManager:
                     ctype = str(resp.headers.get("Content-Type") or "").lower()
                     if "text/html" in ctype:
                         raise ValueError(f"Unexpected HTML response ({ctype}) from {url}")
-                    total = int(resp.headers.get("Content-Length") or 0)
+                    total = expected_size or int(resp.headers.get("Content-Length") or 0)
+                    digest = hashlib.sha256() if expected_sha256 else None
                     done = 0
                     first_chunk = True
                     with open(tmp, "wb") as f:
@@ -151,11 +179,19 @@ class ModelManager:
                                 head = chunk[:256].lstrip().lower()
                                 if head.startswith((b"<!doctype html", b"<html")):
                                     raise ValueError(f"HTML error page returned from {url}")
-                            f.write(chunk)
                             done += len(chunk)
+                            if expected_size and done > expected_size:
+                                raise ValueError("Model asset exceeds the expected size")
+                            f.write(chunk)
+                            if digest is not None:
+                                digest.update(chunk)
                             if total > 0:
                                 progress_cb(min(0.99, done / total))
-                if tmp.exists() and tmp.stat().st_size > 10_000:
+                if expected_size and done != expected_size:
+                    raise ValueError("Model asset size does not match")
+                if digest is not None and digest.hexdigest() != expected_sha256:
+                    raise ValueError("Model asset checksum does not match")
+                if tmp.exists() and (expected_size or tmp.stat().st_size > 10_000):
                     tmp.replace(dest)
                     return
                 raise ValueError(f"Downloaded payload too small ({done} bytes)")
@@ -198,6 +234,28 @@ class ModelManager:
                                 tmp.replace(dest_dir / base)
                 finally:
                     zip_dest.unlink(missing_ok=True)
+            elif pack_id == "anime":
+                total = sum(entry[2] for entry in ANIME_FILES)
+                completed = 0
+                for local_name, remote_name, size, digest in ANIME_FILES:
+                    target = dest_dir / local_name
+                    present = target.is_file() and target.stat().st_size == size
+                    if present:
+                        with target.open("rb") as model_file:
+                            actual = hashlib.file_digest(model_file, "sha256").hexdigest()
+                        present = actual == digest
+                    if not present:
+                        relative = f"{ANIME_REPO}/resolve/{ANIME_REVISION}/{remote_name}"
+                        self._stream_download(
+                            [f"https://huggingface.co/{relative}",
+                             f"https://hf-mirror.com/{relative}"],
+                            target,
+                            lambda frac: set_prog((completed + frac * size) / total * 100.0),
+                            expected_size=size,
+                            expected_sha256=digest,
+                        )
+                    completed += size
+                    set_prog(completed / total * 100.0)
             else:
                 downloads = list(spec["downloads"])
                 n = len(downloads)

@@ -4,33 +4,71 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v1.4.0)"
+        description: "Release version tag (e.g. v1.5.0)"
         required: true
-        default: "v1.4.0"
+        default: "v1.5.0"
       include_models:
         description: "Bundle ONNX models inside installers (uncheck for slim installer)"
         type: boolean
         required: false
         default: false
 
+      publish_release:
+        description: "Publish the GitHub release after all checks (otherwise create a draft)"
+        type: boolean
+        default: false
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: aperdex-desktop-release-${{ inputs.version }}
+  cancel-in-progress: false
 
 jobs:
-  build-core-models:
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check app scripts tests
+      - run: pytest -q
+      - run: node --test packaging/cloudflare/worker.test.mjs
+
+  build-core-models:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reuse the verified Chinese-CLIP pack for this compatible slim release
+        if: inputs.version == 'v1.5.0' && !inputs.include_models
+        run: |
+          mkdir -p dist
+          curl --fail --location --retry 3 --output dist/aperdex-core-models.zip \
+            https://github.com/Yanmouren-27/aperdex/releases/download/v1.4.0/aperdex-core-models.zip
+          echo '5c8cbc7f48aaeb4deb9b8c4d9a81f350c69924f7677d406912fd350d9a183ec4  dist/aperdex-core-models.zip' | sha256sum -c -
+      - uses: actions/checkout@v4
+        if: inputs.version != 'v1.5.0' || inputs.include_models
+      - uses: actions/setup-python@v5
+        if: inputs.version != 'v1.5.0' || inputs.include_models
+        with:
+          python-version: "3.12"
       - name: Export core ONNX models for slim installer on-demand download
+        if: inputs.version != 'v1.5.0' || inputs.include_models
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install transformers onnx huggingface_hub pillow pillow-heif tokenizers "numpy<2"
           python scripts/export_model.py
       - name: Package aperdex-core-models.zip
+        if: inputs.version != 'v1.5.0' || inputs.include_models
         shell: python
         run: |
           import zipfile
@@ -48,16 +86,26 @@ jobs:
         with:
           name: aperdex-core-models-${{ inputs.version }}
           path: dist/aperdex-core-models.zip
-      - name: Attach core models zip to GitHub Release if present
+          if-no-files-found: error
+
+  build-overlay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build code-only update package and manifest
         env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
-            gh release upload "${{ inputs.version }}" dist/aperdex-core-models.zip --clobber
-          else
-            echo "Release ${{ inputs.version }} not created yet; skipping upload."
-          fi
+          TAG: ${{ inputs.version }}
+        run: python scripts/build_overlay.py --expect-tag "$TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aperdex-update-${{ inputs.version }}
+          if-no-files-found: error
+          path: |
+            dist/aperdex-app-*.zip
+            dist/update-manifest.json
 
   build-desktop:
     strategy:
@@ -100,9 +148,12 @@ jobs:
           python desktop/scripts/stage_backend.py $ARGS
 
       - name: Sync package version & build desktop icons
+        env:
+          TAG: ${{ inputs.version }}
         shell: bash
         run: |
-          VER="${{ inputs.version }}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          VER="$TAG"
           VER="${VER#v}"
           npm --prefix desktop version "$VER" --no-git-tag-version --allow-same-version
 
@@ -123,22 +174,60 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aperdex-desktop-${{ matrix.platform }}-${{ matrix.arch }}-${{ inputs.version }}
+          if-no-files-found: error
           path: |
             desktop/dist/*.exe
             desktop/dist/*.dmg
             desktop/dist/*-mac.zip
+            desktop/dist/latest*.yml
+            desktop/dist/*.blockmap
 
-      - name: Attach installers to GitHub Release if present
+
+  publish-update:
+    needs: [validate, build-core-models, build-overlay, build-desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aperdex-*-${{ inputs.version }}
+          path: artifacts
+      - name: Verify complete assets, then create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish_release }}
         shell: bash
         run: |
-          if gh release view "${{ inputs.version }}" >/dev/null 2>&1; then
-            for f in desktop/dist/*.exe desktop/dist/*.dmg desktop/dist/*-arm64-mac.zip; do
-              if [ -e "$f" ]; then
-                gh release upload "${{ inputs.version }}" "$f" --clobber
-              fi
-            done
-          else
-            echo "Release ${{ inputs.version }} not created yet; skipping upload."
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ver=${TAG#v}
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "A release already exists for $TAG. Do not overwrite versioned assets."
+            exit 1
+          fi
+          update="artifacts/aperdex-update-$TAG"
+          core="artifacts/aperdex-core-models-$TAG/aperdex-core-models.zip"
+          win="artifacts/aperdex-desktop-win-x64-$TAG"
+          mac="artifacts/aperdex-desktop-mac-arm64-$TAG"
+          for f in "$update/aperdex-app-$ver.zip" "$update/update-manifest.json" "$core" \
+                   "$win/Aperdex.$ver.exe" "$win/Aperdex.Setup.$ver.exe" \
+                   "$win/Aperdex.Setup.$ver.exe.blockmap" "$win/latest.yml"; do test -s "$f"; done
+          compgen -G "$mac/*.dmg" > /dev/null
+          compgen -G "$mac/*-mac.zip" > /dev/null
+          notes="$RUNNER_TEMP/aperdex-release-notes.md"
+          {
+            cat "release-notes/$ver.zh-CN.md"
+            printf '\n---\n\n'
+            cat "release-notes/$ver.en.md"
+          } > "$notes"
+          shopt -s nullglob
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Aperdex $ver" \
+            --notes-file "$notes" "$core" "$win/"*.exe "$win/"*.blockmap "$win/latest.yml" \
+            "$mac/"*.dmg "$mac/"*-mac.zip "$update/aperdex-app-$ver.zip" \
+            "$update/update-manifest.json"
+          if [ "$PUBLISH" = true ]; then
+            gh release edit "$TAG" --draft=false --latest
           fi

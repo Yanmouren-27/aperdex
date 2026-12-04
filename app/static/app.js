@@ -3100,6 +3100,15 @@
       desc.className = "pack-desc";
       desc.textContent = lang === "en" ? pk.desc_en : pk.desc_zh;
       meta.append(titleRow, desc);
+      if (pk.analysis?.running || pk.analysis?.error) {
+        const status = document.createElement("span");
+        status.className = "pack-desc";
+        status.textContent = pk.analysis.running
+          ? (pk.analysis.total > 0 ? i18n.t("packAnalyzingCount", pk.analysis) : i18n.t("packAnalyzing"))
+          : i18n.t("packAnalysisError");
+        if (pk.analysis.error) status.title = pk.analysis.error;
+        meta.appendChild(status);
+      }
 
       const actWrap = document.createElement("div");
       if (pk.downloading) {
@@ -3169,6 +3178,7 @@
     if (!el.packsModal) return;
     renderPacksModal();
     el.packsModal.classList.remove("hidden");
+    document.dispatchEvent(new Event("aperdex:packs-opened"));
   }
 
   function closePacksModal() {
@@ -3779,6 +3789,7 @@
 
     el.btnLang?.addEventListener("click", () => {
       i18n.toggleLang();
+      document.dispatchEvent(new Event("aperdex:language-changed"));
       updateTabChrome();
       if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
         renderPacksModal();

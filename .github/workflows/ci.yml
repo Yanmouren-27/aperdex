@@ -26,3 +26,14 @@ jobs:
         run: ruff check app scripts tests
       - name: Test
         run: pytest -q
+
+  update-mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --check app/static/software-update.js
+      - run: node --check desktop/main.js
+      - run: node --test packaging/cloudflare/worker.test.mjs

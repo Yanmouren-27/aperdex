@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterable, Optional
 import numpy as np
 from PIL import Image
 
+from app.anime_tagger import ANIME_INDEX_VERSION, AnimeQuery, AnimeTagger
 from app.face_analyzer import cluster_face_embeddings, save_face_avatar
 from app.npu_engine import preprocess_image
 from app.quality_analyzer import QUALITY_RULES_VERSION, analyze_photo_quality
@@ -309,6 +310,11 @@ class PhotoIndexer:
         self.engine = engine
         self.face_analyzer = face_analyzer
         self.ocr_analyzer = ocr_analyzer
+        self._anime_analyzer: Optional[AnimeTagger] = None
+        self._anime_lock = threading.Lock()
+        self._anime_running = False
+        self._anime_status: dict[str, Any] = {}
+        self._anime_tags: dict[int, tuple[int, tuple[str, ...]]] = {}
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -400,6 +406,12 @@ class PhotoIndexer:
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_anime (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    version INTEGER NOT NULL,
+                    tags TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS photo_analysis_state (
                     photo_id INTEGER PRIMARY KEY,
@@ -608,6 +620,7 @@ class PhotoIndexer:
                 "photo_flaws",
                 "photo_analysis_state",
                 "photo_ocr",
+                "photo_anime",
                 "photo_favorites",
                 "photo_tags",
                 "photo_locations",
@@ -1013,6 +1026,9 @@ class PhotoIndexer:
             self._photo_to_people = photo_to_people
             self._photo_to_flaw = photo_to_flaw
             self._photo_to_ocr = photo_to_ocr
+            self._anime_tags = {
+                pid: tags for pid, tags in self._anime_tags.items() if pid in id_to_idx
+            }
             self._favorite_photo_ids = favorite_photo_ids
             self._photo_to_tags = photo_to_tags
             self._tag_to_photo_ids = tag_to_photo_ids
@@ -1555,6 +1571,7 @@ class PhotoIndexer:
                         self.recheck_overexposed_flaws(force=True)
 
                 self.reload_memory_index()
+                self.analyze_pending_anime()
 
                 return {
                     "indexed": indexed_count,
@@ -1848,6 +1865,117 @@ class PhotoIndexer:
 
         self.set_meta("quality_rules_version", QUALITY_RULES_VERSION)
         return len(delete_ids) + len(updated_rows)
+
+    def set_anime_analyzer(self, analyzer: Optional[AnimeTagger]) -> None:
+        with self._anime_lock:
+            previous = self._anime_analyzer
+            if previous is analyzer:
+                return
+            self._anime_analyzer = analyzer
+            self._anime_status = {}
+            with self._db_lock, self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT a.photo_id, a.mtime_ns, a.tags FROM photo_anime a
+                    JOIN photos p ON p.id=a.photo_id
+                    AND p.mtime_ns=a.mtime_ns WHERE a.version=? AND a.tags != ''
+                    """,
+                    (ANIME_INDEX_VERSION,),
+                ).fetchall() if analyzer is not None else []
+            with self._mem_lock:
+                self._anime_tags = {
+                    int(row[0]): (int(row[1]), tuple(row[2].split("\n"))) for row in rows
+                }
+        if previous is not None:
+            previous.close()
+
+    def _anime_tags_for(self, item: dict[str, Any]) -> tuple[str, ...]:
+        cached = self._anime_tags.get(item["id"])
+        return cached[1] if cached is not None and cached[0] == item["mtime_ns"] else ()
+
+    def anime_status(self) -> dict[str, Any]:
+        with self._anime_lock:
+            return dict(self._anime_status)
+
+    def analyze_pending_anime(self) -> int:
+        """Backfill independently of the core embedding, OCR, and face analysis."""
+        with self._anime_lock:
+            analyzer = self._anime_analyzer
+            if analyzer is None or self._anime_running:
+                return 0
+            self._anime_running = True
+            self._anime_status = {"running": True, "done": 0, "total": 0}
+        completed = 0
+        try:
+            with self._db_lock, self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT p.id, p.path, p.mtime_ns FROM photos p
+                    LEFT JOIN photo_anime a ON a.photo_id=p.id
+                    WHERE a.photo_id IS NULL OR a.mtime_ns != p.mtime_ns OR a.version != ?
+                    ORDER BY p.id
+                    """,
+                    (ANIME_INDEX_VERSION,),
+                ).fetchall()
+            total = len(rows)
+            with self._anime_lock:
+                if self._anime_analyzer is not analyzer:
+                    return 0
+                self._anime_status["total"] = total
+            for i in range(0, total, 16):
+                batch = []
+                for row in rows[i:i + 16]:
+                    with self._anime_lock:
+                        if self._anime_analyzer is not analyzer:
+                            return completed
+                    photo_id, path, mtime = row
+                    try:
+                        img, meta = load_photo_and_meta(
+                            Path(path), max_decode_edge=640, preserve_alpha=True
+                        )
+                        if meta["mtime_ns"] != mtime:
+                            continue
+                    except (OSError, ValueError):
+                        # Offline drives or unreadable files are retried on a later scan.
+                        continue
+                    tags = analyzer.predict(img)
+                    batch.append((photo_id, mtime, tags))
+                with self._anime_lock:
+                    if self._anime_analyzer is not analyzer:
+                        return completed
+                    current = []
+                    with self._db_lock, self._connect() as conn:
+                        for photo_id, mtime, tags in batch:
+                            cursor = conn.execute(
+                                """
+                                INSERT INTO photo_anime (photo_id, mtime_ns, version, tags)
+                                SELECT id, mtime_ns, ?, ? FROM photos WHERE id=? AND mtime_ns=?
+                                ON CONFLICT(photo_id) DO UPDATE SET mtime_ns=excluded.mtime_ns,
+                                    version=excluded.version, tags=excluded.tags
+                                """,
+                                (ANIME_INDEX_VERSION, "\n".join(tags), photo_id, mtime),
+                            )
+                            if cursor.rowcount:
+                                current.append((photo_id, mtime, tags))
+                    with self._mem_lock:
+                        for photo_id, mtime, tags in current:
+                            if tags:
+                                self._anime_tags[photo_id] = (mtime, tags)
+                            else:
+                                self._anime_tags.pop(photo_id, None)
+                    completed += len(current)
+                    self._anime_status["done"] = min(i + 16, total)
+            return completed
+        except Exception as exc:
+            with self._anime_lock:
+                if self._anime_analyzer is analyzer:
+                    self._anime_status["error"] = str(exc)[:200]
+            return completed
+        finally:
+            with self._anime_lock:
+                self._anime_running = False
+                if self._anime_analyzer is analyzer:
+                    self._anime_status["running"] = False
 
     def _commit_ocr_batch(self, batch: list[tuple[int, int, str]]) -> None:
         if not batch:
@@ -2559,6 +2687,7 @@ class PhotoIndexer:
         clean_tag = tag.strip() if tag else ""
         clean_loc = location.strip().lower() if location else ""
         parsed = parse_search_query(query_text, named_people=self.list_people())
+        anime_query = AnimeQuery(parsed.semantic_text or parsed.raw)
 
         with self._mem_lock:
             if len(self._photos) == 0:
@@ -2674,7 +2803,9 @@ class PhotoIndexer:
                     ocr_boost, ocr_exact = _ocr_boost(
                         self._photo_to_ocr.get(p["id"], ""), parsed
                     )
-                    total_boost = boost + ocr_boost
+                    total_boost = boost + ocr_boost + anime_query.boost(
+                        self._anime_tags_for(p)
+                    )
                     is_exact = exact_hit or ocr_exact
                     if total_boost > 0.0:
                         lex_hits.append((is_exact, total_boost, p["taken_at"], orig_idx))
@@ -2726,7 +2857,9 @@ class PhotoIndexer:
                 raw_sim = float(raw_scores[pos])
                 lex_boost, lex_exact = _lexical_boost(p, parsed)
                 ocr_boost, ocr_exact = _ocr_boost(self._photo_to_ocr.get(p["id"], ""), parsed)
-                total_lex = lex_boost + ocr_boost
+                total_lex = lex_boost + ocr_boost + anime_query.boost(
+                    self._anime_tags_for(p)
+                )
                 exact_hit = lex_exact or ocr_exact
                 season_boost = 0.0
                 if soft_season:

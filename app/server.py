@@ -36,6 +36,7 @@ from app.raw_utils import (
     load_preview_jpeg_bytes,
 )
 from app.trash_utils import move_to_trash
+from app.updater import UpdateManager
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = (
@@ -137,9 +138,12 @@ def _reveal_in_file_manager(target: Path) -> None:
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
 _ocr_analyzer: Optional[LocalOcrAnalyzer] = None
+_anime_pack_lock = threading.Lock()
 _indexer: Optional[PhotoIndexer] = None
 _model_manager: Optional[ModelManager] = None
 _folder_watcher: Optional[FolderWatcher] = None
+_update_manager: Optional[UpdateManager] = None
+_update_stop: Optional[threading.Event] = None
 _custom_switched = False
 _engine_lock = threading.Lock()
 _bg_executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=1)
@@ -320,6 +324,10 @@ class PersonRejectMergeRequest(BaseModel):
     person_ids: Optional[list[int]] = None
 
 
+class UpdateSettingsRequest(BaseModel):
+    auto_check: bool
+
+
 class AutoWatchRequest(BaseModel):
     enabled: bool
 
@@ -342,6 +350,14 @@ class ExportPhotosRequest(BaseModel):
 
 class TrashPhotosRequest(BaseModel):
     photo_ids: list[int]
+
+
+def _list_model_packs() -> list[dict[str, Any]]:
+    packs = get_model_manager().list_packs()
+    for pack in packs:
+        if pack["id"] == "anime" and pack["installed"]:
+            pack["analysis"] = get_indexer().anime_status()
+    return packs
 
 
 def _on_pack_ready(pack_id: str) -> None:
@@ -370,13 +386,52 @@ def _on_pack_ready(pack_id: str) -> None:
             get_model_manager().is_core_ready() or _engine is not None
         ):
             _submit_bg_task(_run_sync_in_bg, None)
+    elif pack_id == "anime":
+        with _anime_pack_lock:
+            analyzer = get_model_manager().anime_tagger()
+            if analyzer is not None:
+                idx.set_anime_analyzer(analyzer)
+                _submit_bg_task(idx.analyze_pending_anime)
+
+
+def get_update_manager() -> UpdateManager:
+    global _update_manager
+    if _update_manager is None:
+        update_dir = os.environ.get("APERDEX_UPDATE_DIR", "").strip()
+        _update_manager = UpdateManager(
+            shell_version=os.environ.get("APERDEX_SHELL_VERSION", "").strip() or None,
+            shell_kind=os.environ.get("APERDEX_SHELL_KIND", "").strip() or "source",
+            update_dir=Path(update_dir) if update_dir else None,
+        )
+    return _update_manager
+
+
+def _auto_update_check_enabled() -> bool:
+    return (get_indexer().get_meta("auto_update_check", "1") or "1") != "0"
+
+
+def _update_check_loop(stop: threading.Event) -> None:
+    """Quietly look for a new release shortly after start, then every 12 hours."""
+    if stop.wait(25):
+        return
+    while not stop.is_set():
+        try:
+            if _auto_update_check_enabled():
+                get_update_manager().check()
+        except Exception:
+            pass
+        if stop.wait(12 * 3600):
+            return
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     global _engine, _face_analyzer, _ocr_analyzer, _folder_watcher, _bg_executor
+    global _update_stop
     idx = get_indexer()
     mm = get_model_manager()
+    if mm.is_pack_installed("anime"):
+        _on_pack_ready("anime")
     if mm.is_core_ready():
         threading.Thread(target=get_engine, daemon=True).start()
     auto_enabled = (idx.get_meta("auto_watch_enabled", "1") or "1") != "0"
@@ -393,9 +448,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     _folder_watcher.start()
     _ = idx.total_photos
+    _update_stop = threading.Event()
+    threading.Thread(target=_update_check_loop, args=(_update_stop,), daemon=True).start()
     try:
         yield
     finally:
+        _update_stop.set()
+        idx.set_anime_analyzer(None)
         if _folder_watcher is not None:
             _folder_watcher.stop()
             _folder_watcher = None
@@ -479,9 +538,13 @@ def read_root() -> Response:
     css_v = _static_version_tag("styles.css")
     i18n_v = _static_version_tag("i18n.js")
     js_v = _static_version_tag("app.js")
+    update_v = _static_version_tag("software-update.js")
     html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
     html = html.replace('src="/static/i18n.js"', f'src="/static/i18n.js?v={i18n_v}"')
     html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+    html = html.replace(
+        'src="/static/software-update.js"', f'src="/static/software-update.js?v={update_v}"'
+    )
     return Response(
         content=html,
         media_type="text/html; charset=utf-8",
@@ -546,8 +609,9 @@ def api_status() -> dict[str, Any]:
     return {
         "npu_ready": npu_ready,
         "models_ready": core_ready,
-        "packs": mm.list_packs(),
+        "packs": _list_model_packs(),
         "auto_watch": watcher_snap,
+        "update": get_update_manager().status(include_notes=False),
         "accel_mode": accel_mode,
         "accel_label": accel_label,
         "device_name": device_name,
@@ -1166,7 +1230,7 @@ def api_switch_device(req: SwitchDeviceRequest) -> dict[str, Any]:
 
 @app.get("/api/models/packs")
 def api_model_packs() -> dict[str, Any]:
-    return {"packs": get_model_manager().list_packs()}
+    return {"packs": _list_model_packs()}
 
 
 @app.post("/api/models/packs/{pack_id}/download")
@@ -1176,7 +1240,7 @@ def api_model_pack_download(pack_id: str) -> dict[str, Any]:
         started = mm.start_download(pack_id, on_complete=_on_pack_ready)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"started": started, "packs": mm.list_packs()}
+    return {"started": started, "packs": _list_model_packs()}
 
 
 @app.delete("/api/models/packs/{pack_id}")
@@ -1184,6 +1248,17 @@ def api_model_pack_remove(pack_id: str) -> dict[str, Any]:
     global _face_analyzer, _ocr_analyzer
     mm = get_model_manager()
     idx = get_indexer()
+    if pack_id == "anime":
+        with _anime_pack_lock:
+            if not mm.is_pack_installed(pack_id):
+                raise HTTPException(status_code=409, detail="Anime pack is not installed")
+            idx.set_anime_analyzer(None)
+            try:
+                removed = mm.remove_pack(pack_id)
+            except ValueError as exc:
+                idx.set_anime_analyzer(mm.anime_tagger())
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"removed": removed, "packs": _list_model_packs()}
     _require_not_syncing(idx)
     if pack_id == "faces":
         with _engine_lock:
@@ -1196,7 +1271,33 @@ def api_model_pack_remove(pack_id: str) -> dict[str, Any]:
         removed = mm.remove_pack(pack_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"removed": removed, "packs": mm.list_packs()}
+    return {"removed": removed, "packs": _list_model_packs()}
+
+
+@app.get("/api/update/status")
+def api_update_status() -> dict[str, Any]:
+    return {**get_update_manager().status(), "auto_check": _auto_update_check_enabled()}
+
+
+@app.post("/api/update/check")
+def api_update_check() -> dict[str, Any]:
+    return {**get_update_manager().check(), "auto_check": _auto_update_check_enabled()}
+
+
+@app.post("/api/update/download")
+def api_update_download() -> dict[str, Any]:
+    mgr = get_update_manager()
+    try:
+        started = mgr.start_download()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"started": started, **mgr.status()}
+
+
+@app.post("/api/update/settings")
+def api_update_settings(req: UpdateSettingsRequest) -> dict[str, Any]:
+    get_indexer().set_meta("auto_update_check", "1" if req.auto_check else "0")
+    return {"auto_check": bool(req.auto_check)}
 
 
 @app.post("/api/settings/auto-watch")

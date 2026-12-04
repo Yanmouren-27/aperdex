@@ -37,6 +37,7 @@ Aperdex turns any Windows PC or Mac into a fast, completely offline visual searc
 
 ## Key Features
 
+- **Optional Anime & Illustration Search**: install the ~379 MB WD ViT Tagger v3 from Packs. It tags existing and new images offline, improving search for visual details like blue hair, school uniforms, and cat ears. This pack uses the CPU and does not replace core visual search.
 - **Hybrid Semantic & Similarity Search**: Describe a scene in plain English or Chinese (*"black puppy"*, *"city night lights"*, *"last summer sunset"*), combine time ranges, named people, or camera codes/filenames, or find visually similar shots from any image. Low-confidence noise is filtered automatically.
 - **Offline Text Search inside Images (OCR)**: Automatically extracts Chinese and English text from screenshots, chat logs, slides, receipts, tickets, and street signs using local ONNX models so exact keywords jump right to the top.
 - **Face Clustering, Merge & Relationship Graph**: Detects and groups recurring faces locally (`YuNet` + `ArcFace`), suggests similar people to merge (persisted across re-indexing), and builds an interactive co-occurrence graph from group photos — click any connection to view shared photos.

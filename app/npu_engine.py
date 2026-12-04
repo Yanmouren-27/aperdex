@@ -25,7 +25,10 @@ from app.npu_telemetry import NpuTelemetry, find_driver_store_dir
 from app.search_query import build_query_prompts
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-MODELS_DIR = ROOT_DIR / "models"
+# When the desktop shell runs a downloaded code update, the app code lives outside the
+# installed bundle, so the bundled models folder is located through this variable.
+BUNDLE_ROOT_DIR = Path(os.environ.get("APERDEX_BUNDLE_ROOT") or ROOT_DIR)
+MODELS_DIR = BUNDLE_ROOT_DIR / "models"
 DATA_DIR = Path(os.environ.get("APERDEX_DATA_DIR") or (ROOT_DIR / "data"))
 USER_MODELS_DIR = DATA_DIR / "models"
 NPU_CACHE_DIR = DATA_DIR / "npu_cache"

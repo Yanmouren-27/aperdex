@@ -1917,7 +1917,10 @@ def test_folder_watcher_debounce_and_model_packs_api(tmp_path: Path, monkeypatch
     try:
         with TestClient(app) as client:
             pk_res = client.get("/api/models/packs").json()
-            assert len(pk_res["packs"]) == 3
+            by_id = {pack["id"]: pack for pack in pk_res["packs"]}
+            assert set(by_id) == {"core", "faces", "ocr", "anime"}
+            assert by_id["anime"]["required"] is False
+            assert by_id["anime"]["installed"] is False
             aw_res = client.post("/api/settings/auto-watch", json={"enabled": True})
             assert aw_res.status_code == 200
             assert aw_res.json()["enabled"] is True
