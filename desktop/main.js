@@ -350,6 +350,10 @@ ipcMain.handle("aperdex:pick-folder", async (_event, customTitle) => {
     title,
     properties: ["openDirectory"],
   };
+  const recent = app.getPath("pictures");
+  try {
+    if (fs.existsSync(recent)) opts.defaultPath = recent;
+  } catch {}
   const res = mainWindow
     ? await dialog.showOpenDialog(mainWindow, opts)
     : await dialog.showOpenDialog(opts);
@@ -357,6 +361,23 @@ ipcMain.handle("aperdex:pick-folder", async (_event, customTitle) => {
     return null;
   }
   return res.filePaths[0];
+});
+
+ipcMain.handle("aperdex:pick-image-folder", async () => {
+  const pictures = app.getPath("pictures");
+  const filters = [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "bmp", "heic", "heif", "arw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2", "pef", "srw"] }];
+  const opts = {
+    title: "先选一张你想找的图片",
+    buttonLabel: "添加图片所在文件夹",
+    properties: ["openFile"],
+    filters,
+    ...(fs.existsSync(pictures) ? { defaultPath: pictures } : {}),
+  };
+  const res = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, opts)
+    : await dialog.showOpenDialog(opts);
+  if (res.canceled || !res.filePaths?.length) return null;
+  return path.dirname(res.filePaths[0]);
 });
 
 ipcMain.handle("aperdex:reveal-path", async (_event, targetPath) => {

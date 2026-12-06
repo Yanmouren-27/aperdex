@@ -85,7 +85,14 @@
 
   let activeLoadToken = 0;
   let confirmCallback = null;
-  let lastShownIndexError = "";
+  let viewFailure = null;
+  let indexRevision = null;
+  let indexBusy = false;
+  let indexRequestPending = false;
+  let indexRequestVersion = 0;
+  let indexRefreshPending = false;
+  let statusPollPending = false;
+  let packsReturnFocus = null;
 
   const el = {
     deviceMenuWrap: document.getElementById("deviceMenuWrap"),
@@ -223,6 +230,8 @@
     manualFolderModal: document.getElementById("manualFolderModal"),
     manualFolderInput: document.getElementById("manualFolderInput"),
     btnManualFolderCancel: document.getElementById("btnManualFolderCancel"),
+    btnFindSampleImage: document.getElementById("btnFindSampleImage"),
+    btnBrowseFolder: document.getElementById("btnBrowseFolder"),
     btnManualFolderSubmit: document.getElementById("btnManualFolderSubmit"),
     lbDimLabel: document.getElementById("lbDimLabel"),
     lbDim: document.getElementById("lbDim"),
@@ -255,6 +264,9 @@
     toggleAutoWatch: document.getElementById("toggleAutoWatch"),
     packsList: document.getElementById("packsList"),
     toast: document.getElementById("toast"),
+    viewError: document.getElementById("viewError"),
+    viewErrorText: document.getElementById("viewErrorText"),
+    btnRetryView: document.getElementById("btnRetryView"),
   };
 
   let toastTimer = null;
@@ -1037,6 +1049,31 @@
     el.similarPeopleWrap.classList.toggle("hidden", el.similarPeopleList.children.length === 0);
   }
 
+  function setEmptyAction(action, label) {
+    el.btnEmptyReset.dataset.action = action || "";
+    el.btnEmptyReset.classList.toggle("hidden", !action);
+    if (label) el.btnEmptyReset.textContent = i18n.t(label);
+  }
+
+  function updatePeopleEmptyAction(graph) {
+    const facesPack = state.packsCache.find((pack) => pack.id === "faces");
+    if (facesPack?.downloading || indexBusy) {
+      el.emptyDesc.textContent = i18n.t(
+        facesPack?.downloading ? "emptyFacesDownloading" : "emptyPeopleIndexing"
+      );
+      setEmptyAction(null);
+    } else {
+      el.emptyDesc.textContent = i18n.t(graph ? "emptyNoGraphDesc" : "emptyNoPeopleDesc");
+      if (facesPack && !facesPack.installed) {
+        setEmptyAction("packs", "btnEmptyFacePack");
+      } else if (graph) {
+        setEmptyAction("peopleList", "btnPeopleListView");
+      } else {
+        setEmptyAction(null);
+      }
+    }
+  }
+
   function renderPeopleGrid(people) {
     state.items = [];
     state.peopleCache = people || [];
@@ -1047,8 +1084,9 @@
     el.loadMoreSentinel.classList.add("hidden");
 
     if (people.length === 0) {
+      el.emptyState.dataset.view = "people-list";
       el.emptyTitle.textContent = i18n.t("emptyNoPeopleTitle");
-      el.emptyDesc.textContent = i18n.t("emptyNoPeopleDesc");
+      updatePeopleEmptyAction(false);
       el.peopleGrid.replaceChildren();
       return;
     }
@@ -1196,8 +1234,9 @@
     if ((allNodes.length === 0 || allEdges.length === 0) && !state.graphFolder) {
       el.peopleGraphWrap.classList.add("hidden");
       el.emptyState.classList.remove("hidden");
+      el.emptyState.dataset.view = "people-graph";
       el.emptyTitle.textContent = i18n.t("emptyNoGraphTitle");
-      el.emptyDesc.textContent = i18n.t("emptyNoGraphDesc");
+      updatePeopleEmptyAction(true);
       return;
     }
 
@@ -2035,7 +2074,8 @@
     el.gallery.classList.toggle("hidden", state.items.length === 0);
 
     if (state.items.length === 0) {
-      el.btnEmptyReset.textContent = i18n.t("btnEmptyReset");
+      el.emptyState.dataset.view = "gallery";
+      setEmptyAction("reset", "btnEmptyReset");
       if (state.tab === "flaws") {
         el.emptyTitle.textContent = i18n.t("emptyNoFlawsTitle");
         el.emptyDesc.textContent = i18n.t("emptyNoFlawsDesc");
@@ -2055,7 +2095,7 @@
       ) {
         el.emptyTitle.textContent = i18n.t("emptyNoFolderTitle");
         el.emptyDesc.textContent = i18n.t("emptyNoFolderDesc");
-        el.btnEmptyReset.textContent = i18n.t("btnEmptyPickFolder");
+        setEmptyAction("folder", "btnEmptyPickFolder");
       } else {
         el.emptyTitle.textContent = i18n.t(
           state.query ? "emptyNoPhotosQueryTitle" : "emptyNoPhotosTitle"
@@ -2090,7 +2130,8 @@
     el.similarGroupsList.classList.toggle("hidden", state.similarGroups.length === 0);
 
     if (state.similarGroups.length === 0) {
-      el.btnEmptyReset.textContent = i18n.t("btnEmptyBackPhotos");
+      el.emptyState.dataset.view = "similar";
+      setEmptyAction("reset", "btnEmptyBackPhotos");
       el.emptyTitle.textContent = i18n.t("emptyNoSimilarTitle");
       el.emptyDesc.textContent = i18n.t("emptyNoSimilarDesc");
       el.similarGroupsList.replaceChildren();
@@ -2184,7 +2225,7 @@
       state.tab === "flaws" ||
       state.tab === "similar";
 
-    if (!supportsScroll) {
+    if (!supportsScroll || viewFailure) {
       el.loadMoreSentinel.classList.add("hidden");
       return;
     }
@@ -2288,6 +2329,8 @@
       if (state.pagination.loading || !state.pagination.hasMore) return;
     }
 
+    viewFailure = null;
+    el.viewError.classList.add("hidden");
     const offset = append ? state.pagination.offset : 0;
     state.pagination.loading = true;
     updateSentinelUI();
@@ -2463,6 +2506,16 @@
       state.pagination.hasMore = Boolean(data.has_more);
       state.pagination.totalInScope = Number(data.total_in_scope || 0);
       updateResultStatsText(data.elapsed_ms);
+    } catch (err) {
+      if (token !== activeLoadToken) return;
+      viewFailure = { append };
+      el.emptyState.classList.add("hidden");
+      const hasPrevious = [el.gallery, el.peopleGrid, el.peopleGraphWrap, el.similarGroupsList]
+        .some((view) => view.childElementCount && !view.classList.contains("hidden"));
+      const message = i18n.t(append ? "viewLoadMoreFailed" : hasPrevious ? "viewLoadFailedPrevious" : "viewLoadFailed");
+      const detail = String(err?.message || "").trim().slice(0, 180);
+      el.viewErrorText.textContent = detail ? `${message} (${detail})` : message;
+      el.viewError.classList.remove("hidden");
     } finally {
       if (token === activeLoadToken) {
         state.pagination.loading = false;
@@ -2873,6 +2926,7 @@
     el.lightboxVideo.load();
     state.lightboxIndex = -1;
     document.body.style.overflow = "";
+    refreshAfterIndex();
   }
 
   function stepLightbox(delta) {
@@ -3069,10 +3123,12 @@
     if (el.toggleAutoWatch) {
       el.toggleAutoWatch.checked = Boolean(state.autoWatchEnabled);
     }
-    const frag = document.createDocumentFragment();
+    const cards = new Map(Array.from(el.packsList.children, (card) => [card.dataset.packId, card]));
+    let position = 0;
     for (const pk of state.packsCache || []) {
       const card = document.createElement("div");
       card.className = "pack-card";
+      card.dataset.packId = pk.id;
 
       const top = document.createElement("div");
       top.className = "pack-card-top";
@@ -3111,6 +3167,7 @@
       }
 
       const actWrap = document.createElement("div");
+      actWrap.dataset.action = pk.downloading ? "busy" : !pk.installed ? "install" : pk.required ? "none" : "remove";
       if (pk.downloading) {
         const busyBtn = document.createElement("button");
         busyBtn.type = "button";
@@ -3169,21 +3226,60 @@
         errEl.textContent = pk.error;
         card.appendChild(errEl);
       }
-      frag.appendChild(card);
+      const current = cards.get(pk.id);
+      if (current) {
+        cards.delete(pk.id);
+        const [oldMeta, oldAction] = current.firstElementChild.children;
+        if (!oldMeta.isEqualNode(meta)) oldMeta.replaceWith(meta);
+        if (oldAction.dataset.action !== actWrap.dataset.action) {
+          const hadFocus = oldAction.contains(document.activeElement);
+          oldAction.replaceWith(actWrap);
+          if (hadFocus) (actWrap.querySelector("button:not(:disabled)") || el.btnClosePacks).focus();
+        } else if (oldAction.firstElementChild && oldAction.textContent !== actWrap.textContent) {
+          oldAction.firstElementChild.textContent = actWrap.textContent;
+        }
+        // Keep controls mounted while only progress / status text changes.
+        const oldTrack = current.querySelector(".pack-progress-track");
+        const nextTrack = card.querySelector(".pack-progress-track");
+        if (oldTrack && nextTrack) oldTrack.firstElementChild.style.width = nextTrack.firstElementChild.style.width;
+        else if (oldTrack) oldTrack.remove();
+        else if (nextTrack) current.appendChild(nextTrack);
+        const oldError = current.querySelector(".pack-err");
+        const nextError = card.querySelector(".pack-err");
+        if (oldError && nextError) oldError.textContent = nextError.textContent;
+        else if (oldError) oldError.remove();
+        else if (nextError) current.appendChild(nextError);
+      }
+      const next = current || card;
+      const anchor = el.packsList.children[position++] || null;
+      if (next !== anchor) {
+        const focused = next.contains(document.activeElement) ? document.activeElement : null;
+        el.packsList.insertBefore(next, anchor);
+        focused?.focus();
+      }
     }
-    el.packsList.replaceChildren(frag);
+    for (const card of cards.values()) {
+      if (card.contains(document.activeElement)) el.btnClosePacks.focus();
+      card.remove();
+    }
   }
 
   function openPacksModal() {
-    if (!el.packsModal) return;
+    if (!el.packsModal || !el.packsModal.classList.contains("hidden")) return;
+    packsReturnFocus = document.activeElement;
     renderPacksModal();
     el.packsModal.classList.remove("hidden");
+    el.btnClosePacks.focus();
     document.dispatchEvent(new Event("aperdex:packs-opened"));
   }
 
   function closePacksModal() {
     if (!el.packsModal) return;
     el.packsModal.classList.add("hidden");
+    const target = packsReturnFocus;
+    packsReturnFocus = null;
+    if (target && target !== document.body && target.isConnected && target.getClientRects().length) target.focus();
+    else el.btnPacks?.focus();
   }
 
   async function toggleFavoriteIds(photoIds, favorite) {
@@ -3289,12 +3385,35 @@
     }
   }
 
+  function updateIndexButton() {
+    el.btnReindex.disabled = indexBusy || indexRequestPending;
+  }
+
+  function refreshAfterIndex() {
+    if (!indexRefreshPending || state.lightboxIndex >= 0) return;
+    indexRefreshPending = false;
+    if (!viewFailure) refreshView();
+  }
+
   async function pollStatus() {
-    if (state.switchingDevice) return;
+    if (state.switchingDevice || statusPollPending) return;
+    statusPollPending = true;
+    const requestVersion = indexRequestVersion;
     try {
       const s = await apiJson("/api/status");
+      if (requestVersion !== indexRequestVersion) return;
       const active = Boolean(s.app_context_active);
-      const isBusy = Boolean(s.indexing?.indexing || s.benchmark?.running);
+      const indexing = s.indexing || {};
+      const wasIndexBusy = indexBusy;
+      const running = Boolean(indexing.running || indexing.indexing);
+      indexBusy = running || Number(indexing.queued) > 0;
+      const completed = !indexBusy && (
+        (indexRevision !== null && typeof indexing.revision === "number" && indexing.revision !== indexRevision) ||
+        wasIndexBusy
+      );
+      if (!indexBusy || indexRevision === null) indexRevision = indexing.revision ?? null;
+      const isBusy = indexBusy || Boolean(s.benchmark?.running);
+      updateIndexButton();
 
       if (Array.isArray(s.devices)) {
         state.devices = s.devices;
@@ -3336,24 +3455,22 @@
         el.npuSummary.textContent = i18n.t("hwLoadingModel");
       }
 
-      if (s.indexing && s.indexing.indexing) {
+      if (indexBusy) {
         el.indexBanner.classList.remove("hidden");
-        const pct = s.indexing.total
-          ? Math.min(100, Math.round((s.indexing.processed / s.indexing.total) * 100))
+        const pct = running && indexing.total
+          ? Math.min(100, Math.round((indexing.processed / indexing.total) * 100))
           : 0;
         el.indexFill.style.width = `${pct}%`;
-        el.indexText.textContent = i18n.t("hwIndexing", {
-          album: s.indexing.current_album || (i18n.getLang() === "en" ? "Album" : "相册"),
-          done: s.indexing.processed,
-          total: s.indexing.total,
-          speed: s.indexing.speed_per_sec,
+        el.indexText.textContent = !running ? i18n.t("indexQueued") : !indexing.total
+          ? i18n.t("indexRunning") : i18n.t("hwIndexing", {
+          album: indexing.current_album || (i18n.getLang() === "en" ? "Album" : "相册"),
+          done: indexing.processed,
+          total: indexing.total,
+          speed: indexing.speed_per_sec,
         });
       } else {
         el.indexBanner.classList.add("hidden");
-        if (s.indexing && s.indexing.last_error && s.indexing.last_error !== lastShownIndexError) {
-          lastShownIndexError = s.indexing.last_error;
-          showToast(s.indexing.last_error);
-        }
+
       }
 
       const benchLabelIdle = i18n.t(
@@ -3393,14 +3510,14 @@
         state.locationsCache = s.locations;
         renderLocationPills();
       }
+      if (s.auto_watch) {
+        state.autoWatchEnabled = Boolean(s.auto_watch.enabled);
+      }
       if (Array.isArray(s.packs)) {
         state.packsCache = s.packs;
         if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
           renderPacksModal();
         }
-      }
-      if (s.auto_watch) {
-        state.autoWatchEnabled = Boolean(s.auto_watch.enabled);
       }
       if (s.models_ready === false && !state.onboardingPrompted) {
         state.onboardingPrompted = true;
@@ -3414,8 +3531,19 @@
 
       state.foldersCache = s.folders || [];
       renderAlbums();
+      const peopleEmpty = state.tab === "people" && !state.personId && !state.coPair &&
+        !el.emptyState.classList.contains("hidden");
+      if (peopleEmpty && el.emptyState.dataset.view === `people-${state.peopleSubView}`) updatePeopleEmptyAction(state.peopleSubView === "graph");
+      if (completed) {
+        const error = indexing.error || indexing.last_error;
+        showToast(error ? `${i18n.t("indexFailed")} (${error})` : i18n.t("indexDone"));
+        indexRefreshPending = true;
+        refreshAfterIndex();
+      }
     } catch {
       el.npuSummary.textContent = i18n.t("hwConnecting");
+    } finally {
+      statusPollPending = false;
     }
   }
 
@@ -3442,8 +3570,55 @@
   function openManualFolderModal() {
     if (!el.manualFolderModal || !el.manualFolderInput) return;
     el.manualFolderInput.value = "";
+    el.btnFindSampleImage.classList.toggle("hidden", typeof desktopBridge?.pickImageFolder !== "function");
     el.manualFolderModal.classList.remove("hidden");
-    setTimeout(() => el.manualFolderInput.focus(), 30);
+    setTimeout(() => (desktopBridge?.pickImageFolder ? el.btnFindSampleImage : el.manualFolderInput).focus(), 30);
+  }
+
+  async function addFolderPath(folder) {
+    const res = await apiJson("/api/folders/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder }),
+    });
+    closeManualFolderModal();
+    showToast(i18n.t("toastFolderAdded", { name: res.name }));
+    pollStatus();
+  }
+
+  async function browseForFolder() {
+    el.btnBrowseFolder.disabled = true;
+    try {
+      let folder;
+      if (desktopBridge?.pickFolder) {
+        folder = await desktopBridge.pickFolder(i18n.t("pickFolderTitle"));
+      } else {
+        const result = await apiJson("/api/folders/pick", { method: "POST" });
+        if (result.cancelled) return;
+        folder = result.folder;
+      }
+      if (folder) await addFolderPath(folder);
+    } catch (err) {
+      showToast(err.message || i18n.t("toastFolderAddFailed"));
+    } finally {
+      el.btnBrowseFolder.disabled = false;
+    }
+  }
+
+  async function findSampleImageFolder() {
+    if (!desktopBridge?.pickImageFolder) return;
+    el.btnFindSampleImage.disabled = true;
+    el.btnFindSampleImage.textContent = i18n.t("btnSearchingImage");
+    try {
+      const folder = await desktopBridge.pickImageFolder();
+      if (!folder) return;
+      await addFolderPath(folder);
+    } catch (err) {
+      showToast(err.message || i18n.t("toastFolderAddFailed"));
+    } finally {
+      el.btnFindSampleImage.disabled = false;
+      el.btnFindSampleImage.textContent = i18n.t("btnFindSampleImage");
+    }
   }
 
   function closeManualFolderModal() {
@@ -3455,75 +3630,36 @@
     if (!raw) return;
     el.btnManualFolderSubmit.disabled = true;
     try {
-      const res = await apiJson("/api/folders/add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder: raw }),
-      });
-      closeManualFolderModal();
-      showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
-      pollStatus();
-      setTimeout(refreshView, 1200);
+      await addFolderPath(raw);
     } catch (err) {
-      showToast(err.message || "添加文件夹失败");
+      showToast(err.message || i18n.t("toastFolderAddFailed"));
     } finally {
       el.btnManualFolderSubmit.disabled = false;
     }
   }
 
   async function pickAndAddFolder(ev) {
-    if (ev && ev.shiftKey) {
-      openManualFolderModal();
-      return;
-    }
-    el.btnAddFolder.disabled = true;
-    const origHtml = el.btnAddFolder.innerHTML;
-    el.btnAddFolder.textContent = i18n.t("btnAddingFolder");
-    try {
-      let res;
-      if (desktopBridge && typeof desktopBridge.pickFolder === "function") {
-        const chosen = await desktopBridge.pickFolder(i18n.t("pickFolderTitle"));
-        if (!chosen) return;
-        res = await apiJson("/api/folders/add", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ folder: chosen }),
-        });
-      } else {
-        try {
-          res = await apiJson("/api/folders/pick", { method: "POST" });
-        } catch {
-          openManualFolderModal();
-          return;
-        }
-        if (res.cancelled) {
-          if (window.location.hostname !== "127.0.0.1" && window.location.hostname !== "localhost") {
-            openManualFolderModal();
-          }
-          return;
-        }
-      }
-      showToast(`已添加文件夹「${res.name}」，正在后台整理照片、人物与视频`);
-      pollStatus();
-      setTimeout(refreshView, 1200);
-    } catch (err) {
-      showToast(err.message || "添加文件夹失败");
-    } finally {
-      el.btnAddFolder.disabled = false;
-      el.btnAddFolder.innerHTML = origHtml;
-    }
+    if (ev && ev.shiftKey) openManualFolderModal();
+    else openManualFolderModal();
   }
 
   async function triggerReindex() {
-    el.btnReindex.disabled = true;
+    if (indexBusy || indexRequestPending) return;
+    indexRequestPending = true;
+    updateIndexButton();
     try {
-      await apiJson("/api/reindex", { method: "POST" });
-      showToast("已开始扫描照片与视频更新");
+      const result = await apiJson("/api/reindex", { method: "POST" });
+      indexRequestVersion += 1;
+      indexBusy = true;
+      el.indexBanner.classList.remove("hidden");
+      el.indexFill.style.width = "0%";
+      el.indexText.textContent = i18n.t(result.status === "already_queued" ? "indexAlreadyQueued" : "indexQueued");
       pollStatus();
     } catch (err) {
-      showToast(err.message || "启动更新索引失败");
+      showToast(err.message || i18n.t("indexFailed"));
     } finally {
-      el.btnReindex.disabled = false;
+      indexRequestPending = false;
+      updateIndexButton();
     }
   }
 
@@ -3532,7 +3668,7 @@
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          if (state.pagination.hasMore && !state.pagination.loading) {
+          if (!viewFailure && state.pagination.hasMore && !state.pagination.loading) {
             refreshView(true);
           }
         }
@@ -3634,19 +3770,20 @@
       refreshView();
     });
 
+    el.btnRetryView.addEventListener("click", () => {
+      if (viewFailure) refreshView(viewFailure.append);
+    });
     el.btnEmptyReset.addEventListener("click", () => {
-      if (
-        state.totals.photos === 0 &&
-        !state.query &&
-        !state.folder &&
-        !state.favoritesOnly &&
-        !state.activeTag &&
-        !state.activeLocation &&
-        state.tab === "photos"
-      ) {
-        pickAndAddFolder();
+      const { action } = el.btnEmptyReset.dataset;
+      if (action === "folder") return pickAndAddFolder();
+      if (action === "packs") {
+        openPacksModal();
+        const faces = el.packsList.querySelector('[data-pack-id="faces"]');
+        faces?.querySelector("button:not(:disabled)")?.focus();
         return;
       }
+      if (action === "peopleList") return el.btnPeopleListView.click();
+      if (action !== "reset") return;
       state.folder = "";
       state.flawKind = "all";
       state.personId = null;
@@ -3747,6 +3884,8 @@
     el.btnBenchmark.addEventListener("click", startBenchmark);
     el.btnAddFolder.addEventListener("click", (ev) => pickAndAddFolder(ev));
     el.btnManualFolderCancel?.addEventListener("click", closeManualFolderModal);
+    el.btnFindSampleImage?.addEventListener("click", findSampleImageFolder);
+    el.btnBrowseFolder?.addEventListener("click", browseForFolder);
     el.btnManualFolderSubmit?.addEventListener("click", submitManualFolder);
     el.manualFolderInput?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
@@ -3912,8 +4051,17 @@
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (el.packsModal && !el.packsModal.classList.contains("hidden") && ev.key === "Escape") {
-        closePacksModal();
+      if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
+        if (ev.key === "Escape") closePacksModal();
+        if (ev.key === "Tab") {
+          const controls = Array.from(el.packsModal.querySelectorAll("button:not(:disabled), input:not(:disabled), summary"))
+            .filter((control) => control.getClientRects().length);
+          const current = controls.indexOf(document.activeElement);
+          if (current < 0 || (ev.shiftKey ? current === 0 : current === controls.length - 1)) {
+            ev.preventDefault();
+            controls[ev.shiftKey ? controls.length - 1 : 0]?.focus();
+          }
+        }
         return;
       }
       if (!el.confirmModal.classList.contains("hidden") && ev.key === "Escape") {
@@ -3956,8 +4104,8 @@
     bindEvents();
     setupInfiniteScroll();
     await pollStatus();
-    await refreshView();
     setInterval(pollStatus, 2000);
+    await refreshView();
   }
 
   init();

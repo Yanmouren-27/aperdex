@@ -1225,7 +1225,7 @@ def test_native_windows_explorer_folder_picker_and_api(
     monkeypatch.setattr(srv, "_indexer", idx)
     monkeypatch.setattr(srv, "_engine", _StubEngine())
     monkeypatch.setattr(fp, "_IS_WINDOWS", True)
-    monkeypatch.setattr(srv, "_submit_bg_task", lambda *_args, **_kw: None)
+    monkeypatch.setattr(srv, "_queue_index_sync", lambda *_args, **_kw: True)
 
     def _fake_run(cmd, **_kwargs):
         Path(cmd[2]).write_text(str(picked_dir), encoding="utf-8")
@@ -2226,3 +2226,47 @@ def test_multi_person_similar_group_and_batch_reject(tmp_path: Path, monkeypatch
 
 
 
+
+
+def test_reindex_reports_queue_running_and_completion(monkeypatch, tmp_path):
+    import app.server as srv
+
+    engine = _StubEngine()
+    idx = PhotoIndexer(
+        db_path=tmp_path / "photos.db", thumbs_dir=tmp_path / "thumbs", engine=engine
+    )
+    tasks = []
+    monkeypatch.setattr(srv, "_index_jobs", dict.fromkeys(srv._index_jobs, 0) | {"error": None})
+    monkeypatch.setattr(srv, "_submit_bg_task", lambda fn, *args: tasks.append((fn, args)))
+    monkeypatch.setattr(srv, "_require_core_models", lambda: None)
+    monkeypatch.setattr(srv, "get_indexer", lambda: idx)
+    monkeypatch.setattr(srv, "get_engine", lambda: engine)
+    monkeypatch.setattr(srv, "get_face_analyzer", lambda: None)
+    monkeypatch.setattr(srv, "_persist_npu_counter", lambda: None)
+
+    def sync_fails(folders):
+        assert folders is None
+        assert srv._index_status(idx)["running"] is True
+        assert srv.api_reindex()["status"] == "already_queued"
+        raise RuntimeError("index test failure")
+
+    monkeypatch.setattr(idx, "sync_folders", sync_fails)
+    assert srv.api_reindex()["status"] == "queued"
+    assert srv.api_reindex()["status"] == "already_queued"
+    assert srv._index_status(idx)["queued"] == 1
+    assert len(tasks) == 1
+    fn, args = tasks.pop()
+    fn(*args)
+    status = srv._index_status(idx)
+    assert (status["queued"], status["running"], status["revision"], status["error"]) == (
+        0, False, 1, "index test failure"
+    )
+
+    monkeypatch.setattr(idx, "sync_folders", lambda folders: None)
+    assert srv.api_reindex()["status"] == "queued"
+    fn, args = tasks.pop()
+    fn(*args)
+    status = srv._index_status(idx)
+    assert (status["queued"], status["running"], status["revision"], status["error"]) == (
+        0, False, 2, None
+    )

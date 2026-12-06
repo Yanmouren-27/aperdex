@@ -149,6 +149,8 @@ _engine_lock = threading.Lock()
 _bg_executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=1)
 _bg_executor_lock = threading.Lock()
 _benchmark_lock = threading.Lock()
+_index_jobs_lock = threading.Lock()
+_index_jobs = {"queued": 0, "running": False, "manual_pending": False, "revision": 0, "error": None}
 
 _ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
@@ -378,14 +380,14 @@ def _on_pack_ready(pack_id: str) -> None:
         if idx.face_analyzer is not None and idx.total_photos > 0 and (
             get_model_manager().is_core_ready() or _engine is not None
         ):
-            _submit_bg_task(_run_sync_in_bg, None)
+            _queue_index_sync(None)
     elif pack_id == "ocr":
         _ocr_analyzer = None
         idx.ocr_analyzer = get_ocr_analyzer()
         if idx.ocr_analyzer is not None and idx.total_photos > 0 and (
             get_model_manager().is_core_ready() or _engine is not None
         ):
-            _submit_bg_task(_run_sync_in_bg, None)
+            _queue_index_sync(None)
     elif pack_id == "anime":
         with _anime_pack_lock:
             analyzer = get_model_manager().anime_tagger()
@@ -442,7 +444,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             or bool(idx.get_progress().get("indexing"))
             or not mm.is_core_ready()
         ),
-        on_folders_changed=lambda changed: _submit_bg_task(_run_sync_in_bg, changed),
+        on_folders_changed=lambda changed: _queue_index_sync(changed),
         interval_sec=30.0,
         enabled=auto_enabled,
     )
@@ -606,6 +608,7 @@ def api_status() -> dict[str, Any]:
         }
     )
 
+    indexing = _index_status(idx)
     return {
         "npu_ready": npu_ready,
         "models_ready": core_ready,
@@ -634,7 +637,7 @@ def api_status() -> dict[str, Any]:
         "locations": idx.list_locations()[:24],
         "lan_enabled": _is_lan_enabled(),
         "folders": folders,
-        "indexing": idx.get_progress(),
+        "indexing": indexing,
         "benchmark": bench,
     }
 
@@ -1100,22 +1103,61 @@ def api_flaw_dismiss(photo_id: int) -> dict[str, int]:
     return {"dismissed": idx.dismiss_flaw(photo_id)}
 
 
-def _run_sync_in_bg(folders: Optional[list[str]] = None) -> None:
-    idx = get_indexer()
+def _index_status(idx: PhotoIndexer) -> dict[str, Any]:
+    with _index_jobs_lock:
+        return {
+            **idx.get_progress(),
+            **{key: _index_jobs[key] for key in ("queued", "running", "revision", "error")},
+        }
+
+
+def _queue_index_sync(folders: Optional[list[str]], *, manual: bool = False) -> bool:
+    with _index_jobs_lock:
+        if manual and _index_jobs["manual_pending"]:
+            return False
+        if not _index_jobs["queued"] and not _index_jobs["running"]:
+            _index_jobs["error"] = None
+        _index_jobs["queued"] += 1
+        if manual:
+            _index_jobs["manual_pending"] = True
+        try:
+            _submit_bg_task(_run_sync_in_bg, folders, manual)
+        except Exception:
+            _index_jobs["queued"] -= 1
+            if manual:
+                _index_jobs["manual_pending"] = False
+            raise
+        return True
+
+
+def _run_sync_in_bg(folders: Optional[list[str]], manual: bool) -> None:
+    with _index_jobs_lock:
+        _index_jobs["queued"] -= 1
+        _index_jobs["running"] = True
+    error = None
     try:
-        eng = get_engine()
-        idx.engine = eng
+        idx = get_indexer()
+        with idx._progress_lock:
+            idx._progress["last_error"] = None
+        idx.engine = get_engine()
         if idx.face_analyzer is None:
             try:
                 idx.face_analyzer = get_face_analyzer()
             except Exception:
                 pass
         idx.sync_folders(folders)
+        error = idx.get_progress().get("last_error")
         _persist_npu_counter()
     except Exception as exc:
-        with idx._progress_lock:
-            idx._progress["indexing"] = False
-            idx._progress["last_error"] = str(exc)[:160]
+        error = str(exc)[:160] or type(exc).__name__
+    finally:
+        with _index_jobs_lock:
+            if error:
+                _index_jobs["error"] = error
+            _index_jobs["running"] = False
+            _index_jobs["revision"] += 1
+            if manual:
+                _index_jobs["manual_pending"] = False
 
 
 @app.post("/api/folders/add")
@@ -1131,7 +1173,7 @@ def api_folders_add(req: FolderRequest) -> dict[str, Any]:
     norm = idx.register_folder(target)
     if _folder_watcher is not None:
         _folder_watcher.refresh_baseline([norm])
-    _submit_bg_task(_run_sync_in_bg, [norm])
+    _queue_index_sync([norm])
     return {"folder": norm, "name": Path(norm).name or norm}
 
 
@@ -1159,15 +1201,15 @@ def api_folders_pick() -> dict[str, Any]:
     norm = idx.register_folder(target)
     if _folder_watcher is not None:
         _folder_watcher.refresh_baseline([norm])
-    _submit_bg_task(_run_sync_in_bg, [norm])
+    _queue_index_sync([norm])
     return {"cancelled": False, "folder": norm, "name": Path(norm).name or norm}
 
 
 @app.post("/api/reindex")
 def api_reindex() -> dict[str, str]:
     _require_core_models()
-    _submit_bg_task(_run_sync_in_bg, None)
-    return {"status": "started"}
+    queued = _queue_index_sync(None, manual=True)
+    return {"status": "queued" if queued else "already_queued"}
 
 
 @app.post("/api/benchmark")
