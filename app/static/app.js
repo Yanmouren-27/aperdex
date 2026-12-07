@@ -3583,6 +3583,15 @@
       : i18n.t("btnAddRecommendedFolders");
   }
 
+  function setFolderRecsMessage(text) {
+    if (!el.folderRecsList) return;
+    el.folderRecsList.innerHTML = "";
+    const msg = document.createElement("div");
+    msg.className = "folder-recs-empty";
+    msg.textContent = text;
+    el.folderRecsList.append(msg);
+  }
+
   async function loadFolderRecommendations(refresh = false) {
     if (!el.folderRecsList) return;
     discoveredFolderPaths = new Set();
@@ -3590,7 +3599,7 @@
     el.folderRecsFooter?.classList.add("hidden");
     el.folderRecsSource?.classList.add("hidden");
     if (el.btnRefreshFolderRecs) el.btnRefreshFolderRecs.disabled = true;
-    el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsScanning"))}</div>`;
+    setFolderRecsMessage(i18n.t("folderRecsScanning"));
     try {
       const data = await apiJson(`/api/folders/discover?refresh=${refresh ? "1" : "0"}&limit=8`);
       const folders = Array.isArray(data.folders) ? data.folders : [];
@@ -3604,7 +3613,7 @@
         el.folderRecsSource.classList.remove("hidden");
       }
       if (!folders.length) {
-        el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsEmpty"))}</div>`;
+        setFolderRecsMessage(i18n.t("folderRecsEmpty"));
         return;
       }
       const frag = document.createDocumentFragment();
@@ -3653,7 +3662,7 @@
       el.folderRecsFooter?.classList.toggle("hidden", !hasSelectable);
       updateRecommendedAddBtn();
     } catch {
-      el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsFailed"))}</div>`;
+      setFolderRecsMessage(i18n.t("folderRecsFailed"));
     } finally {
       if (el.btnRefreshFolderRecs) el.btnRefreshFolderRecs.disabled = false;
     }
