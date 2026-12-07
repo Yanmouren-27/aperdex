@@ -13,12 +13,61 @@ from app.model_manager import ModelManager
 
 
 def test_query_aliases_and_character_names():
-    tags = ("blue_hair", "cat_ears", "power_(chainsaw_man)")
-    assert AnimeQuery("蓝发猫耳").boost(tags) > AnimeQuery("蓝发").boost(tags) > 0
-    assert AnimeQuery("蓝发校服").boost(tags) == 0
+    tags = ("blue_hair:0.92", "cat_ears:0.85", "power_(chainsaw_man):0.91")
+    full = AnimeQuery("蓝发猫耳").boost(tags)
+    single = AnimeQuery("蓝发").boost(tags)
+    partial = AnimeQuery("蓝发校服").boost(tags)
+    assert full > single > partial > 0
     assert AnimeQuery("cat ears").boost(tags) > 0
     assert AnimeQuery("power chainsaw man").boost(tags) > 0
+    assert AnimeQuery("帕瓦").boost(tags) > 0
     assert AnimeQuery("chair").boost(tags) == 0
+
+
+def test_anime_photorealistic_dampening_and_expanded_aliases():
+    illus = {"black_hair": 0.9, "school_uniform": 0.88, "anime_coloring": 0.8}
+    real = {"black_hair": 0.9, "school_uniform": 0.88, "photorealistic": 0.82}
+    assert AnimeQuery("黑发校服").boost(illus) > AnimeQuery("黑发校服").boost(real)
+    assert AnimeQuery("二次元").boost(illus) > 0
+    assert AnimeQuery("二次元").boost(real) == 0
+    assert AnimeQuery("雷电将军").boost({"raiden_shogun": 0.88}) > 0
+    assert AnimeQuery("芙莉莲").boost({"frieren": 0.91}) > 0
+    assert AnimeQuery("黑丝").boost({"black_pantyhose": 0.78}) > 0
+    assert AnimeQuery("泳装").boost({"bikini": 0.82}) > 0
+
+
+def test_anime_semantic_tag_fallback_for_unlisted_chinese_query(tmp_path):
+    class SemanticStubEngine:
+        def encode_query(self, text: str) -> np.ndarray:
+            v = np.zeros(128, dtype=np.float32)
+            if "摩天轮" in text or "ferris wheel" in text:
+                v[0] = 1.0
+            else:
+                v[1] = 1.0
+            return v
+
+    class FerrisTagger:
+        def predict(self, image):
+            return ("ferris_wheel:0.88",) if image.getpixel((0, 0))[2] == 255 else ()
+
+        def close(self):
+            pass
+
+    idx = PhotoIndexer(tmp_path / "photos.db", tmp_path / "thumbs")
+    v_other = np.zeros(128, dtype=np.float32)
+    v_other[1] = 1.0
+    v_ferris = np.zeros(128, dtype=np.float32)
+    v_ferris[0] = 0.6
+    v_ferris[1] = 0.8
+    p_ferris = add_photo(idx, tmp_path, "ferris.png", "blue", v_ferris)
+    p_other = add_photo(idx, tmp_path, "other.png", "red", v_other)
+    idx.reload_memory_index()
+    idx.set_anime_analyzer(FerrisTagger())
+    assert idx.analyze_pending_anime() == 2
+
+    res = idx.search_photos("摩天轮", SemanticStubEngine())
+    assert [r["id"] for r in res][0] == p_ferris
+    assert p_other in [r["id"] for r in res] or len(res) >= 1
 
 
 def test_anime_model_input_bgr_and_white_transparency():

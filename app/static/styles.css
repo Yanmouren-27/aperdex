@@ -2792,6 +2792,79 @@ input {
   overflow-wrap: anywhere;
 }
 
+.folder-picker-dialog { max-width: 560px; width: min(560px, calc(100vw - 32px)); }
+.folder-recs {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  display: grid;
+  gap: 10px;
+}
+.folder-recs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.folder-recs-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.folder-recs-title-wrap strong { font-size: 13.5px; }
+.folder-recs-source {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+  background: var(--bg);
+}
+.folder-recs-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.folder-rec-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.folder-rec-item:hover:not(.is-added) { border-color: var(--border-strong); }
+.folder-rec-item.is-added { opacity: 0.62; cursor: default; }
+.folder-rec-item input[type="checkbox"] { flex: none; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.folder-rec-meta { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.folder-rec-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder-rec-path { font-size: 11.5px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder-rec-count {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.folder-rec-added {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+.folder-recs-empty { font-size: 12.5px; color: var(--text-sub); padding: 4px 0; }
+.folder-recs-footer { display: flex; justify-content: flex-end; }
+
 .folder-discovery {
   display: grid;
   grid-template-columns: minmax(160px, max-content) 1fr;

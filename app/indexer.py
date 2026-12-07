@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Optional
 import numpy as np
 from PIL import Image
 
-from app.anime_tagger import ANIME_INDEX_VERSION, AnimeQuery, AnimeTagger
+from app.anime_tagger import ANIME_INDEX_VERSION, AnimeQuery, AnimeTagger, parse_stored_tags
 from app.face_analyzer import cluster_face_embeddings, save_face_avatar
 from app.npu_engine import preprocess_image
 from app.quality_analyzer import QUALITY_RULES_VERSION, analyze_photo_quality
@@ -314,7 +314,10 @@ class PhotoIndexer:
         self._anime_lock = threading.Lock()
         self._anime_running = False
         self._anime_status: dict[str, Any] = {}
-        self._anime_tags: dict[int, tuple[int, tuple[str, ...]]] = {}
+        self._anime_tags: dict[int, tuple[int, dict[str, float]]] = {}
+        self._anime_tag_emb_lock = threading.Lock()
+        self._anime_tag_emb_cache: dict[str, np.ndarray] = {}
+        self._anime_tag_emb_dim = 0
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -1884,14 +1887,82 @@ class PhotoIndexer:
                 ).fetchall() if analyzer is not None else []
             with self._mem_lock:
                 self._anime_tags = {
-                    int(row[0]): (int(row[1]), tuple(row[2].split("\n"))) for row in rows
+                    int(row[0]): (int(row[1]), parse_stored_tags(row[2])) for row in rows
                 }
         if previous is not None:
             previous.close()
 
-    def _anime_tags_for(self, item: dict[str, Any]) -> tuple[str, ...]:
+    def _anime_tags_for(self, item: dict[str, Any]) -> dict[str, float]:
         cached = self._anime_tags.get(item["id"])
-        return cached[1] if cached is not None and cached[0] == item["mtime_ns"] else ()
+        return cached[1] if cached is not None and cached[0] == item["mtime_ns"] else {}
+
+    def _match_anime_tags_semantically(
+        self, q_vec: np.ndarray, engine: Any
+    ) -> dict[str, float]:
+        """Match free-form Chinese/English queries against anime tags present in the library."""
+        if q_vec.ndim != 1 or q_vec.shape[0] < 128 or not self._anime_tags:
+            return {}
+        dim = int(q_vec.shape[0])
+        ignore = {
+            "1girl", "1boy", "2girls", "solo", "highres", "absurdres", "commentary_request",
+            "looking_at_viewer", "simple_background", "white_background", "upper_body",
+            "photorealistic", "realistic", "photo_(medium)", "cosplay",
+        }
+        with self._mem_lock:
+            freq: dict[str, int] = {}
+            for _mtime, tag_map in self._anime_tags.values():
+                for tag in tag_map:
+                    if tag not in ignore:
+                        freq[tag] = freq.get(tag, 0) + 1
+        if not freq:
+            return {}
+        top_tags = sorted(freq.keys(), key=lambda t: freq[t], reverse=True)[:400]
+
+        with self._anime_tag_emb_lock:
+            if self._anime_tag_emb_dim != dim:
+                self._anime_tag_emb_cache.clear()
+                self._anime_tag_emb_dim = dim
+            missing = [t for t in top_tags if t not in self._anime_tag_emb_cache]
+        # Encode missing tags outside the lock (bounded per call so first search stays fast).
+        for tag in missing[:96]:
+            label = tag.replace("_", " ").replace("(", " ").replace(")", " ").strip()
+            if not label:
+                continue
+            try:
+                vec = _encode_query_vec(engine, label)
+            except Exception:
+                break
+            if vec.ndim == 1 and vec.shape[0] == dim:
+                norm = float(np.linalg.norm(vec))
+                if norm > 1e-8:
+                    vec = (vec / norm).astype(np.float32, copy=False)
+                    with self._anime_tag_emb_lock:
+                        if self._anime_tag_emb_dim == dim:
+                            self._anime_tag_emb_cache[tag] = vec
+
+        q_norm = float(np.linalg.norm(q_vec))
+        if q_norm <= 1e-8:
+            return {}
+        qn = (q_vec / q_norm).astype(np.float32, copy=False)
+
+        with self._anime_tag_emb_lock:
+            pairs = [
+                (t, self._anime_tag_emb_cache[t])
+                for t in top_tags
+                if t in self._anime_tag_emb_cache
+            ]
+        if not pairs:
+            return {}
+        mat = np.stack([v for _, v in pairs], axis=0)
+        sims = mat @ qn
+        best = np.flatnonzero(sims >= 0.28)
+        if best.size == 0:
+            return {}
+        ranked = sorted(best.tolist(), key=lambda i: float(sims[i]), reverse=True)[:6]
+        return {
+            pairs[i][0]: min(1.0, max(0.1, (float(sims[i]) - 0.24) / 0.30))
+            for i in ranked
+        }
 
     def anime_status(self) -> dict[str, Any]:
         with self._anime_lock:
@@ -1959,8 +2030,9 @@ class PhotoIndexer:
                                 current.append((photo_id, mtime, tags))
                     with self._mem_lock:
                         for photo_id, mtime, tags in current:
-                            if tags:
-                                self._anime_tags[photo_id] = (mtime, tags)
+                            parsed_tags = parse_stored_tags(tags)
+                            if parsed_tags:
+                                self._anime_tags[photo_id] = (mtime, parsed_tags)
                             else:
                                 self._anime_tags.pop(photo_id, None)
                     completed += len(current)
@@ -2846,6 +2918,9 @@ class PhotoIndexer:
             raw_scores, emb_dim, min_pool=20
         )
         adaptive = emb_dim >= 128 and len(raw_scores) >= 20
+        semantic_anime_weights: dict[str, float] = {}
+        if self._anime_tags and not anime_query.concept_groups and not anime_query.english:
+            semantic_anime_weights = self._match_anime_tags_semantically(q_vec, engine)
 
         with self._mem_lock:
             scored: list[tuple[float, float, float, bool, int]] = []
@@ -2858,7 +2933,8 @@ class PhotoIndexer:
                 lex_boost, lex_exact = _lexical_boost(p, parsed)
                 ocr_boost, ocr_exact = _ocr_boost(self._photo_to_ocr.get(p["id"], ""), parsed)
                 total_lex = lex_boost + ocr_boost + anime_query.boost(
-                    self._anime_tags_for(p)
+                    self._anime_tags_for(p),
+                    semantic_tag_weights=semantic_anime_weights,
                 )
                 exact_hit = lex_exact or ocr_exact
                 season_boost = 0.0

@@ -457,12 +457,27 @@
   </div>
 
   <div class="modal-backdrop hidden" id="manualFolderModal" role="dialog" aria-modal="true" aria-labelledby="manualFolderTitle">
-    <div class="confirm-dialog">
+    <div class="confirm-dialog folder-picker-dialog">
       <h3 id="manualFolderTitle" data-i18n="manualFolderTitle">找到你的图片</h3>
-      <p id="manualFolderDesc" data-i18n="manualFolderDesc">不知道图片在哪个文件夹？从常用位置找一张记得的图片，Aperdex 会添加它所在的文件夹。</p>
+      <p id="manualFolderDesc" data-i18n="manualFolderDesc">为你自动找到照片最多的文件夹，勾选即可一键添加；也可以自己挑一张记得的图片或浏览目录。</p>
+
+      <section class="folder-recs" id="folderRecsSection" aria-labelledby="folderRecsTitle">
+        <div class="folder-recs-head">
+          <div class="folder-recs-title-wrap">
+            <strong id="folderRecsTitle" data-i18n="folderRecsTitle">照片最多的文件夹</strong>
+            <span class="folder-recs-source hidden" id="folderRecsSource"></span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshFolderRecs" data-i18n="btnRefreshFolderRecs">重新扫描</button>
+        </div>
+        <div class="folder-recs-list" id="folderRecsList"></div>
+        <div class="folder-recs-footer hidden" id="folderRecsFooter">
+          <button type="button" class="btn btn-primary btn-sm" id="btnAddRecommendedFolders" disabled data-i18n="btnAddRecommendedFolders">添加选中文件夹</button>
+        </div>
+      </section>
+
       <div class="folder-discovery">
         <div class="folder-discovery-actions">
-          <button type="button" class="btn btn-primary" id="btnFindSampleImage" data-i18n="btnFindSampleImage">我记得一张图</button>
+          <button type="button" class="btn btn-secondary" id="btnFindSampleImage" data-i18n="btnFindSampleImage">我记得一张图</button>
           <button type="button" class="btn btn-secondary" id="btnBrowseFolder" data-i18n="btnBrowseFolder">浏览文件夹</button>
         </div>
         <span class="folder-discovery-note" data-i18n="folderSearchRoots">从图片文件夹开始，可在系统选择窗口中切换到下载、桌面或其他位置。</span>

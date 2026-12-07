@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.face_analyzer import FaceAnalyzer
+from app.folder_discovery import FolderDiscoverer
 from app.folder_picker import pick_folder_subprocess
 from app.folder_watcher import FolderWatcher
 from app.indexer import PhotoIndexer, normalize_dir_path
@@ -142,6 +143,7 @@ _anime_pack_lock = threading.Lock()
 _indexer: Optional[PhotoIndexer] = None
 _model_manager: Optional[ModelManager] = None
 _folder_watcher: Optional[FolderWatcher] = None
+_folder_discoverer: Optional[FolderDiscoverer] = None
 _update_manager: Optional[UpdateManager] = None
 _update_stop: Optional[threading.Event] = None
 _custom_switched = False
@@ -300,6 +302,10 @@ def _persist_npu_counter() -> None:
 
 class FolderRequest(BaseModel):
     folder: str
+
+
+class FolderBatchRequest(BaseModel):
+    folders: list[str]
 
 
 class RenamePersonRequest(BaseModel):
@@ -1175,6 +1181,54 @@ def api_folders_add(req: FolderRequest) -> dict[str, Any]:
         _folder_watcher.refresh_baseline([norm])
     _queue_index_sync([norm])
     return {"folder": norm, "name": Path(norm).name or norm}
+
+
+def get_folder_discoverer() -> FolderDiscoverer:
+    global _folder_discoverer
+    if _folder_discoverer is None:
+        _folder_discoverer = FolderDiscoverer()
+    return _folder_discoverer
+
+
+@app.get("/api/folders/discover")
+def api_folders_discover(
+    refresh: bool = Query(default=False),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict[str, Any]:
+    idx = get_indexer()
+    indexed = [f["folder"] for f in idx.get_folders()]
+    return get_folder_discoverer().discover(
+        indexed_folders=indexed,
+        limit=limit,
+        refresh=refresh,
+    )
+
+
+@app.post("/api/folders/add-batch")
+def api_folders_add_batch(req: FolderBatchRequest) -> dict[str, Any]:
+    _require_core_models()
+    idx = get_indexer()
+    added: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in req.folders:
+        raw = str(item).strip().strip('"').strip("'")
+        if not raw:
+            continue
+        target = Path(raw)
+        if not target.exists() or not target.is_dir():
+            continue
+        norm = idx.register_folder(target)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        added.append({"folder": norm, "name": Path(norm).name or norm})
+    if not added:
+        raise HTTPException(status_code=400, detail="未找到可添加的有效文件夹")
+    norms = [a["folder"] for a in added]
+    if _folder_watcher is not None:
+        _folder_watcher.refresh_baseline(norms)
+    _queue_index_sync(norms)
+    return {"added": added, "count": len(added)}
 
 
 @app.post("/api/folders/remove")

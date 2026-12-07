@@ -233,6 +233,11 @@
     btnFindSampleImage: document.getElementById("btnFindSampleImage"),
     btnBrowseFolder: document.getElementById("btnBrowseFolder"),
     btnManualFolderSubmit: document.getElementById("btnManualFolderSubmit"),
+    folderRecsSource: document.getElementById("folderRecsSource"),
+    folderRecsList: document.getElementById("folderRecsList"),
+    folderRecsFooter: document.getElementById("folderRecsFooter"),
+    btnRefreshFolderRecs: document.getElementById("btnRefreshFolderRecs"),
+    btnAddRecommendedFolders: document.getElementById("btnAddRecommendedFolders"),
     lbDimLabel: document.getElementById("lbDimLabel"),
     lbDim: document.getElementById("lbDim"),
     lbDurationRow: document.getElementById("lbDurationRow"),
@@ -3567,11 +3572,118 @@
     }
   }
 
+  let discoveredFolderPaths = new Set();
+
+  function updateRecommendedAddBtn() {
+    if (!el.btnAddRecommendedFolders) return;
+    const n = discoveredFolderPaths.size;
+    el.btnAddRecommendedFolders.disabled = n === 0;
+    el.btnAddRecommendedFolders.textContent = n > 0
+      ? i18n.t("btnAddRecommendedFoldersN", { n })
+      : i18n.t("btnAddRecommendedFolders");
+  }
+
+  async function loadFolderRecommendations(refresh = false) {
+    if (!el.folderRecsList) return;
+    discoveredFolderPaths = new Set();
+    updateRecommendedAddBtn();
+    el.folderRecsFooter?.classList.add("hidden");
+    el.folderRecsSource?.classList.add("hidden");
+    if (el.btnRefreshFolderRecs) el.btnRefreshFolderRecs.disabled = true;
+    el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsScanning"))}</div>`;
+    try {
+      const data = await apiJson(`/api/folders/discover?refresh=${refresh ? "1" : "0"}&limit=8`);
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      if (el.folderRecsSource && data.source) {
+        const srcKey = data.source === "everything"
+          ? "folderRecsSourceEverything"
+          : data.source === "spotlight"
+            ? "folderRecsSourceSpotlight"
+            : "folderRecsSourceScan";
+        el.folderRecsSource.textContent = i18n.t(srcKey);
+        el.folderRecsSource.classList.remove("hidden");
+      }
+      if (!folders.length) {
+        el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsEmpty"))}</div>`;
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      let hasSelectable = false;
+      for (const item of folders) {
+        const row = document.createElement("label");
+        row.className = `folder-rec-item${item.already_added ? " is-added" : ""}`;
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = item.path;
+        cb.disabled = Boolean(item.already_added);
+        if (!item.already_added) {
+          hasSelectable = true;
+          cb.addEventListener("change", () => {
+            if (cb.checked) discoveredFolderPaths.add(item.path);
+            else discoveredFolderPaths.delete(item.path);
+            updateRecommendedAddBtn();
+          });
+        }
+        const meta = document.createElement("div");
+        meta.className = "folder-rec-meta";
+        const nameEl = document.createElement("span");
+        nameEl.className = "folder-rec-name";
+        nameEl.textContent = item.name || item.path;
+        const pathEl = document.createElement("span");
+        pathEl.className = "folder-rec-path";
+        pathEl.textContent = item.path;
+        pathEl.title = item.path;
+        meta.append(nameEl, pathEl);
+
+        const countEl = document.createElement("span");
+        countEl.className = "folder-rec-count";
+        countEl.textContent = i18n.t("folderRecsCount", { n: Number(item.count || 0).toLocaleString() });
+
+        row.append(cb, meta, countEl);
+        if (item.already_added) {
+          const addedEl = document.createElement("span");
+          addedEl.className = "folder-rec-added";
+          addedEl.textContent = i18n.t("folderRecsAdded");
+          row.append(addedEl);
+        }
+        frag.append(row);
+      }
+      el.folderRecsList.innerHTML = "";
+      el.folderRecsList.append(frag);
+      el.folderRecsFooter?.classList.toggle("hidden", !hasSelectable);
+      updateRecommendedAddBtn();
+    } catch {
+      el.folderRecsList.innerHTML = `<div class="folder-recs-empty">${escapeHtml(i18n.t("folderRecsFailed"))}</div>`;
+    } finally {
+      if (el.btnRefreshFolderRecs) el.btnRefreshFolderRecs.disabled = false;
+    }
+  }
+
+  async function submitRecommendedFolders() {
+    const folders = Array.from(discoveredFolderPaths);
+    if (!folders.length || !el.btnAddRecommendedFolders) return;
+    el.btnAddRecommendedFolders.disabled = true;
+    try {
+      const res = await apiJson("/api/folders/add-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folders }),
+      });
+      closeManualFolderModal();
+      showToast(i18n.t("toastFoldersBatchAdded", { n: res.count || folders.length }));
+      pollStatus();
+    } catch (err) {
+      showToast(err.message || i18n.t("toastFolderAddFailed"));
+      updateRecommendedAddBtn();
+    }
+  }
+
   function openManualFolderModal() {
     if (!el.manualFolderModal || !el.manualFolderInput) return;
     el.manualFolderInput.value = "";
     el.btnFindSampleImage.classList.toggle("hidden", typeof desktopBridge?.pickImageFolder !== "function");
     el.manualFolderModal.classList.remove("hidden");
+    void loadFolderRecommendations(false);
     setTimeout(() => (desktopBridge?.pickImageFolder ? el.btnFindSampleImage : el.manualFolderInput).focus(), 30);
   }
 
@@ -3887,6 +3999,8 @@
     el.btnFindSampleImage?.addEventListener("click", findSampleImageFolder);
     el.btnBrowseFolder?.addEventListener("click", browseForFolder);
     el.btnManualFolderSubmit?.addEventListener("click", submitManualFolder);
+    el.btnRefreshFolderRecs?.addEventListener("click", () => loadFolderRecommendations(true));
+    el.btnAddRecommendedFolders?.addEventListener("click", submitRecommendedFolders);
     el.manualFolderInput?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
