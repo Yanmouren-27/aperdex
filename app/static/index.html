@@ -192,19 +192,10 @@
       </div>
       <div class="people-toolbar-right">
         <span class="result-stats" id="peopleViewHint" data-i18n="peopleViewHint">按共同出场次数与相似度整理人物分组</span>
-        <button type="button" class="pill-control" id="btnToggleMergeMode" data-i18n="btnToggleMergeMode">批量合并</button>
-      </div>
-    </section>
-
-    <section class="person-merge-bar hidden" id="personMergeBar" aria-live="polite">
-      <div class="merge-selected-info">
-        <span class="merge-count-label" id="mergeCountLabel">已选 0 位人物</span>
-        <div class="merge-avatars" id="mergeAvatars"></div>
-      </div>
-      <div class="merge-actions-row">
-        <input type="text" id="mergeNameInput" class="person-rename-input" maxlength="40" data-i18n-placeholder="mergeNamePlaceholder" placeholder="合并后名称（可留空沿用）…" aria-label="合并后人物名称" />
-        <button type="button" class="btn btn-primary btn-sm" id="btnConfirmMerge" data-i18n="btnConfirmMerge" disabled>合并选中人物</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btnCancelMerge" data-i18n="cancel">取消</button>
+        <button type="button" class="pill-control hidden" id="btnToggleSimilarPeople" aria-pressed="false" aria-controls="similarPeopleWrap">
+          <span data-i18n="btnToggleSimilarPeople">疑似同一人</span>
+          <span class="album-count" id="similarPeopleCount">0</span>
+        </button>
       </div>
     </section>
 

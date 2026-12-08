@@ -39,8 +39,8 @@
     personId: null,
     personInfo: null,
     peopleSubView: "list",
-    personMergeMode: false,
-    selectedMergeIds: [],
+    similarPeopleOpen: false,
+    similarPeopleTotal: 0,
     peopleCache: [],
     coPair: null,
     flawKind: "all",
@@ -156,13 +156,8 @@
     btnPeopleListView: document.getElementById("btnPeopleListView"),
     btnPeopleGraphView: document.getElementById("btnPeopleGraphView"),
     peopleViewHint: document.getElementById("peopleViewHint"),
-    btnToggleMergeMode: document.getElementById("btnToggleMergeMode"),
-    personMergeBar: document.getElementById("personMergeBar"),
-    mergeCountLabel: document.getElementById("mergeCountLabel"),
-    mergeAvatars: document.getElementById("mergeAvatars"),
-    mergeNameInput: document.getElementById("mergeNameInput"),
-    btnConfirmMerge: document.getElementById("btnConfirmMerge"),
-    btnCancelMerge: document.getElementById("btnCancelMerge"),
+    btnToggleSimilarPeople: document.getElementById("btnToggleSimilarPeople"),
+    similarPeopleCount: document.getElementById("similarPeopleCount"),
     similarPeopleWrap: document.getElementById("similarPeopleWrap"),
     similarPeopleList: document.getElementById("similarPeopleList"),
     peopleGraphWrap: document.getElementById("peopleGraphWrap"),
@@ -779,21 +774,29 @@
     el.btnShuffle.classList.toggle("hidden", state.tab !== "photos" || Boolean(state.query) || Boolean(state.similarId));
 
     if (!isPeopleOverview) {
-      el.personMergeBar.classList.add("hidden");
       el.similarPeopleWrap.classList.add("hidden");
       el.peopleGraphWrap.classList.add("hidden");
       el.peopleGrid.classList.add("hidden");
     } else {
       el.btnPeopleListView.classList.toggle("active", !isPeopleGraph);
       el.btnPeopleGraphView.classList.toggle("active", isPeopleGraph);
-      el.btnToggleMergeMode.classList.toggle("hidden", isPeopleGraph);
-      el.btnToggleMergeMode.classList.toggle("active", state.personMergeMode);
-      el.btnToggleMergeMode.textContent = i18n.t(
-        state.personMergeMode ? "btnToggleMergeExit" : "btnToggleMergeMode"
+      const hasSug = state.similarPeopleTotal > 0;
+      if (el.btnToggleSimilarPeople) {
+        el.btnToggleSimilarPeople.classList.toggle("hidden", isPeopleGraph || !hasSug);
+        el.btnToggleSimilarPeople.setAttribute(
+          "aria-pressed",
+          !isPeopleGraph && state.similarPeopleOpen && hasSug ? "true" : "false"
+        );
+      }
+      if (el.similarPeopleCount) {
+        el.similarPeopleCount.textContent = formatNumber(state.similarPeopleTotal);
+      }
+      el.similarPeopleWrap.classList.toggle(
+        "hidden",
+        isPeopleGraph || !hasSug || !state.similarPeopleOpen
       );
       el.peopleGraphWrap.classList.toggle("hidden", !isPeopleGraph);
       el.peopleGrid.classList.toggle("hidden", isPeopleGraph);
-      el.personMergeBar.classList.toggle("hidden", isPeopleGraph || !state.personMergeMode);
     }
 
     if (!isSimilarGroups) {
@@ -814,42 +817,25 @@
     updateBatchBarUI();
   }
 
-  function updateMergeBarUI() {
-    const selectedSet = new Set(state.selectedMergeIds);
-    const chosen = (state.peopleCache || []).filter((p) => selectedSet.has(p.id));
-    el.mergeCountLabel.textContent = i18n.t("mergeSelectedCount", { n: chosen.length });
-    el.btnConfirmMerge.disabled = chosen.length < 2;
-
-    const frag = document.createDocumentFragment();
-    for (const per of chosen) {
-      const av = document.createElement("img");
-      av.src = `/api/face/${per.cover_face_id}`;
-      av.alt = per.display_name;
-      av.title = per.display_name;
-      frag.appendChild(av);
+  function syncSimilarPeopleVisibility() {
+    const count = el.similarPeopleList ? el.similarPeopleList.children.length : 0;
+    state.similarPeopleTotal = count;
+    if (count === 0) state.similarPeopleOpen = false;
+    const isPeopleList = state.tab === "people" && !state.personId && !state.coPair && state.peopleSubView !== "graph";
+    if (el.btnToggleSimilarPeople) {
+      el.btnToggleSimilarPeople.classList.toggle("hidden", !isPeopleList || count === 0);
+      el.btnToggleSimilarPeople.setAttribute(
+        "aria-pressed",
+        isPeopleList && count > 0 && state.similarPeopleOpen ? "true" : "false"
+      );
     }
-    el.mergeAvatars.replaceChildren(frag);
-
-    if (!el.mergeNameInput.value.trim()) {
-      const firstNamed = chosen.find((p) => p.name);
-      if (firstNamed) el.mergeNameInput.placeholder = i18n.t("mergeNameKeep", { name: firstNamed.name });
-      else el.mergeNameInput.placeholder = i18n.t("mergeNamePlaceholder");
+    if (el.similarPeopleCount) {
+      el.similarPeopleCount.textContent = formatNumber(count);
     }
-
-    el.peopleGrid.querySelectorAll(".person-card").forEach((card) => {
-      const pid = Number(card.dataset.pid || 0);
-      const isSel = selectedSet.has(pid);
-      card.classList.toggle("selected", state.personMergeMode && isSel);
-      const badge = card.querySelector(".person-check-badge");
-      if (badge) {
-        badge.classList.toggle("hidden", !state.personMergeMode);
-        badge.textContent = isSel ? "✓" : "";
-      }
-      const prevBtn = card.querySelector(".person-preview-btn");
-      if (prevBtn) {
-        prevBtn.classList.toggle("hidden", !state.personMergeMode);
-      }
-    });
+    el.similarPeopleWrap?.classList.toggle(
+      "hidden",
+      !isPeopleList || count === 0 || !state.similarPeopleOpen
+    );
   }
 
   let personPreviewToken = 0;
@@ -932,8 +918,8 @@
 
   function renderSimilarPeopleSuggestions(suggestions) {
     if (!suggestions || suggestions.length === 0 || state.peopleSubView === "graph") {
-      el.similarPeopleWrap.classList.add("hidden");
       el.similarPeopleList.replaceChildren();
+      syncSimilarPeopleVisibility();
       return;
     }
 
@@ -1052,9 +1038,7 @@
             body: JSON.stringify({ person_ids: targetIds }),
           });
           box.remove();
-          if (el.similarPeopleList.children.length === 0) {
-            el.similarPeopleWrap.classList.add("hidden");
-          }
+          syncSimilarPeopleVisibility();
         } catch (err) {
           showToast(err.message || (i18n.getLang() === "en" ? "Action failed" : "操作失败"));
         }
@@ -1119,7 +1103,7 @@
     }
 
     el.similarPeopleList.replaceChildren(frag);
-    el.similarPeopleWrap.classList.toggle("hidden", el.similarPeopleList.children.length === 0);
+    syncSimilarPeopleVisibility();
   }
 
   function setEmptyAction(action, label) {
@@ -1164,7 +1148,6 @@
       return;
     }
 
-    const selectedSet = new Set(state.selectedMergeIds);
     const frag = document.createDocumentFragment();
     for (const p of people) {
       const card = document.createElement("article");
@@ -1172,22 +1155,6 @@
       card.setAttribute("role", "button");
       card.tabIndex = 0;
       card.dataset.pid = String(p.id);
-      if (state.personMergeMode && selectedSet.has(p.id)) {
-        card.classList.add("selected");
-      }
-
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = `person-preview-btn ${state.personMergeMode ? "" : "hidden"}`;
-      prevBtn.textContent = i18n.t("simAvatarTip");
-      prevBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        openPersonPreviewModal(p);
-      });
-
-      const chk = document.createElement("span");
-      chk.className = `person-check-badge ${state.personMergeMode ? "" : "hidden"}`;
-      chk.textContent = selectedSet.has(p.id) ? "✓" : "";
 
       const img = document.createElement("img");
       img.className = "person-avatar";
@@ -1203,17 +1170,8 @@
       cnt.className = "person-count";
       cnt.textContent = i18n.t("personPhotoCount", { n: formatNumber(p.photo_count) });
 
-      card.append(prevBtn, chk, img, nm, cnt);
-      const activateCard = () => {
-        if (state.personMergeMode) {
-          const idx = state.selectedMergeIds.indexOf(p.id);
-          if (idx >= 0) state.selectedMergeIds.splice(idx, 1);
-          else state.selectedMergeIds.push(p.id);
-          updateMergeBarUI();
-          return;
-        }
-        selectPerson(p.id);
-      };
+      card.append(img, nm, cnt);
+      const activateCard = () => selectPerson(p.id);
       card.addEventListener("click", activateCard);
       card.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -1224,7 +1182,6 @@
       frag.appendChild(card);
     }
     el.peopleGrid.replaceChildren(frag);
-    updateMergeBarUI();
   }
 
   function pickAutoGraphMinShared(allEdges) {
@@ -1403,15 +1360,24 @@
       return;
     }
 
-    const nodes = visNodesRaw.map((n) => ({
-      ...n,
-      x: 0,
-      y: 0,
-      r:
-        focusId > 0 && n.id === focusId
-          ? 34
-          : Math.max(24, Math.min(34, 21 + Math.sqrt(n.photo_count || 1) * 1.2)),
-    }));
+    const logCounts = visNodesRaw.map((n) => Math.log1p(Math.max(1, Number(n.photo_count || 1))));
+    const minLog = Math.min(...logCounts);
+    const maxLog = Math.max(...logCounts);
+    const spanLog = Math.max(0.45, maxLog - minLog);
+    const maxPhotos = Math.max(1, ...visNodesRaw.map((n) => Number(n.photo_count || 1)));
+    const nodes = visNodesRaw.map((n, idx) => {
+      const cnt = Math.max(1, Number(n.photo_count || 1));
+      const rel = (logCounts[idx] - minLog) / spanLog;
+      const absBoost = Math.min(1, Math.log1p(cnt) / Math.log1p(Math.max(25, maxPhotos)));
+      const weight = rel * 0.72 + absBoost * 0.28;
+      const baseR = Math.round(18 + weight * 36); // 18px .. 54px clear visual hierarchy
+      return {
+        ...n,
+        x: 0,
+        y: 0,
+        r: focusId > 0 && n.id === focusId ? Math.max(baseR, 42) : baseR,
+      };
+    });
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
 
     // Build adjacency list & connected components so separate social circles pack cleanly
@@ -2660,8 +2626,7 @@
     if (nextTab !== "people") {
       state.personId = null;
       state.coPair = null;
-      state.personMergeMode = false;
-      state.selectedMergeIds = [];
+      state.similarPeopleOpen = false;
     }
     if (nextTab === "videos" && state.folder) {
       const folderRow = state.foldersCache.find((f) => f.folder === state.folder);
@@ -2746,36 +2711,6 @@
       await refreshView();
     } catch (err) {
       showToast(err.message || "保存名称失败");
-    }
-  }
-
-  async function mergeSelectedPeople() {
-    if (state.selectedMergeIds.length < 2) return;
-    const chosen = (state.peopleCache || []).filter((p) =>
-      state.selectedMergeIds.includes(p.id)
-    );
-    if (chosen.length < 2) return;
-    chosen.sort((a, b) => (b.photo_count || 0) - (a.photo_count || 0));
-    const target = chosen[0];
-    const sources = chosen.slice(1).map((p) => p.id);
-    const customName = el.mergeNameInput.value.trim();
-    try {
-      const res = await apiJson("/api/people/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source_ids: sources,
-          target_id: target.id,
-          name: customName || null,
-        }),
-      });
-      state.personMergeMode = false;
-      state.selectedMergeIds = [];
-      el.mergeNameInput.value = "";
-      showToast(`已合并为「${res.person.display_name}」`);
-      await Promise.all([pollStatus(), refreshView()]);
-    } catch (err) {
-      showToast(err.message || "合并人物失败");
     }
   }
 
@@ -4064,23 +3999,13 @@
     });
     el.btnPeopleGraphView.addEventListener("click", () => {
       state.peopleSubView = "graph";
-      state.personMergeMode = false;
-      state.selectedMergeIds = [];
+      state.similarPeopleOpen = false;
       refreshView();
     });
-    el.btnToggleMergeMode.addEventListener("click", () => {
-      state.personMergeMode = !state.personMergeMode;
-      state.selectedMergeIds = [];
-      updateTabChrome();
-      updateMergeBarUI();
+    el.btnToggleSimilarPeople?.addEventListener("click", () => {
+      state.similarPeopleOpen = !state.similarPeopleOpen;
+      syncSimilarPeopleVisibility();
     });
-    el.btnCancelMerge.addEventListener("click", () => {
-      state.personMergeMode = false;
-      state.selectedMergeIds = [];
-      updateTabChrome();
-      updateMergeBarUI();
-    });
-    el.btnConfirmMerge.addEventListener("click", mergeSelectedPeople);
 
     el.btnSavePersonName.addEventListener("click", savePersonName);
     el.personRenameInput.addEventListener("keydown", (ev) => {
