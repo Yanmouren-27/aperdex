@@ -269,6 +269,13 @@
     compareGrid: document.getElementById("compareGrid"),
     btnCompareZoom: document.getElementById("btnCompareZoom"),
     btnCloseCompare: document.getElementById("btnCloseCompare"),
+    settingsPacksCount: document.getElementById("settingsPacksCount"),
+    settingsStorageVal: document.getElementById("settingsStorageVal"),
+    settingsPaneHeading: document.getElementById("settingsPaneHeading"),
+    settingsPaneDesc: document.getElementById("settingsPaneDesc"),
+    settingsTabs: Array.from(document.querySelectorAll(".settings-tab")),
+    settingsPanes: Array.from(document.querySelectorAll(".settings-pane")),
+    updateDetails: document.getElementById("updateDetails"),
     lbDimLabel: document.getElementById("lbDimLabel"),
     lbDim: document.getElementById("lbDim"),
     lbDurationRow: document.getElementById("lbDurationRow"),
@@ -3217,29 +3224,74 @@
     );
   }
 
+  const PACK_ICONS = {
+    core: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="14.3" y1="3.6" x2="9.6" y2="12.2"/><line x1="19.6" y1="8.7" x2="10.2" y2="10.1"/><line x1="18.2" y1="16.4" x2="12.3" y2="9.4"/><line x1="9.7" y1="20.4" x2="14.4" y2="11.8"/><line x1="4.4" y1="15.3" x2="13.8" y2="13.9"/><line x1="5.8" y1="7.6" x2="11.7" y2="14.6"/></svg>',
+    faces: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a4.5 4.5 0 0 1 5 4.5"/></svg>',
+    ocr: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5a1 1 0 0 1 1-1h2m10 0h2a1 1 0 0 1 1 1v2M4 17v2a1 1 0 0 0 1 1h2m10 0h2a1 1 0 0 0 1-1v-2"/><path d="M8 9h8M8 13h6M8 17h4"/></svg>',
+    anime: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></svg>',
+  };
+
+  let activeSettingsPane = "packs";
+
+  function switchSettingsPane(paneName) {
+    activeSettingsPane = paneName || "packs";
+    for (const tab of el.settingsTabs || []) {
+      const isAct = tab.dataset.pane === activeSettingsPane;
+      tab.classList.toggle("active", isAct);
+      tab.setAttribute("aria-selected", isAct ? "true" : "false");
+    }
+    for (const pane of el.settingsPanes || []) {
+      pane.classList.toggle("hidden", pane.dataset.pane !== activeSettingsPane);
+    }
+    if (el.settingsPaneHeading && el.settingsPaneDesc) {
+      if (activeSettingsPane === "perf") {
+        el.settingsPaneHeading.textContent = i18n.t("settingsPanePerfTitle");
+        el.settingsPaneDesc.textContent = i18n.t("settingsPanePerfDesc");
+      } else if (activeSettingsPane === "updates") {
+        el.settingsPaneHeading.textContent = i18n.t("settingsPaneUpdatesTitle");
+        el.settingsPaneDesc.textContent = i18n.t("settingsPaneUpdatesDesc");
+      } else {
+        el.settingsPaneHeading.textContent = i18n.t("packsTitle");
+        el.settingsPaneDesc.textContent = i18n.t("packsDesc");
+      }
+    }
+  }
+
   function renderPacksModal() {
     if (!el.packsList) return;
     const lang = i18n.getLang();
     if (el.toggleAutoWatch) {
       el.toggleAutoWatch.checked = Boolean(state.autoWatchEnabled);
     }
+    const allPacks = state.packsCache || [];
+    const installedPacks = allPacks.filter((p) => p.installed);
+    const totalMb = installedPacks.reduce((acc, p) => acc + Number(p.size_mb || 0), 0);
+    if (el.settingsPacksCount) {
+      el.settingsPacksCount.textContent = allPacks.length ? `${installedPacks.length}/${allPacks.length}` : "";
+    }
+    if (el.settingsStorageVal) {
+      el.settingsStorageVal.textContent = totalMb >= 1024
+        ? `${(totalMb / 1024).toFixed(2)} GB`
+        : `${totalMb} MB`;
+    }
+
     const cards = new Map(Array.from(el.packsList.children, (card) => [card.dataset.packId, card]));
     let position = 0;
-    for (const pk of state.packsCache || []) {
+    for (const pk of allPacks) {
       const card = document.createElement("div");
-      card.className = "pack-card";
+      card.className = `pack-card${pk.installed ? " is-installed" : ""}`;
       card.dataset.packId = pk.id;
 
-      const top = document.createElement("div");
-      top.className = "pack-card-top";
+      const head = document.createElement("div");
+      head.className = "pack-card-head";
 
-      const meta = document.createElement("div");
-      meta.className = "pack-meta";
-      const titleRow = document.createElement("div");
-      titleRow.className = "pack-title-row";
-      const nm = document.createElement("span");
-      nm.className = "pack-name";
-      nm.textContent = lang === "en" ? pk.name_en : pk.name_zh;
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "pack-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.innerHTML = PACK_ICONS[pk.id] || PACK_ICONS.core;
+
+      const badges = document.createElement("div");
+      badges.className = "pack-badges";
       const sizeBadge = document.createElement("span");
       sizeBadge.className = "pack-badge";
       sizeBadge.textContent = `${pk.size_mb} MB`;
@@ -3250,23 +3302,41 @@
         : pk.required
           ? i18n.t("packRequired")
           : i18n.t("packOptional");
-      titleRow.append(nm, sizeBadge, reqBadge);
+      badges.append(sizeBadge, reqBadge);
+      head.append(iconWrap, badges);
 
+      const meta = document.createElement("div");
+      meta.className = "pack-meta";
+      const nm = document.createElement("span");
+      nm.className = "pack-name";
+      nm.textContent = lang === "en" ? pk.name_en : pk.name_zh;
       const desc = document.createElement("span");
       desc.className = "pack-desc";
       desc.textContent = lang === "en" ? pk.desc_en : pk.desc_zh;
-      meta.append(titleRow, desc);
+      meta.append(nm, desc);
+
+      const foot = document.createElement("div");
+      foot.className = "pack-card-foot";
+
+      const statusWrap = document.createElement("div");
+      statusWrap.className = "pack-foot-status";
       if (pk.analysis?.running || pk.analysis?.error) {
         const status = document.createElement("span");
-        status.className = "pack-desc";
+        status.className = "pack-analysis-text";
         status.textContent = pk.analysis.running
           ? (pk.analysis.total > 0 ? i18n.t("packAnalyzingCount", pk.analysis) : i18n.t("packAnalyzing"))
           : i18n.t("packAnalysisError");
         if (pk.analysis.error) status.title = pk.analysis.error;
-        meta.appendChild(status);
+        statusWrap.appendChild(status);
+      } else if (pk.error) {
+        const errEl = document.createElement("span");
+        errEl.className = "pack-err";
+        errEl.textContent = pk.error;
+        statusWrap.appendChild(errEl);
       }
 
       const actWrap = document.createElement("div");
+      actWrap.className = "pack-actions";
       actWrap.dataset.action = pk.downloading ? "busy" : !pk.installed ? "install" : pk.required ? "none" : "remove";
       if (pk.downloading) {
         const busyBtn = document.createElement("button");
@@ -3293,7 +3363,7 @@
       } else if (!pk.required) {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
-        rmBtn.className = "btn btn-secondary btn-sm";
+        rmBtn.className = "btn btn-ghost btn-sm";
         rmBtn.textContent = i18n.t("packRemove");
         rmBtn.addEventListener("click", async () => {
           try {
@@ -3308,8 +3378,8 @@
         actWrap.appendChild(rmBtn);
       }
 
-      top.append(meta, actWrap);
-      card.appendChild(top);
+      foot.append(statusWrap, actWrap);
+      card.append(head, meta);
 
       if (pk.downloading) {
         const track = document.createElement("div");
@@ -3320,35 +3390,33 @@
         track.appendChild(fill);
         card.appendChild(track);
       }
-      if (pk.error) {
-        const errEl = document.createElement("span");
-        errEl.className = "pack-err";
-        errEl.textContent = pk.error;
-        card.appendChild(errEl);
-      }
+      card.appendChild(foot);
+
       const current = cards.get(pk.id);
       if (current) {
         cards.delete(pk.id);
-        const [oldMeta, oldAction] = current.firstElementChild.children;
-        if (!oldMeta.isEqualNode(meta)) oldMeta.replaceWith(meta);
-        if (oldAction.dataset.action !== actWrap.dataset.action) {
-          const hadFocus = oldAction.contains(document.activeElement);
-          oldAction.replaceWith(actWrap);
-          if (hadFocus) (actWrap.querySelector("button:not(:disabled)") || el.btnClosePacks).focus();
-        } else if (oldAction.firstElementChild && oldAction.textContent !== actWrap.textContent) {
-          oldAction.firstElementChild.textContent = actWrap.textContent;
+        current.className = card.className;
+        const oldBadges = current.querySelector(".pack-badges");
+        if (oldBadges && !oldBadges.isEqualNode(badges)) oldBadges.replaceWith(badges);
+        const oldMeta = current.querySelector(".pack-meta");
+        if (oldMeta && !oldMeta.isEqualNode(meta)) oldMeta.replaceWith(meta);
+        const oldStatus = current.querySelector(".pack-foot-status");
+        if (oldStatus && !oldStatus.isEqualNode(statusWrap)) oldStatus.replaceWith(statusWrap);
+        const oldAction = current.querySelector(".pack-actions");
+        if (oldAction) {
+          if (oldAction.dataset.action !== actWrap.dataset.action) {
+            const hadFocus = oldAction.contains(document.activeElement);
+            oldAction.replaceWith(actWrap);
+            if (hadFocus) (actWrap.querySelector("button:not(:disabled)") || el.btnClosePacks).focus();
+          } else if (oldAction.firstElementChild && oldAction.textContent !== actWrap.textContent) {
+            oldAction.firstElementChild.textContent = actWrap.textContent;
+          }
         }
-        // Keep controls mounted while only progress / status text changes.
         const oldTrack = current.querySelector(".pack-progress-track");
         const nextTrack = card.querySelector(".pack-progress-track");
         if (oldTrack && nextTrack) oldTrack.firstElementChild.style.width = nextTrack.firstElementChild.style.width;
         else if (oldTrack) oldTrack.remove();
-        else if (nextTrack) current.appendChild(nextTrack);
-        const oldError = current.querySelector(".pack-err");
-        const nextError = card.querySelector(".pack-err");
-        if (oldError && nextError) oldError.textContent = nextError.textContent;
-        else if (oldError) oldError.remove();
-        else if (nextError) current.appendChild(nextError);
+        else if (nextTrack) current.insertBefore(nextTrack, current.querySelector(".pack-card-foot"));
       }
       const next = current || card;
       const anchor = el.packsList.children[position++] || null;
@@ -4188,6 +4256,11 @@
     el.btnReindex.addEventListener("click", triggerReindex);
     el.btnPacks?.addEventListener("click", openPacksModal);
     el.btnClosePacks?.addEventListener("click", closePacksModal);
+    for (const tab of el.settingsTabs || []) {
+      tab.addEventListener("click", () => switchSettingsPane(tab.dataset.pane));
+    }
+    el.updateDetails?.addEventListener("click", () => switchSettingsPane("updates"));
+    document.addEventListener("aperdex:language-changed", () => switchSettingsPane(activeSettingsPane));
     el.packsModal?.addEventListener("click", (ev) => {
       if (ev.target === el.packsModal) closePacksModal();
     });

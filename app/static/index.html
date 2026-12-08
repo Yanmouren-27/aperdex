@@ -482,58 +482,103 @@
   </div>
 
   <div class="modal-backdrop hidden" id="packsModal" role="dialog" aria-modal="true" aria-labelledby="packsModalTitle">
-    <div class="packs-dialog">
-      <div class="packs-head">
-        <div>
-          <h3 id="packsModalTitle" data-i18n="packsTitle">本地能力包与自动监听</h3>
-          <p class="packs-sub" data-i18n="packsDesc">核心模型首次安装后即可完全离线运行；可选能力包随时按需下载或卸载。</p>
+    <div class="packs-dialog settings-shell">
+      <aside class="settings-nav" aria-label="设置分区">
+        <div class="settings-nav-brand">
+          <h3 id="packsModalTitle" data-i18n="settingsTitle">设置中心</h3>
+          <span class="settings-nav-sub" data-i18n="settingsSub">本地离线 · 随时可控</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="btnClosePacks" data-i18n="btnClose">关闭</button>
-      </div>
-
-      <label class="autowatch-row" for="toggleAutoWatch">
-        <div class="autowatch-text">
-          <span class="autowatch-title" data-i18n="autoWatchTitle">后台自动监听文件夹变化</span>
-          <span class="autowatch-sub" data-i18n="autoWatchDesc">新增或改动照片后自动在后台增量整理，无需每次手动点更新索引。</span>
+        <div class="settings-nav-tabs" role="tablist">
+          <button type="button" class="settings-tab active" data-pane="packs" id="settingsTabPacks" role="tab" aria-selected="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 3 7.5 12 12l9-4.5L12 3Z" />
+              <path d="M3 12l9 4.5 9-4.5" />
+              <path d="M3 16.5 12 21l9-4.5" />
+            </svg>
+            <span data-i18n="settingsTabPacks">能力包</span>
+            <span class="settings-tab-meta" id="settingsPacksCount"></span>
+          </button>
+          <button type="button" class="settings-tab" data-pane="perf" id="settingsTabPerf" role="tab" aria-selected="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83" />
+            </svg>
+            <span data-i18n="settingsTabPerf">后台与性能</span>
+          </button>
+          <button type="button" class="settings-tab" data-pane="updates" id="settingsTabUpdates" role="tab" aria-selected="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 19V5m0 0-5 5m5-5 5 5" />
+            </svg>
+            <span data-i18n="settingsTabUpdates">软件更新</span>
+          </button>
         </div>
-        <input type="checkbox" id="toggleAutoWatch" class="autowatch-check" checked />
-      </label>
-
-      <label class="autowatch-row" for="toggleLowPower">
-        <div class="autowatch-text">
-          <span class="autowatch-title" data-i18n="lowPowerTitle">低占用后台整理（限速防风扇狂转）</span>
-          <span class="autowatch-sub" data-i18n="lowPowerDesc">批量整理大量照片时主动放慢节奏，避免占用过高处理器或显卡影响日常使用。</span>
+        <div class="settings-storage-box" id="settingsStorageBox">
+          <span class="settings-storage-label" data-i18n="settingsStorageLabel">本地模型占用</span>
+          <strong class="settings-storage-val" id="settingsStorageVal">—</strong>
         </div>
-        <input type="checkbox" id="toggleLowPower" class="autowatch-check" />
-      </label>
+      </aside>
 
-      <div class="autowatch-row benchmark-setting-row">
-        <div class="autowatch-text">
-          <span class="autowatch-title" data-i18n="benchmarkSettingTitle">硬件加速性能测试</span>
-          <span class="autowatch-sub" data-i18n="benchmarkSettingDesc">实测当前加速硬件处理照片的速度，用于排查硬件是否生效。</span>
-        </div>
-        <button type="button" class="btn btn-stress btn-sm" id="btnBenchmark">
-          <span class="btn-progress" id="benchmarkBar"></span>
-          <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
-        </button>
-      </div>
-
-      <section class="software-update" aria-labelledby="softwareUpdateTitle">
-        <div class="software-update-head">
-          <span class="software-update-icon" aria-hidden="true">↑</span>
-          <div class="software-update-copy">
-            <strong id="softwareUpdateTitle"></strong>
-            <span id="updateVersions"></span>
+      <div class="settings-content">
+        <div class="settings-content-head">
+          <div>
+            <h4 id="settingsPaneHeading" data-i18n="packsTitle">本地能力包</h4>
+            <p class="packs-sub" id="settingsPaneDesc" data-i18n="packsDesc">核心模型安装后即可完全离线运行；可选能力包随时按需下载或卸载。</p>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="updateCheck"></button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnClosePacks" data-i18n="btnClose">关闭</button>
         </div>
-        <p class="software-update-status" id="updateStatus" role="status"></p>
-        <progress id="updateProgress" class="hidden" max="100"></progress>
-        <details id="updateNotes" class="hidden"><summary id="updateNotesLabel"></summary><div id="updateNotesText"></div></details>
-        <button type="button" class="btn btn-primary btn-sm hidden" id="updateAction"></button>
-        <label class="software-update-option"><input type="checkbox" id="updateAuto" disabled /><span id="updateAutoLabel"></span></label>
-      </section>
-      <div class="packs-list" id="packsList"></div>
+
+        <div class="settings-pane" id="settingsPanePacks" data-pane="packs" role="tabpanel">
+          <div class="packs-list packs-grid" id="packsList"></div>
+        </div>
+
+        <div class="settings-pane hidden" id="settingsPanePerf" data-pane="perf" role="tabpanel">
+          <div class="settings-group">
+            <label class="setting-switch-row" for="toggleAutoWatch">
+              <div class="autowatch-text">
+                <span class="autowatch-title" data-i18n="autoWatchTitle">后台自动监听文件夹变化</span>
+                <span class="autowatch-sub" data-i18n="autoWatchDesc">新增或改动照片后自动在后台增量整理，无需每次手动点更新索引。</span>
+              </div>
+              <input type="checkbox" id="toggleAutoWatch" class="switch-input" checked />
+            </label>
+
+            <label class="setting-switch-row" for="toggleLowPower">
+              <div class="autowatch-text">
+                <span class="autowatch-title" data-i18n="lowPowerTitle">低占用后台整理（限速防风扇狂转）</span>
+                <span class="autowatch-sub" data-i18n="lowPowerDesc">批量整理大量照片时主动放慢节奏，避免占用过高资源影响日常使用。</span>
+              </div>
+              <input type="checkbox" id="toggleLowPower" class="switch-input" />
+            </label>
+
+            <div class="setting-switch-row benchmark-setting-row">
+              <div class="autowatch-text">
+                <span class="autowatch-title" data-i18n="benchmarkSettingTitle">硬件加速性能测试</span>
+                <span class="autowatch-sub" data-i18n="benchmarkSettingDesc">实测当前加速硬件处理照片的速度，用于排查硬件是否生效。</span>
+              </div>
+              <button type="button" class="btn btn-stress btn-sm" id="btnBenchmark">
+                <span class="btn-progress" id="benchmarkBar"></span>
+                <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-pane hidden" id="settingsPaneUpdates" data-pane="updates" role="tabpanel">
+          <section class="software-update" aria-labelledby="softwareUpdateTitle">
+            <div class="software-update-head">
+              <span class="software-update-icon" aria-hidden="true">↑</span>
+              <div class="software-update-copy">
+                <strong id="softwareUpdateTitle"></strong>
+                <span id="updateVersions"></span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="updateCheck"></button>
+            </div>
+            <p class="software-update-status" id="updateStatus" role="status"></p>
+            <progress id="updateProgress" class="hidden" max="100"></progress>
+            <details id="updateNotes" class="hidden"><summary id="updateNotesLabel"></summary><div id="updateNotesText"></div></details>
+            <button type="button" class="btn btn-primary btn-sm hidden" id="updateAction"></button>
+            <label class="software-update-option"><input type="checkbox" id="updateAuto" class="switch-input switch-sm" disabled /><span id="updateAutoLabel"></span></label>
+          </section>
+        </div>
+      </div>
     </div>
   </div>
 
