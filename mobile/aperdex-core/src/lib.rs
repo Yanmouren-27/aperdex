@@ -3,15 +3,16 @@ pub mod db;
 pub mod engine;
 pub mod ffi;
 pub mod inference;
+pub mod packs;
 pub mod preprocess;
 pub mod tokenizer;
 pub mod types;
 
 pub use engine::MobileLibrary;
 pub use types::{
-    AccelBackend, CullUpdate, DeviceState, IndexStats, LibraryStatus, MobilePackSpec,
-    PersonSummary, PhotoRecord, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
-    ThermalState, TimelineMonth,
+    AccelBackend, BackendOption, CullUpdate, DeviceState, IndexStats, LibraryStatus,
+    MobilePackSpec, PersonSummary, PhotoRecord, SearchParams, SearchResponse, SelfCheckReport,
+    SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 
 #[cfg(test)]
@@ -221,6 +222,24 @@ mod tests {
         assert_eq!(status.total_favorites, 1);
         assert_eq!(status.rejected_summary.count, 1);
         assert!(status.accel.passed);
+    }
+
+    #[test]
+    fn version_compare_and_accel_preference_work() {
+        use crate::packs::is_newer_version;
+
+        assert!(is_newer_version("1.6.0-beta.2", "1.6.0-beta.1"));
+        assert!(is_newer_version("1.6.0", "1.6.0-beta.2"));
+        assert!(!is_newer_version("1.6.0-beta.2", "1.6.0-beta.2"));
+        assert!(!is_newer_version("1.6.0-beta.1", "1.6.0-beta.2"));
+
+        let dir = tempdir().unwrap();
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        let rep = lib.set_accel_preference("xnnpack_cpu").unwrap();
+        assert_eq!(rep.preferred_mode, "xnnpack_cpu");
+        assert_eq!(rep.backend, crate::types::AccelBackend::XnnpackCpu);
+        assert!(!rep.available_backends.is_empty());
+        assert!(!rep.device_arch.is_empty());
     }
 
     #[test]

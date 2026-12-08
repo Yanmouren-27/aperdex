@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Aperdex",
-  "version": "1.6.0-mobile.1",
+  "version": "1.6.0-beta.2",
   "identifier": "cc.yanmouren.aperdex.mobile",
   "build": {
     "frontendDist": "../ui"

@@ -1,6 +1,6 @@
 {
   "name": "aperdex-mobile",
-  "version": "1.6.0-mobile.1",
+  "version": "1.6.0-beta.2",
   "private": true,
   "scripts": {
     "tauri": "tauri"

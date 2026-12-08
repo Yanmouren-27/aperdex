@@ -16,6 +16,29 @@ pub enum AccelBackend {
 }
 
 impl AccelBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CoreMl => "core_ml",
+            Self::Nnapi => "nnapi",
+            Self::VulkanGpu => "vulkan_gpu",
+            Self::DirectMl => "direct_ml",
+            Self::XnnpackCpu => "xnnpack_cpu",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    pub fn from_pref(pref: &str) -> Option<Self> {
+        match pref.trim().to_ascii_lowercase().as_str() {
+            "core_ml" => Some(Self::CoreMl),
+            "nnapi" => Some(Self::Nnapi),
+            "vulkan_gpu" => Some(Self::VulkanGpu),
+            "direct_ml" => Some(Self::DirectMl),
+            "xnnpack_cpu" => Some(Self::XnnpackCpu),
+            "cpu" => Some(Self::Cpu),
+            _ => None,
+        }
+    }
+
     pub fn display_zh(self) -> &'static str {
         match self {
             Self::CoreMl => "Apple 神经网络引擎",
@@ -30,13 +53,20 @@ impl AccelBackend {
     pub fn display_en(self) -> &'static str {
         match self {
             Self::CoreMl => "Apple Neural Engine",
-            Self::Nnapi => "Android NPU / NNAPI",
+            Self::Nnapi => "Android On-Device Accelerator",
             Self::VulkanGpu => "Mobile GPU",
             Self::DirectMl => "DirectML GPU",
             Self::XnnpackCpu => "Multi-Core SIMD",
             Self::Cpu => "CPU Compatibility",
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackendOption {
+    pub id: String,
+    pub label_zh: String,
+    pub label_en: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -73,8 +103,13 @@ impl Default for DeviceState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelfCheckReport {
     pub backend: AccelBackend,
+    pub preferred_mode: String,
     pub label_zh: String,
     pub label_en: String,
+    pub runtime_mode_zh: String,
+    pub runtime_mode_en: String,
+    pub device_arch: String,
+    pub available_backends: Vec<BackendOption>,
     pub passed: bool,
     pub latency_ms: f32,
     pub fallback_reason: Option<String>,
@@ -197,8 +232,25 @@ pub struct MobilePackSpec {
     pub size_mb: u32,
     pub required: bool,
     pub installed: bool,
+    pub downloading: bool,
+    pub progress_pct: u8,
+    pub downloaded_mb: f32,
+    pub error: Option<String>,
     pub quantization: String,
     pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub latest_tag: String,
+    pub has_update: bool,
+    pub download_url: String,
+    pub release_url: String,
+    pub apk_size_mb: f32,
+    pub notes: String,
+    pub checked_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

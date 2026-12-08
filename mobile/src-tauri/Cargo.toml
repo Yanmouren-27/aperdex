@@ -1,6 +1,6 @@
 [package]
 name = "aperdex-mobile"
-version = "1.6.0-mobile.1"
+version = "1.6.0-beta.2"
 edition = "2021"
 license = "MIT"
 description = "Aperdex Mobile (iOS & Android) shell backed by aperdex-core"

@@ -523,6 +523,60 @@ button, input {
   font-weight: 600;
 }
 
+.card-kicker {
+  font-size: 11.5px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.engine-headline {
+  margin-top: 2px;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: -0.01em;
+}
+
+.engine-switch-wrap {
+  margin-top: 10px;
+}
+
+.seg-group.wrap {
+  display: flex;
+  flex-wrap: wrap;
+  border-radius: 12px;
+  padding: 3px;
+}
+
+.pack-progress-track {
+  margin-top: 10px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.pack-progress-fill {
+  height: 100%;
+  background: var(--amber);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.pack-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.btn-amber.sm {
+  padding: 5px 13px;
+  font-size: 12px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .card-sub {
   margin-top: 4px;
   font-size: 12.5px;

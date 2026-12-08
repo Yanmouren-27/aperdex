@@ -107,14 +107,19 @@
         </div>
       </header>
 
-      <!-- Hardware accelerator 1s self-check -->
+      <!-- Hardware accelerator 1s self-check + engine switcher -->
       <article class="studio-card">
         <div class="card-row">
           <div>
-            <div class="card-title" data-i18n="accel_title">本机硬件加速</div>
-            <div id="accelStatusLabel" class="card-sub">检测中…</div>
+            <div class="card-kicker" data-i18n="accel_title">当前加速引擎</div>
+            <div id="accelEngineName" class="engine-headline">检测中…</div>
           </div>
           <span id="accelDot" class="status-pill ok">就绪</span>
+        </div>
+        <div id="accelRuntimeMode" class="card-sub">正在检测本机硬件…</div>
+        <div id="accelArchLine" class="card-sub mono"></div>
+        <div class="engine-switch-wrap">
+          <div id="accelBackendSeg" class="seg-group wrap"></div>
         </div>
         <div class="card-footer-row">
           <span id="accelLatency" class="mono muted">自检耗时 —</span>
@@ -122,6 +127,21 @@
             <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
             <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
           </div>
+        </div>
+      </article>
+
+      <!-- App version & update card -->
+      <article class="studio-card">
+        <div class="card-row">
+          <div>
+            <div class="card-title" data-i18n="update_title">应用版本与更新</div>
+            <div id="updateStatusText" class="card-sub">点击检查是否有新版安装包</div>
+          </div>
+          <button id="checkUpdateBtn" class="btn-outline sm" type="button">检查更新</button>
+        </div>
+        <div id="updateActionRow" class="card-footer-row hidden">
+          <span id="updateVersionMeta" class="mono muted"></span>
+          <a id="downloadApkLink" class="btn-amber sm" href="#" target="_blank" rel="noopener">下载新版</a>
         </div>
       </article>
 

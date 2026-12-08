@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aperdex_core::{
-    CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, PersonSummary,
-    SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth,
+    CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, MobilePackSpec,
+    PersonSummary, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, ThermalState,
+    TimelineMonth, UpdateCheckInfo,
 };
 use base64::Engine as _;
 use tauri::{http, Manager, State};
@@ -114,6 +115,32 @@ fn set_device_state(
 #[tauri::command(rename_all = "snake_case")]
 fn run_self_check(state: State<'_, AppState>) -> Result<SelfCheckReport, String> {
     state.lib.run_self_check()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_accel_preference(
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<SelfCheckReport, String> {
+    state.lib.set_accel_preference(&mode)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn start_pack_download(
+    state: State<'_, AppState>,
+    pack_id: String,
+) -> Result<MobilePackSpec, String> {
+    state.lib.start_pack_download(&pack_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_pack(state: State<'_, AppState>, pack_id: String) -> Result<MobilePackSpec, String> {
+    state.lib.delete_pack(&pack_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckInfo, String> {
+    state.lib.check_app_update()
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -275,6 +302,10 @@ pub fn run() {
             rename_person,
             set_device_state,
             run_self_check,
+            set_accel_preference,
+            start_pack_download,
+            delete_pack,
+            check_app_update,
             index_directory,
             scan_device_gallery,
             read_image_data_url

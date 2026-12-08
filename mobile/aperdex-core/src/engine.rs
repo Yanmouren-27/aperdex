@@ -11,10 +11,12 @@ use crate::inference::{
     cosine_similarity, evaluate_throttle, preferred_backend_order, run_startup_self_check,
     LightweightVisionTextRunner, ThrottleDecision, VisionTextRunner,
 };
+use crate::packs::{check_mobile_update, PackManager};
 use crate::preprocess::{decode_photo, is_supported_photo, write_thumbnail};
 use crate::types::{
-    CullUpdate, DeviceState, IndexStats, LibraryStatus, MobilePackSpec, PersonSummary, PhotoRecord,
-    RejectedSummary, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, TimelineMonth,
+    AccelBackend, CullUpdate, DeviceState, IndexStats, LibraryStatus, MobilePackSpec,
+    PersonSummary, PhotoRecord, RejectedSummary, SearchParams, SearchResponse, SelfCheckReport,
+    SimilarGroup, TimelineMonth, UpdateCheckInfo,
 };
 
 pub const MOBILE_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,7 +26,9 @@ pub struct MobileLibrary {
     thumbs_dir: PathBuf,
     models_dir: PathBuf,
     db: Mutex<MobileDb>,
-    runner: Arc<dyn VisionTextRunner>,
+    runner: Mutex<Arc<dyn VisionTextRunner>>,
+    accel_pref: Mutex<String>,
+    packs: PackManager,
     device_state: Mutex<DeviceState>,
     self_check: Mutex<SelfCheckReport>,
 }
@@ -38,23 +42,26 @@ impl MobileLibrary {
         let models_dir = models_dir
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("models"));
-        let tokenizer_path = models_dir.join("tokenizer.json");
-        let tokenizer_opt = if tokenizer_path.is_file() {
-            Some(tokenizer_path.as_path())
-        } else {
-            None
-        };
-
-        let preferred = preferred_backend_order()
-            .into_iter()
-            .next()
-            .unwrap_or(crate::types::AccelBackend::Cpu);
-
-        let runner: Arc<dyn VisionTextRunner> =
-            Arc::new(LightweightVisionTextRunner::new(preferred, tokenizer_opt));
-        let report = run_startup_self_check(runner.as_ref());
+        fs::create_dir_all(&models_dir).map_err(|e| format!("create models dir: {e}"))?;
 
         let db = MobileDb::open(&data_dir.join("aperdex_mobile.db"))?;
+        let packs = PackManager::new(models_dir.clone());
+
+        let saved_pref = db
+            .get_meta("accel_pref")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "auto".to_string());
+
+        let chosen_backend = resolve_backend_for_pref(&saved_pref);
+        let tokenizer_path = models_dir.join("tokenizer.json");
+        let tokenizer_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+        let runner: Arc<dyn VisionTextRunner> =
+            Arc::new(LightweightVisionTextRunner::new(chosen_backend, tokenizer_opt));
+        let report =
+            run_startup_self_check(runner.as_ref(), &saved_pref, packs.is_installed("mobile_core"));
+
         if let Ok(json) = serde_json::to_string(&report) {
             let _ = db.set_meta("last_self_check", &json);
         }
@@ -71,10 +78,31 @@ impl MobileLibrary {
             thumbs_dir,
             models_dir,
             db: Mutex::new(db),
-            runner,
+            runner: Mutex::new(runner),
+            accel_pref: Mutex::new(saved_pref),
+            packs,
             device_state: Mutex::new(initial_device),
             self_check: Mutex::new(report),
         })
+    }
+
+    fn current_runner(&self) -> Arc<dyn VisionTextRunner> {
+        self.runner
+            .lock()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(LightweightVisionTextRunner::new(AccelBackend::Cpu, None)))
+    }
+
+    fn rebuild_runner(&self, pref: &str) -> Arc<dyn VisionTextRunner> {
+        let backend = resolve_backend_for_pref(pref);
+        let tokenizer_path = self.models_dir.join("tokenizer.json");
+        let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+        let new_runner: Arc<dyn VisionTextRunner> =
+            Arc::new(LightweightVisionTextRunner::new(backend, tok_opt));
+        if let Ok(mut guard) = self.runner.lock() {
+            *guard = Arc::clone(&new_runner);
+        }
+        new_runner
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -91,7 +119,14 @@ impl MobileLibrary {
     }
 
     pub fn run_self_check(&self) -> Result<SelfCheckReport, String> {
-        let report = run_startup_self_check(self.runner.as_ref());
+        let pref = self
+            .accel_pref
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "auto".to_string());
+        let runner = self.rebuild_runner(&pref);
+        let report =
+            run_startup_self_check(runner.as_ref(), &pref, self.packs.is_installed("mobile_core"));
         if let Ok(mut guard) = self.self_check.lock() {
             *guard = report.clone();
         }
@@ -101,6 +136,35 @@ impl MobileLibrary {
             }
         }
         Ok(report)
+    }
+
+    pub fn set_accel_preference(&self, mode: &str) -> Result<SelfCheckReport, String> {
+        let clean = mode.trim().to_ascii_lowercase();
+        let valid = clean == "auto" || AccelBackend::from_pref(&clean).is_some();
+        if !valid {
+            return Err(format!("不支持的加速模式：{mode}"));
+        }
+        if let Ok(mut guard) = self.accel_pref.lock() {
+            *guard = clean.clone();
+        }
+        if let Ok(db) = self.db.lock() {
+            let _ = db.set_meta("accel_pref", &clean);
+        }
+        self.run_self_check()
+    }
+
+    pub fn start_pack_download(&self, pack_id: &str) -> Result<MobilePackSpec, String> {
+        self.packs.start_download(pack_id)
+    }
+
+    pub fn delete_pack(&self, pack_id: &str) -> Result<MobilePackSpec, String> {
+        let res = self.packs.delete_pack(pack_id)?;
+        let _ = self.run_self_check();
+        Ok(res)
+    }
+
+    pub fn check_app_update(&self) -> Result<UpdateCheckInfo, String> {
+        check_mobile_update(MOBILE_CORE_VERSION)
     }
 
     pub fn set_device_state(&self, state: DeviceState) -> Result<DeviceState, String> {
@@ -178,7 +242,8 @@ impl MobileLibrary {
                 continue;
             };
 
-            let Ok(embedding) = self.runner.encode_image(&decoded.image) else {
+            let runner = self.current_runner();
+            let Ok(embedding) = runner.encode_image(&decoded.image) else {
                 skipped += 1;
                 continue;
             };
@@ -254,8 +319,9 @@ impl MobileLibrary {
 
         let query = params.q.trim().to_string();
         let query_lower = query.to_lowercase();
+        let runner = self.current_runner();
         let query_vec = if !query.is_empty() {
-            self.runner.encode_text(&query).ok()
+            runner.encode_text(&query).ok()
         } else {
             None
         };
@@ -484,51 +550,7 @@ impl MobileLibrary {
     }
 
     pub fn mobile_packs(&self) -> Vec<MobilePackSpec> {
-        let core_ready = self.models_dir.join("vision_mobile_int8.onnx").is_file()
-            || self.models_dir.join("vision.mlpackage").exists()
-            || self.models_dir.join("tokenizer.json").is_file();
-        let face_ready = self.models_dir.join("face_mobile_int8.onnx").is_file();
-        let cutout_ready = self.models_dir.join("cutout_mobile_fp16.onnx").is_file();
-
-        vec![
-            MobilePackSpec {
-                id: "mobile_core".to_string(),
-                name_zh: "移动核心搜图引擎".to_string(),
-                name_en: "Mobile Core Search".to_string(),
-                desc_zh: "中英双语搜图与连拍去重，已按手机端静态压缩".to_string(),
-                desc_en: "Bilingual photo search and burst dedup, mobile-quantized".to_string(),
-                size_mb: 85,
-                required: true,
-                installed: core_ready,
-                quantization: "INT8 / FP16".to_string(),
-                sha256: String::new(),
-            },
-            MobilePackSpec {
-                id: "mobile_face".to_string(),
-                name_zh: "轻量化人物相册".to_string(),
-                name_en: "Lightweight People".to_string(),
-                desc_zh: "充电息屏时在本地自动归类人物，不上传照片".to_string(),
-                desc_en: "Groups people locally while charging; photos never leave device"
-                    .to_string(),
-                size_mb: 45,
-                required: false,
-                installed: face_ready,
-                quantization: "INT8".to_string(),
-                sha256: String::new(),
-            },
-            MobilePackSpec {
-                id: "mobile_cutout".to_string(),
-                name_zh: "移动离线一键抠图".to_string(),
-                name_en: "Offline Subject Cutout".to_string(),
-                desc_zh: "本地快速提取主体生成透明背景贴纸，按需下载".to_string(),
-                desc_en: "Extract crisp transparent subject cutouts locally on demand".to_string(),
-                size_mb: 44,
-                required: false,
-                installed: cutout_ready,
-                quantization: "FP16".to_string(),
-                sha256: String::new(),
-            },
-        ]
+        self.packs.list_packs()
     }
 
     pub fn status(&self) -> Result<LibraryStatus, String> {
@@ -552,11 +574,25 @@ impl MobileLibrary {
         let groups = self.similar_groups(0.93).unwrap_or_default();
         let reclaimable_duplicate_bytes: i64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
 
-        let accel = self
+        let core_ready = self.packs.is_installed("mobile_core");
+        let mut accel = self
             .self_check
             .lock()
             .map(|g| g.clone())
-            .unwrap_or_else(|_| run_startup_self_check(self.runner.as_ref()));
+            .unwrap_or_else(|_| {
+                let runner = self.current_runner();
+                run_startup_self_check(runner.as_ref(), "auto", core_ready)
+            });
+        accel.runtime_mode_zh = if core_ready {
+            "完整双语词库已就绪 · 离线运行中".to_string()
+        } else {
+            "轻量离线引擎运行中（可下载核心词库增强搜图）".to_string()
+        };
+        accel.runtime_mode_en = if core_ready {
+            "Full bilingual search ready · Offline".to_string()
+        } else {
+            "Lightweight offline engine active".to_string()
+        };
 
         Ok(LibraryStatus {
             version: MOBILE_CORE_VERSION.to_string(),
@@ -576,6 +612,18 @@ impl MobileLibrary {
             packs: self.mobile_packs(),
         })
     }
+}
+
+fn resolve_backend_for_pref(pref: &str) -> AccelBackend {
+    if pref != "auto" {
+        if let Some(b) = AccelBackend::from_pref(pref) {
+            return b;
+        }
+    }
+    preferred_backend_order()
+        .into_iter()
+        .next()
+        .unwrap_or(AccelBackend::Cpu)
 }
 
 fn collect_photo_files(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -5,7 +5,9 @@ use image::DynamicImage;
 
 use crate::preprocess::preprocess_clip_tensor;
 use crate::tokenizer::WordPieceTokenizer;
-use crate::types::{AccelBackend, DeviceState, SelfCheckReport, ThermalState, EMBED_DIM, VISION_EDGE};
+use crate::types::{
+    AccelBackend, BackendOption, DeviceState, SelfCheckReport, ThermalState, EMBED_DIM, VISION_EDGE,
+};
 
 /// Battery & thermal-aware scheduling policy for mobile background indexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,8 +182,43 @@ impl VisionTextRunner for LightweightVisionTextRunner {
     }
 }
 
+/// Return selectable accelerator options for the current OS / platform.
+pub fn selectable_backends() -> Vec<BackendOption> {
+    let mut opts = vec![BackendOption {
+        id: "auto".to_string(),
+        label_zh: "自动".to_string(),
+        label_en: "Auto".to_string(),
+    }];
+    for b in preferred_backend_order() {
+        opts.push(BackendOption {
+            id: b.as_str().to_string(),
+            label_zh: match b {
+                AccelBackend::CoreMl => "神经网络引擎".to_string(),
+                AccelBackend::Nnapi => "端侧加速".to_string(),
+                AccelBackend::VulkanGpu => "图形加速".to_string(),
+                AccelBackend::DirectMl => "图形加速".to_string(),
+                AccelBackend::XnnpackCpu => "省电多核".to_string(),
+                AccelBackend::Cpu => "兼容模式".to_string(),
+            },
+            label_en: b.display_en().to_string(),
+        });
+    }
+    opts
+}
+
+pub fn device_arch_summary() -> String {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    format!("{} · {} 核", std::env::consts::ARCH, cores)
+}
+
 /// Perform a 1-second startup hardware self-check with automatic fallback to a safe backend.
-pub fn run_startup_self_check(runner: &dyn VisionTextRunner) -> SelfCheckReport {
+pub fn run_startup_self_check(
+    runner: &dyn VisionTextRunner,
+    preferred_mode: &str,
+    core_pack_ready: bool,
+) -> SelfCheckReport {
     let probe = DynamicImage::new_rgb8(64, 64);
     let started = Instant::now();
     let probe_res = runner.encode_image(&probe);
@@ -208,10 +245,27 @@ pub fn run_startup_self_check(runner: &dyn VisionTextRunner) -> SelfCheckReport 
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
+    let (runtime_mode_zh, runtime_mode_en) = if core_pack_ready {
+        (
+            "完整双语词库已就绪 · 离线运行中".to_string(),
+            "Full bilingual search ready · Offline".to_string(),
+        )
+    } else {
+        (
+            "轻量离线引擎运行中（可下载核心词库增强搜图）".to_string(),
+            "Lightweight offline engine active".to_string(),
+        )
+    };
+
     SelfCheckReport {
         backend,
+        preferred_mode: preferred_mode.to_string(),
         label_zh: backend.display_zh().to_string(),
         label_en: backend.display_en().to_string(),
+        runtime_mode_zh,
+        runtime_mode_en,
+        device_arch: device_arch_summary(),
+        available_backends: selectable_backends(),
         passed,
         latency_ms: (elapsed_ms * 10.0).round() / 10.0,
         fallback_reason,

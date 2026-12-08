@@ -34,7 +34,8 @@
       reclaim_label: "预计可释放空间",
       burst_title: "相似连拍",
       settings_title: "设置",
-      accel_title: "本机硬件加速",
+      accel_title: "当前加速引擎",
+      update_title: "应用版本与更新",
       power_title: "省电与温控整理",
       packs_title: "离线能力包",
       nav_photos: "照片",
@@ -52,7 +53,8 @@
       reclaim_label: "Reclaimable space",
       burst_title: "Similar Bursts",
       settings_title: "Settings",
-      accel_title: "On-Device Accelerator",
+      accel_title: "Active Accelerator",
+      update_title: "App Version & Updates",
       power_title: "Battery & Thermal Guard",
       packs_title: "Offline Packs",
       nav_photos: "Photos",
@@ -416,6 +418,26 @@
     });
   }
 
+  let packPollTimer = null;
+
+  function schedulePackPollingIfNeeded() {
+    const anyDownloading = (state.status?.packs || []).some((p) => p.downloading);
+    if (anyDownloading && !packPollTimer) {
+      packPollTimer = setInterval(async () => {
+        try {
+          await refreshStatus();
+          if (!(state.status?.packs || []).some((p) => p.downloading)) {
+            clearInterval(packPollTimer);
+            packPollTimer = null;
+          }
+        } catch (_) {}
+      }, 800);
+    } else if (!anyDownloading && packPollTimer) {
+      clearInterval(packPollTimer);
+      packPollTimer = null;
+    }
+  }
+
   function renderSettings() {
     const st = state.status;
     if (!st) return;
@@ -424,14 +446,44 @@
 
     const accel = st.accel;
     const label = state.lang === "zh" ? accel.label_zh : accel.label_en;
-    document.getElementById("accelStatusLabel").textContent = accel.fallback_reason || label;
+    const runtimeMode = state.lang === "zh" ? accel.runtime_mode_zh : accel.runtime_mode_en;
+    document.getElementById("accelEngineName").textContent = label || "多核低功耗加速";
+    document.getElementById("accelRuntimeMode").textContent = accel.fallback_reason || runtimeMode || "";
+    document.getElementById("accelArchLine").textContent = accel.device_arch
+      ? `${state.lang === "zh" ? "设备规格" : "Hardware"}：${accel.device_arch}`
+      : "";
     document.getElementById("accelLatency").textContent =
       state.lang === "zh"
         ? `启动自检 ${accel.latency_ms.toFixed(1)} ms`
         : `Self-check ${accel.latency_ms.toFixed(1)} ms`;
     const dot = document.getElementById("accelDot");
-    dot.textContent = accel.passed ? (state.lang === "zh" ? "就绪" : "Ready") : "已回退";
+    dot.textContent = accel.passed
+      ? (state.lang === "zh" ? "运行中" : "Active")
+      : (state.lang === "zh" ? "已回退" : "Fallback");
     dot.className = `status-pill ${accel.passed ? "ok" : "warn"}`;
+
+    const segEl = document.getElementById("accelBackendSeg");
+    segEl.innerHTML = "";
+    (accel.available_backends || []).forEach((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `seg-btn${opt.id === accel.preferred_mode ? " active" : ""}`;
+      btn.textContent = state.lang === "zh" ? opt.label_zh : opt.label_en;
+      btn.onclick = async () => {
+        try {
+          await bridgeCall("set_accel_preference", "POST", "/api/accel/preference", { mode: opt.id });
+          await refreshStatus();
+          showToast(
+            state.lang === "zh"
+              ? `已切换引擎：${state.status?.accel?.label_zh || opt.label_zh}`
+              : `Switched to ${state.status?.accel?.label_en || opt.label_en}`
+          );
+        } catch (err) {
+          showToast(`切换失败：${err.message}`);
+        }
+      };
+      segEl.appendChild(btn);
+    });
 
     const dev = st.device;
     document.getElementById("chargingOnlyToggle").checked = Boolean(dev.charging_only_backfill);
@@ -454,24 +506,75 @@
     (st.packs || []).forEach((pk) => {
       const name = state.lang === "zh" ? pk.name_zh : pk.name_en;
       const desc = state.lang === "zh" ? pk.desc_zh : pk.desc_en;
-      const badge = pk.installed
-        ? `<span class="status-pill ok">${state.lang === "zh" ? "已就绪" : "Ready"}</span>`
-        : `<span class="status-pill warn">${state.lang === "zh" ? "按需下载" : "Optional"}</span>`;
+
+      let statusHtml = "";
+      let actionHtml = "";
+      if (pk.downloading) {
+        statusHtml = `<span class="status-pill warn mono">${state.lang === "zh" ? "下载中" : "Downloading"} ${pk.progress_pct}%</span>`;
+        actionHtml = `<button class="btn-outline sm" type="button" disabled>${pk.progress_pct}%</button>`;
+      } else if (pk.installed) {
+        statusHtml = `<span class="status-pill ok">${state.lang === "zh" ? "已就绪" : "Ready"}</span>`;
+        actionHtml = pk.required
+          ? `<span class="muted">${state.lang === "zh" ? "已安装" : "Installed"}</span>`
+          : `<button class="btn-outline sm pack-del-btn" data-pack="${pk.id}" type="button">${state.lang === "zh" ? "删除" : "Remove"}</button>`;
+      } else {
+        statusHtml = `<span class="status-pill warn">${state.lang === "zh" ? "未下载" : "Not installed"}</span>`;
+        const dlLabel = pk.error
+          ? (state.lang === "zh" ? "重试下载" : "Retry")
+          : (state.lang === "zh" ? "下载" : "Download");
+        actionHtml = `<button class="btn-amber sm pack-dl-btn" data-pack="${pk.id}" type="button">${dlLabel}</button>`;
+      }
+
       const card = document.createElement("article");
       card.className = "pack-card";
       card.innerHTML = `
         <div class="card-row">
           <div class="card-title">${escapeHtml(name)}</div>
-          ${badge}
+          ${statusHtml}
         </div>
         <div class="card-sub">${escapeHtml(desc)}</div>
+        ${pk.downloading ? `<div class="pack-progress-track"><div class="pack-progress-fill" style="width:${Math.max(4, pk.progress_pct)}%"></div></div>` : ""}
+        ${pk.error ? `<div class="pack-error">${escapeHtml(pk.error)}</div>` : ""}
         <div class="pack-meta">
-          <span class="mono">${pk.size_mb} MB</span>
-          <span>${pk.required ? (state.lang === "zh" ? "核心内置" : "Built-in") : (state.lang === "zh" ? "可选扩展" : "Add-on")}</span>
+          <span class="mono">${pk.installed && pk.downloaded_mb > 0 ? `${pk.downloaded_mb} MB` : `约 ${pk.size_mb} MB`}</span>
+          ${actionHtml}
         </div>
       `;
+
+      const dlBtn = card.querySelector(".pack-dl-btn");
+      if (dlBtn) {
+        dlBtn.onclick = async () => {
+          try {
+            await bridgeCall("start_pack_download", "POST", `/api/packs/${pk.id}/download`, {
+              pack_id: pk.id,
+            });
+            showToast(state.lang === "zh" ? `开始下载：${name}` : `Downloading ${name}`);
+            await refreshStatus();
+          } catch (err) {
+            showToast(`下载失败：${err.message}`);
+          }
+        };
+      }
+
+      const delBtn = card.querySelector(".pack-del-btn");
+      if (delBtn) {
+        delBtn.onclick = async () => {
+          try {
+            await bridgeCall("delete_pack", "POST", `/api/packs/${pk.id}/delete`, {
+              pack_id: pk.id,
+            });
+            showToast(state.lang === "zh" ? `已移除：${name}` : `Removed ${name}`);
+            await refreshStatus();
+          } catch (err) {
+            showToast(`移除失败：${err.message}`);
+          }
+        };
+      }
+
       packsEl.appendChild(card);
     });
+
+    schedulePackPollingIfNeeded();
   }
 
   function renderTimelinePills() {
@@ -825,6 +928,46 @@
       await bridgeCall("run_self_check", "POST", "/api/self-check");
       await refreshStatus();
       showToast("硬件加速自检完成");
+    };
+
+    document.getElementById("checkUpdateBtn").onclick = async () => {
+      const btn = document.getElementById("checkUpdateBtn");
+      const statusEl = document.getElementById("updateStatusText");
+      const actionRow = document.getElementById("updateActionRow");
+      const metaEl = document.getElementById("updateVersionMeta");
+      const dlLink = document.getElementById("downloadApkLink");
+
+      btn.disabled = true;
+      btn.textContent = state.lang === "zh" ? "检查中…" : "Checking…";
+      statusEl.textContent = state.lang === "zh" ? "正在连接版本服务器…" : "Checking for updates…";
+      try {
+        const info = await bridgeCall("check_app_update", "GET", "/api/update/check");
+        if (info.has_update) {
+          statusEl.textContent =
+            state.lang === "zh"
+              ? `发现新版本 v${info.latest_version}`
+              : `New version v${info.latest_version} available`;
+          metaEl.textContent =
+            info.apk_size_mb > 0
+              ? `${info.latest_tag} · ${info.apk_size_mb} MB`
+              : info.latest_tag;
+          dlLink.href = info.download_url || info.release_url;
+          dlLink.textContent = state.lang === "zh" ? "下载新版安装包" : "Download APK";
+          actionRow.classList.remove("hidden");
+        } else {
+          statusEl.textContent =
+            state.lang === "zh"
+              ? `已是最新版本（v${info.current_version}）`
+              : `Up to date (v${info.current_version})`;
+          actionRow.classList.add("hidden");
+        }
+      } catch (err) {
+        statusEl.textContent = err.message || "检查更新失败，请稍后重试";
+        actionRow.classList.add("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = state.lang === "zh" ? "检查更新" : "Check";
+      }
     };
 
     async function pushDevicePatch(patch) {

@@ -25,6 +25,11 @@ struct IndexReq {
     dir: String,
 }
 
+#[derive(Deserialize)]
+struct AccelPrefReq {
+    mode: String,
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let port = flag_value(&args, "--port")
@@ -152,7 +157,27 @@ fn handle_api(
         }
         (Method::Get, "/api/people") => respond_json_result(request, lib.list_people()),
         (Method::Get, "/api/timeline") => respond_json_result(request, lib.timeline_months()),
+        (Method::Get, "/api/update/check") => respond_json_result(request, lib.check_app_update()),
         (Method::Post, "/api/self-check") => respond_json_result(request, lib.run_self_check()),
+        (Method::Post, "/api/accel/preference") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<AccelPrefReq>(&body)
+                .map_err(|e| format!("bad accel pref json: {e}"))
+                .and_then(|req| lib.set_accel_preference(&req.mode));
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/packs/") && p.ends_with("/download") => {
+            let pid = p
+                .trim_start_matches("/api/packs/")
+                .trim_end_matches("/download");
+            respond_json_result(request, lib.start_pack_download(pid));
+        }
+        (Method::Post, p) if p.starts_with("/api/packs/") && p.ends_with("/delete") => {
+            let pid = p
+                .trim_start_matches("/api/packs/")
+                .trim_end_matches("/delete");
+            respond_json_result(request, lib.delete_pack(pid));
+        }
         (Method::Post, "/api/device") => {
             let body = read_body(&mut request);
             let res = serde_json::from_str::<DeviceState>(&body)

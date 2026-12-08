@@ -25,6 +25,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = "0.12"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 ort = { version = "2.0.0-rc.9", optional = true, default-features = false, features = ["ndarray"] }
 jni = { version = "0.21", optional = true }
 
