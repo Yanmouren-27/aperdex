@@ -37,6 +37,19 @@
         <div id="activeTagsSlot" class="active-tags-slot"></div>
       </div>
 
+      <div id="scanBanner" class="scan-banner hidden" role="status" aria-live="polite">
+        <div class="scan-banner-top">
+          <div class="scan-banner-text">
+            <div id="scanBannerTitle" class="scan-title">正在整理相册…</div>
+            <div id="scanBannerFile" class="scan-file mono"></div>
+          </div>
+          <button id="stopScanBtn" class="btn-outline sm" type="button">暂停</button>
+        </div>
+        <div class="pack-progress-track">
+          <div id="scanBannerBar" class="pack-progress-fill" style="width: 4%"></div>
+        </div>
+      </div>
+
       <div id="photoMetaLine" class="meta-line">
         <span id="photoCountText">加载中…</span>
         <span id="searchLatencyText" class="mono"></span>
@@ -45,6 +58,7 @@
       <div id="photoGrid" class="photo-grid" role="list"></div>
       <div id="photoEmpty" class="empty-state hidden">
         <p id="photoEmptyTitle" class="empty-title">没有符合条件的照片</p>
+        <p id="photoEmptySub" class="empty-sub"></p>
         <div class="empty-actions">
           <button id="scanGalleryBtn" class="btn-amber" type="button">扫描本机相册</button>
           <button id="resetFiltersBtn" class="btn-outline" type="button">清除筛选</button>
@@ -126,6 +140,13 @@
           <div class="header-tools">
             <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
             <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
+          </div>
+        </div>
+        <div id="settingsScanStats" class="scan-stats-box hidden">
+          <div id="settingsScanLine" class="card-sub mono"></div>
+          <div id="settingsScanFile" class="scan-file mono"></div>
+          <div id="settingsScanBarWrap" class="pack-progress-track hidden">
+            <div id="settingsScanBar" class="pack-progress-fill" style="width: 0%"></div>
           </div>
         </div>
       </article>

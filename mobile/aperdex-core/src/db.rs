@@ -25,7 +25,8 @@ impl MobileDb {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
         )
         .map_err(|e| format!("pragma sqlite: {e}"))?;
         let db = Self { conn };
@@ -98,6 +99,12 @@ impl MobileDb {
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS skipped_files (
+                    path TEXT PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    reason TEXT NOT NULL DEFAULT ''
                 );",
             )
             .map_err(|e| format!("init schema: {e}"))
@@ -112,6 +119,116 @@ impl MobileDb {
             )
             .optional()
             .map_err(|e| format!("query mtime: {e}"))
+    }
+
+    /// Bulk-load indexed photo mtimes and previously failed/skipped files in one shot
+    /// so rescanning 17,000+ photos skips unchanged & unreadable files in milliseconds.
+    #[allow(clippy::type_complexity)]
+    pub fn load_index_cursor(
+        &self,
+    ) -> Result<(HashMap<String, (i64, i64)>, HashMap<String, i64>), String> {
+        let mut indexed = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT path, id, mtime_ns FROM photos")
+                .map_err(|e| format!("prepare cursor photos: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                })
+                .map_err(|e| format!("query cursor photos: {e}"))?;
+            for row in rows.flatten() {
+                indexed.insert(row.0, (row.1, row.2));
+            }
+        }
+
+        let mut skipped = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT path, mtime_ns FROM skipped_files")
+                .map_err(|e| format!("prepare cursor skipped: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| format!("query cursor skipped: {e}"))?;
+            for row in rows.flatten() {
+                skipped.insert(row.0, row.1);
+            }
+        }
+        Ok((indexed, skipped))
+    }
+
+    pub fn record_skipped_file(
+        &self,
+        path: &str,
+        mtime_ns: i64,
+        reason: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO skipped_files (path, mtime_ns, reason) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path) DO UPDATE SET
+                   mtime_ns = excluded.mtime_ns,
+                   reason = excluded.reason",
+                params![path, mtime_ns, reason],
+            )
+            .map_err(|e| format!("record skipped file: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_skipped_file(&self, path: &str) -> Result<(), String> {
+        let _ = self
+            .conn
+            .execute("DELETE FROM skipped_files WHERE path = ?1", params![path]);
+        Ok(())
+    }
+
+    /// Fast O(1)/indexed counts for status polling (never loads embeddings into RAM).
+    pub fn quick_counts(&self) -> Result<(usize, usize, usize, Vec<i64>, i64), String> {
+        let total_photos: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("count photos: {e}"))?
+            .max(0) as usize;
+        let total_favorites: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM photo_favorites", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(|e| format!("count favs: {e}"))?
+            .max(0) as usize;
+        let total_people: usize = self
+            .conn
+            .query_row(
+                "SELECT COUNT(DISTINCT person_id) FROM photo_persons",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("count people: {e}"))?
+            .max(0) as usize;
+
+        let mut rej_ids = Vec::new();
+        let mut rej_bytes = 0i64;
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT p.id, p.size_bytes
+                     FROM photo_cull c
+                     JOIN photos p ON p.id = c.photo_id
+                     WHERE c.rejected = 1",
+                )
+                .map_err(|e| format!("prepare rejected: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| format!("query rejected: {e}"))?;
+            for row in rows.flatten() {
+                rej_ids.push(row.0);
+                rej_bytes += row.1;
+            }
+        }
+        Ok((total_photos, total_favorites, total_people, rej_ids, rej_bytes))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Mobile release version tag (e.g. mobile-v1.6.0-beta.2)"
+        description: "Mobile release version tag (e.g. mobile-v1.6.0-beta.3)"
         required: true
-        default: "mobile-v1.6.0-beta.2"
+        default: "mobile-v1.6.0-beta.3"
       publish_release:
         description: "Create/update a GitHub Pre-release with the signed Android APK"
         type: boolean
@@ -107,7 +107,7 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="mobile-v1.6.0-beta.2"
+            TAG="mobile-v1.6.0-beta.3"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 

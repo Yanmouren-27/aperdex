@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use aperdex_core::{
     CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, MobilePackSpec,
-    PersonSummary, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, ThermalState,
-    TimelineMonth, UpdateCheckInfo,
+    PersonSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
+    ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 use base64::Engine as _;
-use tauri::{http, Manager, State};
+use tauri::{http, AppHandle, Emitter, Manager, State};
 
 struct AppState {
     lib: Arc<MobileLibrary>,
@@ -149,34 +149,38 @@ fn index_directory(state: State<'_, AppState>, dir: String) -> Result<IndexStats
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn scan_device_gallery(state: State<'_, AppState>) -> Result<IndexStats, String> {
-    let candidates = default_gallery_dirs();
-    let mut total_indexed = 0usize;
-    let mut total_skipped = 0usize;
-    let mut paused = false;
-    let mut total_ms = 0.0f32;
-
-    for dir in candidates {
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(st) = state.lib.index_directory(&dir) {
-            total_indexed += st.indexed;
-            total_skipped += st.skipped;
-            total_ms += st.elapsed_ms;
-            if st.paused_for_thermal_or_battery {
-                paused = true;
-                break;
-            }
-        }
+fn scan_device_gallery(app: AppHandle, state: State<'_, AppState>) -> Result<ScanProgress, String> {
+    if !state.lib.try_begin_scan() {
+        return Ok(state.lib.scan_progress());
     }
 
-    Ok(IndexStats {
-        indexed: total_indexed,
-        skipped: total_skipped,
-        paused_for_thermal_or_battery: paused,
-        elapsed_ms: (total_ms * 10.0).round() / 10.0,
-    })
+    let lib = Arc::clone(&state.lib);
+    let dirs = default_gallery_dirs();
+    let app_handle = app.clone();
+
+    std::thread::Builder::new()
+        .name("aperdex-indexer".to_string())
+        .spawn(move || {
+            let _ = lib.index_directories_with_callback(&dirs, |prog| {
+                let _ = app_handle.emit("aperdex://scan-progress", prog);
+            });
+            let final_prog = lib.scan_progress();
+            let _ = app_handle.emit("aperdex://scan-complete", &final_prog);
+        })
+        .map_err(|e| format!("spawn indexer thread: {e}"))?;
+
+    Ok(state.lib.scan_progress())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn get_scan_progress(state: State<'_, AppState>) -> Result<ScanProgress, String> {
+    Ok(state.lib.scan_progress())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn stop_scan(state: State<'_, AppState>) -> Result<ScanProgress, String> {
+    state.lib.request_scan_stop();
+    Ok(state.lib.scan_progress())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -193,8 +197,8 @@ fn read_image_data_url(
 fn default_gallery_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "android")]
     {
+        // Deduplicated top-level media roots (DCIM already covers DCIM/Camera).
         vec![
-            PathBuf::from("/storage/emulated/0/DCIM/Camera"),
             PathBuf::from("/storage/emulated/0/DCIM"),
             PathBuf::from("/storage/emulated/0/Pictures"),
             PathBuf::from("/storage/emulated/0/Download"),
@@ -308,6 +312,8 @@ pub fn run() {
             check_app_update,
             index_directory,
             scan_device_gallery,
+            get_scan_progress,
+            stop_scan,
             read_image_data_url
         ])
         .run(tauri::generate_context!())

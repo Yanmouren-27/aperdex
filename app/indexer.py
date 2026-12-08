@@ -61,16 +61,18 @@ def _matmul_embeddings_chunked(
     n = int(matrix.shape[0])
     if n == 0:
         return np.empty((0,), dtype=np.float32)
-    q32 = np.asarray(q_vec, dtype=np.float32).ravel()
+    q32 = np.nan_to_num(
+        np.asarray(q_vec, dtype=np.float32).ravel(), nan=0.0, posinf=0.0, neginf=0.0
+    )
     if matrix.dtype == np.float32 and n <= chunk_rows:
-        return matrix @ q32
+        return np.nan_to_num(matrix @ q32, nan=-1.0, posinf=1.0, neginf=-1.0)
     out = np.empty((n,), dtype=np.float32)
     for start in range(0, n, chunk_rows):
         end = min(start + chunk_rows, n)
         block = matrix[start:end]
         if block.dtype != np.float32:
             block = block.astype(np.float32, copy=False)
-        out[start:end] = block @ q32
+        out[start:end] = np.nan_to_num(block @ q32, nan=-1.0, posinf=1.0, neginf=-1.0)
     return out
 
 
@@ -188,6 +190,12 @@ def _calibrated_match_pct(
     exact_hit: bool = False,
     lex_boost: float = 0.0,
 ) -> int:
+    if not np.isfinite(score):
+        return 1
+    if not np.isfinite(median):
+        median = 0.0
+    if not np.isfinite(std):
+        std = 0.01
     if exact_hit:
         return max(96, min(99, int(round(96 + min(3.0, max(0.0, (score - 0.25) * 10.0))))))
     if not adaptive:
@@ -196,6 +204,8 @@ def _calibrated_match_pct(
     z_pct = 40.0 + (z - 1.5) * 16.0
     raw_pct = ((score - 0.35) / 0.12) * 100.0
     blended = 0.45 * z_pct + 0.55 * raw_pct + min(18.0, lex_boost * 100.0)
+    if not np.isfinite(blended):
+        return 1
     return max(1, min(99, int(round(blended))))
 
 

@@ -104,7 +104,7 @@ fn main() {
         let query = parse_query(query_str);
 
         if path.starts_with("/api/") {
-            handle_api(&lib, &method, path, &query, request);
+            handle_api(&lib, photos_dir.as_deref(), &method, path, &query, request);
         } else if let Some(id_str) = path.strip_prefix("/thumb/") {
             serve_thumb(&lib, id_str, request);
         } else if let Some(id_str) = path.strip_prefix("/photo/") {
@@ -116,7 +116,8 @@ fn main() {
 }
 
 fn handle_api(
-    lib: &MobileLibrary,
+    lib: &Arc<MobileLibrary>,
+    default_photos_dir: Option<&Path>,
     method: &Method,
     path: &str,
     query: &HashMap<String, String>,
@@ -157,6 +158,25 @@ fn handle_api(
         }
         (Method::Get, "/api/people") => respond_json_result(request, lib.list_people()),
         (Method::Get, "/api/timeline") => respond_json_result(request, lib.timeline_months()),
+        (Method::Get, "/api/scan/progress") => respond_json_result(request, Ok(lib.scan_progress())),
+        (Method::Post, "/api/scan/stop") => {
+            lib.request_scan_stop();
+            respond_json_result(request, Ok(lib.scan_progress()));
+        }
+        (Method::Post, "/api/scan/start") => {
+            if lib.try_begin_scan() {
+                let lib_bg = Arc::clone(lib);
+                let roots = default_photos_dir
+                    .map(|p| vec![p.to_path_buf()])
+                    .unwrap_or_default();
+                let _ = std::thread::Builder::new()
+                    .name("aperdex-preview-indexer".to_string())
+                    .spawn(move || {
+                        let _ = lib_bg.index_directories_with_callback(&roots, |_| {});
+                    });
+            }
+            respond_json_result(request, Ok(lib.scan_progress()));
+        }
         (Method::Get, "/api/update/check") => respond_json_result(request, lib.check_app_update()),
         (Method::Post, "/api/self-check") => respond_json_result(request, lib.run_self_check()),
         (Method::Post, "/api/accel/preference") => {

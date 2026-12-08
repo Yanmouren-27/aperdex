@@ -22,6 +22,8 @@
     similarGroups: [],
     timeline: [],
     status: null,
+    scanProgress: null,
+    lastIndexedRefreshCount: 0,
     viewerIndex: -1,
     renamePersonId: null,
   };
@@ -151,6 +153,9 @@
 
   async function refreshStatus() {
     state.status = await bridgeCall("get_status", "GET", "/api/status");
+    if (state.status && state.status.scan_progress) {
+      applyScanProgress(state.status.scan_progress, false);
+    }
     renderSettings();
     renderCleanupHeader();
   }
@@ -265,9 +270,17 @@
         state.filters.q || state.filters.favorites_only || state.filters.cull ||
         state.filters.orientation || state.filters.color || state.filters.ym || state.filters.person_id
       );
-      document.getElementById("photoEmptyTitle").textContent = hasFilters
-        ? "没有符合条件的照片"
-        : "还没有导入手机照片";
+      const emptySub = document.getElementById("photoEmptySub");
+      if (state.filters.q) {
+        document.getElementById("photoEmptyTitle").textContent = `没有找到匹配「${state.filters.q}」的照片`;
+        emptySub.textContent = "当前可按文件名、拍摄日期、相机镜头、色调（如蓝/日落/夜景）或构图搜索";
+      } else if (hasFilters) {
+        document.getElementById("photoEmptyTitle").textContent = "没有符合筛选条件的照片";
+        emptySub.textContent = "";
+      } else {
+        document.getElementById("photoEmptyTitle").textContent = "还没有导入手机照片";
+        emptySub.textContent = "点击下方按钮从手机相册离线导入，最新拍摄的照片会优先显示";
+      }
       document.getElementById("resetFiltersBtn").classList.toggle("hidden", !hasFilters);
       document.getElementById("scanGalleryBtn").classList.toggle("hidden", hasFilters);
       empty.classList.remove("hidden");
@@ -416,6 +429,94 @@
 
       list.appendChild(card);
     });
+  }
+
+  let scanPollTimer = null;
+
+  function renderScanProgressUI() {
+    const p = state.scanProgress;
+    const banner = document.getElementById("scanBanner");
+    const statsBox = document.getElementById("settingsScanStats");
+    const scanBtn = document.getElementById("settingsScanBtn");
+
+    if (!p || (p.phase === "idle" && !p.running && p.total_files === 0)) {
+      banner.classList.add("hidden");
+      statsBox.classList.add("hidden");
+      scanBtn.textContent = state.lang === "zh" ? "扫描相册" : "Scan";
+      return;
+    }
+
+    const total = Math.max(0, Number(p.total_files) || 0);
+    const processed = Math.max(0, Number(p.processed) || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : (p.running ? 8 : 100);
+
+    if (p.running) {
+      banner.classList.remove("hidden");
+      document.getElementById("scanBannerTitle").textContent =
+        p.phase === "discovering"
+          ? "正在发现相册照片…"
+          : `正在整理相册 ${processed} / ${total}（新增 ${p.indexed}）`;
+      document.getElementById("scanBannerFile").textContent = p.current_file || "";
+      document.getElementById("scanBannerBar").style.width = `${Math.max(4, pct)}%`;
+      scanBtn.textContent = state.lang === "zh" ? "暂停扫描" : "Pause";
+    } else {
+      banner.classList.add("hidden");
+      scanBtn.textContent = state.lang === "zh" ? "扫描相册" : "Scan";
+    }
+
+    statsBox.classList.remove("hidden");
+    const line = p.running
+      ? `整理进度：${processed} / ${total}（新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}）`
+      : `${p.phase === "paused" ? "已暂停" : "扫描完成"}：共 ${total} 张 · 新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}`;
+    document.getElementById("settingsScanLine").textContent = line;
+    document.getElementById("settingsScanFile").textContent = p.running
+      ? (p.current_file || "")
+      : (p.last_error || "");
+    const barWrap = document.getElementById("settingsScanBarWrap");
+    barWrap.classList.toggle("hidden", !p.running);
+    document.getElementById("settingsScanBar").style.width = `${Math.max(4, pct)}%`;
+  }
+
+  function applyScanProgress(prog, isCompleteEvent) {
+    const prevRunning = Boolean(state.scanProgress && state.scanProgress.running);
+    state.scanProgress = prog;
+    renderScanProgressUI();
+
+    if (prog && prog.running) {
+      if (prog.indexed > state.lastIndexedRefreshCount && (prog.indexed - state.lastIndexedRefreshCount >= 20 || state.photos.length === 0)) {
+        state.lastIndexedRefreshCount = prog.indexed;
+        refreshPhotos();
+      }
+      startScanPolling();
+    } else {
+      stopScanPolling();
+      if (prevRunning || isCompleteEvent) {
+        state.lastIndexedRefreshCount = 0;
+        Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshCleanup()]).catch(() => {});
+        if (prog && prog.phase === "done") {
+          showToast(prog.indexed > 0 ? `整理完成，新增 ${prog.indexed} 张照片` : "相册已是最新");
+        } else if (prog && prog.phase === "paused") {
+          showToast(prog.last_error || "已暂停扫描，可随时继续");
+        }
+      }
+    }
+  }
+
+  function startScanPolling() {
+    if (scanPollTimer) return;
+    scanPollTimer = setInterval(async () => {
+      try {
+        const prog = await bridgeCall("get_scan_progress", "GET", "/api/scan/progress");
+        applyScanProgress(prog, false);
+      } catch (_) {}
+    }, 900);
+  }
+
+  function stopScanPolling() {
+    if (scanPollTimer) {
+      clearInterval(scanPollTimer);
+      scanPollTimer = null;
+    }
   }
 
   let packPollTimer = null;
@@ -907,22 +1008,34 @@
     };
 
     async function runGalleryScan() {
-      showToast("正在扫描本机相册…");
-      try {
-        const res = await bridgeCall("scan_device_gallery", "POST", "/api/index", { dir: "" });
-        await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
-        if (res && res.indexed > 0) {
-          showToast(`已导入 ${res.indexed} 张照片`);
-        } else {
-          showToast("未发现新照片，请确认已允许相册权限");
+      if (state.scanProgress && state.scanProgress.running) {
+        try {
+          const prog = await bridgeCall("stop_scan", "POST", "/api/scan/stop");
+          applyScanProgress(prog, false);
+          showToast("正在暂停扫描…");
+        } catch (err) {
+          showToast(`暂停失败：${err.message}`);
         }
+        return;
+      }
+      try {
+        state.lastIndexedRefreshCount = 0;
+        const prog = await bridgeCall("scan_device_gallery", "POST", "/api/scan/start");
+        applyScanProgress(prog, false);
+        showToast("已开始后台整理相册");
       } catch (err) {
-        showToast(`扫描失败：${err.message}`);
+        showToast(`启动扫描失败：${err.message}`);
       }
     }
 
     document.getElementById("scanGalleryBtn").onclick = runGalleryScan;
     document.getElementById("settingsScanBtn").onclick = runGalleryScan;
+    document.getElementById("stopScanBtn").onclick = async () => {
+      try {
+        const prog = await bridgeCall("stop_scan", "POST", "/api/scan/stop");
+        applyScanProgress(prog, false);
+      } catch (_) {}
+    };
 
     document.getElementById("recheckAccelBtn").onclick = async () => {
       await bridgeCall("run_self_check", "POST", "/api/self-check");
@@ -1014,14 +1127,19 @@
   async function init() {
     bindEvents();
     applyLanguage();
+    if (isTauri && window.__TAURI__.event && window.__TAURI__.event.listen) {
+      window.__TAURI__.event.listen("aperdex://scan-progress", (ev) => {
+        if (ev && ev.payload) applyScanProgress(ev.payload, false);
+      });
+      window.__TAURI__.event.listen("aperdex://scan-complete", (ev) => {
+        if (ev && ev.payload) applyScanProgress(ev.payload, true);
+      });
+    }
     await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
-    if (isTauri && state.status && state.status.total_photos === 0) {
+    if (isTauri && state.status && state.status.total_photos === 0 && !(state.scanProgress && state.scanProgress.running)) {
       try {
-        const res = await window.__TAURI__.core.invoke("scan_device_gallery");
-        if (res && res.indexed > 0) {
-          await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
-          showToast(`已自动导入 ${res.indexed} 张本机照片`);
-        }
+        const prog = await window.__TAURI__.core.invoke("scan_device_gallery");
+        applyScanProgress(prog, false);
       } catch (_) {}
     }
   }

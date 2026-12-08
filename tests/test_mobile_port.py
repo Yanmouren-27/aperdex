@@ -99,10 +99,18 @@ def test_mobile_ui_has_zero_banned_jargon_and_required_tabs() -> None:
 
     for tab_id in ("tabPhotos", "tabPeople", "tabCleanup", "tabSettings"):
         assert f'id="{tab_id}"' in html
-    for ctrl_id in ("accelEngineName", "accelBackendSeg", "checkUpdateBtn", "packsList"):
+    for ctrl_id in (
+        "accelEngineName",
+        "accelBackendSeg",
+        "checkUpdateBtn",
+        "packsList",
+        "scanBanner",
+        "settingsScanStats",
+    ):
         assert f'id="{ctrl_id}"' in html
     assert "pack-dl-btn" in js and "start_pack_download" in js
     assert "check_app_update" in js and "set_accel_preference" in js
+    assert "aperdex://scan-progress" in js and "aperdex://scan-complete" in js
 
 
 def test_tauri_mobile_shell_config_and_permissions_exist() -> None:

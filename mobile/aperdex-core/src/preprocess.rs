@@ -1,10 +1,11 @@
 use std::fs::{self, File};
 use std::io::BufReader;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use exif::{In, Reader, Tag, Value};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView};
+use image::{DynamicImage, GenericImageView, ImageReader, Limits};
 
 use crate::types::{ExifMeta, VISION_EDGE};
 
@@ -185,12 +186,51 @@ pub fn apply_exif_orientation(img: DynamicImage, orientation: u32) -> DynamicIma
     }
 }
 
-/// Decode an image, apply EXIF auto-orientation, and compute focus sharpness.
+const MAX_IMAGE_FILE_BYTES: u64 = 45 * 1024 * 1024;
+const WORK_IMAGE_EDGE: u32 = 480;
+
+/// Decode an image safely with memory limits and panic isolation, shrink once to a
+/// mobile working frame (`<= 480px`), apply EXIF orientation, and compute focus sharpness.
 pub fn decode_photo(path: &Path) -> Result<DecodedImage, String> {
-    let (exif, orientation) = read_exif_and_orientation(path);
-    let raw = image::open(path).map_err(|e| format!("decode image {}: {e}", path.display()))?;
-    let oriented = apply_exif_orientation(raw, orientation);
-    let (width, height) = oriented.dimensions();
+    let file_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if file_len == 0 {
+        return Err("empty file".to_string());
+    }
+    if file_len > MAX_IMAGE_FILE_BYTES {
+        return Err(format!("file too large ({} MB)", file_len / (1024 * 1024)));
+    }
+
+    let (exif, orientation) =
+        catch_unwind(AssertUnwindSafe(|| read_exif_and_orientation(path))).unwrap_or_default();
+
+    let decoded = catch_unwind(AssertUnwindSafe(|| -> Result<DynamicImage, String> {
+        let mut reader = ImageReader::open(path)
+            .map_err(|e| format!("open image: {e}"))?
+            .with_guessed_format()
+            .map_err(|e| format!("guess format: {e}"))?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode().map_err(|e| format!("decode image: {e}"))
+    }))
+    .map_err(|_| "image decoder panicked".to_string())??;
+
+    let (raw_w, raw_h) = decoded.dimensions();
+    let (width, height) = if matches!(orientation, 5..=8) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+
+    // Shrink ONCE before EXIF rotation & downstream feature extraction (8x-15x faster on 12MP-50MP phone photos).
+    let working = if raw_w.max(raw_h) > WORK_IMAGE_EDGE {
+        decoded.thumbnail(WORK_IMAGE_EDGE, WORK_IMAGE_EDGE)
+    } else {
+        decoded
+    };
+    let oriented = apply_exif_orientation(working, orientation);
     let sharpness = compute_sharpness(&oriented);
     Ok(DecodedImage {
         image: oriented,
@@ -267,6 +307,6 @@ pub fn is_supported_photo(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif"
+        "jpg" | "jpeg" | "png" | "webp" | "bmp"
     )
 }

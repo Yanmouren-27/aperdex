@@ -219,6 +219,47 @@ button, input {
   color: var(--muted);
 }
 
+.scan-banner {
+  margin: 2px 12px 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid rgba(226, 164, 59, 0.32);
+}
+
+.scan-banner-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.scan-banner-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.scan-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--amber);
+}
+
+.scan-file {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scan-stats-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
 /* ==================== 3-COLUMN PHOTO GRID ==================== */
 .photo-grid {
   display: grid;

@@ -257,8 +257,40 @@ pub struct UpdateCheckInfo {
 pub struct IndexStats {
     pub indexed: usize,
     pub skipped: usize,
+    pub failed: usize,
     pub paused_for_thermal_or_battery: bool,
     pub elapsed_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub running: bool,
+    pub phase: String,
+    pub total_files: usize,
+    pub processed: usize,
+    pub indexed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub current_file: String,
+    pub last_error: Option<String>,
+    pub elapsed_ms: f32,
+}
+
+impl Default for ScanProgress {
+    fn default() -> Self {
+        Self {
+            running: false,
+            phase: "idle".to_string(),
+            total_files: 0,
+            processed: 0,
+            indexed: 0,
+            skipped: 0,
+            failed: 0,
+            current_file: String::new(),
+            last_error: None,
+            elapsed_ms: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +306,7 @@ pub struct LibraryStatus {
     pub accel: SelfCheckReport,
     pub device: DeviceState,
     pub packs: Vec<MobilePackSpec>,
+    pub scan_progress: ScanProgress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

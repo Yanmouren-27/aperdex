@@ -11,8 +11,8 @@ pub mod types;
 pub use engine::MobileLibrary;
 pub use types::{
     AccelBackend, BackendOption, CullUpdate, DeviceState, IndexStats, LibraryStatus,
-    MobilePackSpec, PersonSummary, PhotoRecord, SearchParams, SearchResponse, SelfCheckReport,
-    SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
+    MobilePackSpec, PersonSummary, PhotoRecord, ScanProgress, SearchParams, SearchResponse,
+    SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 
 #[cfg(test)]
@@ -240,6 +240,49 @@ mod tests {
         assert_eq!(rep.backend, crate::types::AccelBackend::XnnpackCpu);
         assert!(!rep.available_backends.is_empty());
         assert!(!rep.device_arch.is_empty());
+    }
+
+    #[test]
+    fn corrupt_photo_is_skipped_and_unmatched_search_filters_properly() {
+        let dir = tempdir().unwrap();
+        let photos_dir = dir.path().join("gallery");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+
+        // 1 valid blue photo + 1 corrupt truncated JPEG
+        make_solid_photo(&photos_dir.join("ocean_trip.jpg"), 32, 110, 214, 160, 120, true);
+        std::fs::write(photos_dir.join("corrupt_broken.jpg"), b"\xff\xd8\xff\xe0broken-data")
+            .unwrap();
+
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        let first = lib.index_directory(&photos_dir).unwrap();
+        assert_eq!(first.indexed, 1);
+        assert_eq!(first.failed, 1);
+
+        // Second scan must immediately skip BOTH the valid unchanged photo and the previously failed corrupt file!
+        let second = lib.index_directory(&photos_dir).unwrap();
+        assert_eq!(second.indexed, 0);
+        assert_eq!(second.failed, 0);
+        assert_eq!(second.skipped, 2);
+
+        // Unmatched query must return 0 results (never dump all photos)
+        let unmatched = lib
+            .search(&SearchParams {
+                q: "海豹".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unmatched.results.len(), 0);
+        assert_eq!(unmatched.total_in_scope, 0);
+
+        // Color keyword query ("蓝色") & lexical query ("ocean") must both match
+        let blue_kw = lib
+            .search(&SearchParams {
+                q: "蓝色".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(blue_kw.results.len(), 1);
+        assert_eq!(blue_kw.results[0].filename, "ocean_trip.jpg");
     }
 
     #[test]
