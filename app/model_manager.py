@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.anime_tagger import ANIME_FILES, ANIME_REPO, ANIME_REVISION, AnimeTagger
+from app.cutout_engine import CUTOUT_FILES, CUTOUT_REPO, CUTOUT_REVISION, CutoutEngine
 from app.npu_engine import MODELS_DIR, USER_MODELS_DIR, resolve_model_path, writable_models_dir
 
 GITHUB_MODELS_TAG = "v1.4.0"
@@ -76,6 +77,16 @@ PACK_SPECS: dict[str, dict[str, Any]] = {
         "Analyzes existing photos locally after download.",
         "files": [entry[0] for entry in ANIME_FILES],
     },
+    "cutout": {
+        "id": "cutout",
+        "required": False,
+        "size_mb": 109,
+        "name_zh": "一键离线抠图",
+        "name_en": "Offline Subject Cutout",
+        "desc_zh": "离线抠出人像、宠物、商品或插画主体，一键保存透明底图。",
+        "desc_en": "Cleanly removes backgrounds offline for portraits, pets, objects, and art.",
+        "files": [entry[0] for entry in CUTOUT_FILES],
+    },
 }
 
 
@@ -112,6 +123,14 @@ class ModelManager:
                 )
             except OSError:
                 return False
+        if pack_id == "cutout":
+            try:
+                return all(
+                    self._find_file(name).stat().st_size == size
+                    for name, _, size, _ in CUTOUT_FILES
+                )
+            except OSError:
+                return False
         for fname in spec["files"]:
             p = self._find_file(fname)
             if not p.exists() or p.stat().st_size <= 0:
@@ -122,6 +141,11 @@ class ModelManager:
         if not self.is_pack_installed("anime"):
             return None
         return AnimeTagger(*(self._find_file(entry[0]) for entry in ANIME_FILES))
+
+    def cutout_engine(self) -> Optional[CutoutEngine]:
+        if not self.is_pack_installed("cutout"):
+            return None
+        return CutoutEngine(self._find_file(CUTOUT_FILES[0][0]))
 
     def is_core_ready(self) -> bool:
         return self.is_pack_installed("core")
@@ -234,10 +258,13 @@ class ModelManager:
                                 tmp.replace(dest_dir / base)
                 finally:
                     zip_dest.unlink(missing_ok=True)
-            elif pack_id == "anime":
-                total = sum(entry[2] for entry in ANIME_FILES)
+            elif pack_id in ("anime", "cutout"):
+                entries = ANIME_FILES if pack_id == "anime" else CUTOUT_FILES
+                repo = ANIME_REPO if pack_id == "anime" else CUTOUT_REPO
+                rev = ANIME_REVISION if pack_id == "anime" else CUTOUT_REVISION
+                total = sum(entry[2] for entry in entries)
                 completed = 0
-                for local_name, remote_name, size, digest in ANIME_FILES:
+                for local_name, remote_name, size, digest in entries:
                     target = dest_dir / local_name
                     present = target.is_file() and target.stat().st_size == size
                     if present:
@@ -245,12 +272,14 @@ class ModelManager:
                             actual = hashlib.file_digest(model_file, "sha256").hexdigest()
                         present = actual == digest
                     if not present:
-                        relative = f"{ANIME_REPO}/resolve/{ANIME_REVISION}/{remote_name}"
+                        relative = f"{repo}/resolve/{rev}/{remote_name}"
                         self._stream_download(
-                            [f"https://huggingface.co/{relative}",
-                             f"https://hf-mirror.com/{relative}"],
+                            [f"https://hf-mirror.com/{relative}",
+                             f"https://huggingface.co/{relative}"],
                             target,
-                            lambda frac: set_prog((completed + frac * size) / total * 100.0),
+                            lambda frac, c=completed, s=size: set_prog(
+                                (c + frac * s) / total * 100.0
+                            ),
                             expected_size=size,
                             expected_sha256=digest,
                         )

@@ -19,6 +19,14 @@ import numpy as np
 from PIL import Image
 
 from app.anime_tagger import ANIME_INDEX_VERSION, AnimeQuery, AnimeTagger, parse_stored_tags
+from app.color_palette import (
+    PALETTE_VERSION,
+    color_match_score,
+    extract_palette,
+    normalize_hex,
+    parse_palette,
+    serialize_palette,
+)
 from app.face_analyzer import cluster_face_embeddings, save_face_avatar
 from app.npu_engine import preprocess_image
 from app.quality_analyzer import QUALITY_RULES_VERSION, analyze_photo_quality
@@ -355,6 +363,9 @@ class PhotoIndexer:
         self._favorite_photo_ids: set[int] = set()
         self._photo_ratings: dict[int, int] = {}
         self._rejected_photo_ids: set[int] = set()
+        self._photo_colors: dict[int, tuple[tuple[str, float], ...]] = {}
+        self._color_backfill_lock = threading.Lock()
+        self._color_backfill_running = False
         self._photo_to_tags: dict[int, list[str]] = {}
         self._tag_to_photo_ids: dict[str, set[int]] = {}
         self._sync_active: bool = False
@@ -522,6 +533,12 @@ class PhotoIndexer:
                     rejected INTEGER NOT NULL DEFAULT 0,
                     updated_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS photo_colors (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    version INTEGER NOT NULL,
+                    palette_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS photo_tags (
                     photo_id INTEGER NOT NULL,
                     tag TEXT NOT NULL,
@@ -642,6 +659,7 @@ class PhotoIndexer:
                 "photo_anime",
                 "photo_favorites",
                 "photo_cull",
+                "photo_colors",
                 "photo_tags",
                 "photo_locations",
             ):
@@ -887,6 +905,10 @@ class PhotoIndexer:
             cull_rows = conn.execute(
                 "SELECT photo_id, rating, rejected FROM photo_cull"
             ).fetchall()
+            color_rows = conn.execute(
+                "SELECT photo_id, palette_json FROM photo_colors WHERE version = ?",
+                (PALETTE_VERSION,),
+            ).fetchall()
             tag_rows = conn.execute(
                 "SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC, created_at ASC"
             ).fetchall()
@@ -1037,6 +1059,11 @@ class PhotoIndexer:
                 photo_ratings[c_pid] = min(5, c_rat)
             if int(cr["rejected"] or 0) != 0:
                 rejected_photo_ids.add(c_pid)
+        photo_colors: dict[int, tuple[tuple[str, float], ...]] = {}
+        for colr in color_rows:
+            parsed_pal = parse_palette(str(colr["palette_json"] or ""))
+            if parsed_pal:
+                photo_colors[int(colr["photo_id"])] = parsed_pal
         photo_to_tags: dict[int, list[str]] = {}
         tag_to_photo_ids: dict[str, set[int]] = {}
         for tr in tag_rows:
@@ -1064,6 +1091,7 @@ class PhotoIndexer:
             self._favorite_photo_ids = favorite_photo_ids
             self._photo_ratings = photo_ratings
             self._rejected_photo_ids = rejected_photo_ids
+            self._photo_colors = photo_colors
             self._photo_to_tags = photo_to_tags
             self._tag_to_photo_ids = tag_to_photo_ids
             self._videos = videos
@@ -1124,8 +1152,71 @@ class PhotoIndexer:
             "is_favorite": pid in self._favorite_photo_ids,
             "rating": self._photo_ratings.get(pid, 0),
             "rejected": pid in self._rejected_photo_ids,
+            "palette": [h for h, _w in self._photo_colors.get(pid, ())],
             "tags": list(self._photo_to_tags.get(pid, ())),
         }
+
+    def backfill_pending_colors(self) -> int:
+        """Extract 5-swatch color palettes from cached thumbnails for existing photos."""
+        with self._color_backfill_lock:
+            if self._color_backfill_running:
+                return 0
+            self._color_backfill_running = True
+        completed = 0
+        try:
+            with self._db_lock, self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT p.id, p.path, p.mtime_ns FROM photos p
+                    LEFT JOIN photo_colors c ON c.photo_id = p.id
+                    WHERE c.photo_id IS NULL OR c.mtime_ns != p.mtime_ns OR c.version != ?
+                    ORDER BY p.id DESC
+                    """,
+                    (PALETTE_VERSION,),
+                ).fetchall()
+            if not rows:
+                return 0
+            for start in range(0, len(rows), 120):
+                batch_db: list[tuple[int, int, int, str]] = []
+                batch_mem: list[tuple[int, tuple[tuple[str, float], ...]]] = []
+                for row in rows[start : start + 120]:
+                    pid = int(row["id"])
+                    mtime_ns = int(row["mtime_ns"])
+                    thumb = self.thumbs_dir / f"{pid}.webp"
+                    src = thumb if thumb.is_file() else Path(str(row["path"]))
+                    if not src.is_file():
+                        continue
+                    try:
+                        with Image.open(src) as im:
+                            pal = extract_palette(im, k=5)
+                    except Exception:
+                        continue
+                    if not pal:
+                        continue
+                    batch_db.append((pid, mtime_ns, PALETTE_VERSION, serialize_palette(pal)))
+                    batch_mem.append((pid, tuple(pal)))
+                if batch_db:
+                    with self._db_lock, self._connect() as conn:
+                        conn.executemany(
+                            """
+                            INSERT INTO photo_colors (photo_id, mtime_ns, version, palette_json)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(photo_id) DO UPDATE SET
+                                mtime_ns = excluded.mtime_ns,
+                                version = excluded.version,
+                                palette_json = excluded.palette_json
+                            """,
+                            batch_db,
+                        )
+                        conn.commit()
+                    with self._mem_lock:
+                        for pid, pal_t in batch_mem:
+                            self._photo_colors[pid] = pal_t
+                    completed += len(batch_db)
+            return completed
+        finally:
+            with self._color_backfill_lock:
+                self._color_backfill_running = False
 
     def set_photo_cull(
         self,
@@ -1199,10 +1290,12 @@ class PhotoIndexer:
         orientation: Optional[str] = None,
         file_kind: Optional[str] = None,
         cull: Optional[str] = None,
+        color: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
         clean_loc = location.strip().lower() if location else ""
+        clean_color = normalize_hex(color or "")
         counts: dict[str, int] = {}
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         with self._mem_lock:
@@ -1217,6 +1310,7 @@ class PhotoIndexer:
                     orientation=orientation,
                     file_kind=file_kind,
                     cull=cull,
+                    color_hex=clean_color,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -1252,6 +1346,7 @@ class PhotoIndexer:
         date_to: Optional[str] = None,
         ym: Optional[str] = None,
         cull: Optional[str] = None,
+        color_hex: str = "",
     ) -> bool:
         pid = p["id"]
         if norm_folder and p["folder"] != norm_folder:
@@ -1302,6 +1397,10 @@ class PhotoIndexer:
             if cf == "rejected" and pid not in self._rejected_photo_ids:
                 return False
             if cf == "hide_rejected" and pid in self._rejected_photo_ids:
+                return False
+        if color_hex:
+            pal = self._photo_colors.get(pid, ())
+            if color_match_score(color_hex, pal) <= 0.0:
                 return False
         return True
 
@@ -2823,6 +2922,16 @@ class PhotoIndexer:
                 if pid_row is not None:
                     pid_val = int(pid_row["id"])
                     self._save_thumb(pid_val, pil_img)
+                    try:
+                        pal = extract_palette(pil_img, k=5)
+                        if pal:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO photo_colors "
+                                "(photo_id, mtime_ns, version, palette_json) VALUES (?, ?, ?, ?)",
+                                (pid_val, mtime_ns, PALETTE_VERSION, serialize_palette(pal)),
+                            )
+                    except Exception:
+                        pass
                     lat, lon, loc_zh, loc_en, loc_tokens = gps_pack
                     conn.execute(
                         "INSERT OR REPLACE INTO photo_locations "
@@ -2845,10 +2954,12 @@ class PhotoIndexer:
         date_to: Optional[str] = None,
         ym: Optional[str] = None,
         cull: Optional[str] = None,
+        color: Optional[str] = None,
     ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
         clean_loc = location.strip().lower() if location else ""
+        clean_color = normalize_hex(color or "")
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         seen_cids: set[int] = set()
         count = 0
@@ -2869,6 +2980,7 @@ class PhotoIndexer:
                     date_to=date_to,
                     ym=ym,
                     cull=cull,
+                    color_hex=clean_color,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -2900,10 +3012,12 @@ class PhotoIndexer:
         date_to: Optional[str] = None,
         ym: Optional[str] = None,
         cull: Optional[str] = None,
+        color: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
         clean_loc = location.strip().lower() if location else ""
+        clean_color = normalize_hex(color or "")
         seen_sigs: set[tuple[int, int, int, bytes]] = set()
         items: list[dict[str, Any]] = []
         with self._mem_lock:
@@ -2921,6 +3035,7 @@ class PhotoIndexer:
                     date_to=date_to,
                     ym=ym,
                     cull=cull,
+                    color_hex=clean_color,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -2928,6 +3043,14 @@ class PhotoIndexer:
                     continue
                 seen_sigs.add(sig)
                 items.append(p)
+            if clean_color and mode != "random":
+                items.sort(
+                    key=lambda p: (
+                        color_match_score(clean_color, self._photo_colors.get(p["id"], ())),
+                        p.get("taken_at") or "",
+                    ),
+                    reverse=True,
+                )
             if fold_similar:
                 enriched = [{**self._enrich_photo(p), "score": None} for p in items]
                 folded = self._fold_similar_items_locked(enriched, use_embedding_fallback=False)
@@ -3015,11 +3138,13 @@ class PhotoIndexer:
         date_to: Optional[str] = None,
         ym: Optional[str] = None,
         cull: Optional[str] = None,
+        color: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search using time, person, GPS, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
         clean_loc = location.strip().lower() if location else ""
+        clean_color = normalize_hex(color or "")
         parsed = parse_search_query(query_text, named_people=self.list_people())
         anime_query = AnimeQuery(parsed.semantic_text or parsed.raw)
 
@@ -3064,6 +3189,7 @@ class PhotoIndexer:
                     date_to=date_to,
                     ym=ym,
                     cull=cull,
+                    color_hex=clean_color,
                 )
                 and _matches_time(p["taken_at"], parsed, use_season=False)
             ]

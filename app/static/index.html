@@ -328,6 +328,22 @@
           </select>
           <button type="button" class="pill-control hidden" id="btnClearFilters" data-i18n="btnClearFilters">清空筛选</button>
         </div>
+        <div class="color-swatch-bar" id="colorSwatchBar" role="group" aria-label="色调">
+          <button type="button" class="color-dot" data-color="#c84b4b" style="--swatch:#c84b4b" aria-label="#c84b4b"></button>
+          <button type="button" class="color-dot" data-color="#d97c4a" style="--swatch:#d97c4a" aria-label="#d97c4a"></button>
+          <button type="button" class="color-dot" data-color="#d9a441" style="--swatch:#d9a441" aria-label="#d9a441"></button>
+          <button type="button" class="color-dot" data-color="#4a7c59" style="--swatch:#4a7c59" aria-label="#4a7c59"></button>
+          <button type="button" class="color-dot" data-color="#2d8a8a" style="--swatch:#2d8a8a" aria-label="#2d8a8a"></button>
+          <button type="button" class="color-dot" data-color="#3568a8" style="--swatch:#3568a8" aria-label="#3568a8"></button>
+          <button type="button" class="color-dot" data-color="#4b538c" style="--swatch:#4b538c" aria-label="#4b538c"></button>
+          <button type="button" class="color-dot" data-color="#8c527a" style="--swatch:#8c527a" aria-label="#8c527a"></button>
+          <button type="button" class="color-dot" data-color="#e5e1d8" style="--swatch:#e5e1d8" aria-label="#e5e1d8"></button>
+          <button type="button" class="color-dot" data-color="#2a2b2f" style="--swatch:#2a2b2f" aria-label="#2a2b2f"></button>
+          <label class="color-dot color-dot-custom" id="colorCustomWrap" title="自选色">
+            <input type="color" id="filterColorPicker" value="#3568a8" aria-label="自选色" />
+            <span aria-hidden="true">+</span>
+          </label>
+        </div>
       </div>
       <div class="filter-pills-row" id="filterPillsRow">
         <div class="tag-pills" id="locationPills" aria-label="拍摄地点筛选"></div>
@@ -418,6 +434,8 @@
             <div><dt data-i18n="lbPathLabel">所在路径</dt><dd class="meta-path" id="lbPath">-</dd></div>
           </dl>
 
+          <div class="lb-palette-strip hidden" id="lbPaletteStrip" role="group" aria-label="色卡"></div>
+
           <div class="lb-people-block hidden" id="lbPeopleBlock">
             <span class="lb-sub-label" data-i18n="lbPeopleLabel">画面人物</span>
             <div class="lb-people-chips" id="lbPeopleChips"></div>
@@ -452,6 +470,8 @@
         <div class="lightbox-actions">
           <button type="button" class="btn btn-secondary" id="btnLbFavorite" data-i18n="btnLbFavoriteOff">☆ 收藏照片</button>
           <button type="button" class="btn btn-primary" id="btnLbSimilar" data-i18n="btnLbSimilar">查找相似画面</button>
+          <button type="button" class="btn btn-secondary" id="btnLbCutout" data-i18n="btnLbCutout">抠图</button>
+          <button type="button" class="btn btn-primary hidden" id="btnLbCutoutSave" data-i18n="btnLbCutoutSave">保存透明图</button>
           <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw" data-i18n="btnLbDismissFlaw">忽略此提醒</button>
           <button type="button" class="btn btn-secondary" id="btnLbReveal" data-i18n="btnLbReveal">打开所在文件夹</button>
           <button type="button" class="btn btn-secondary" id="btnLbCopyPath" data-i18n="btnLbCopyPath">复制文件路径</button>

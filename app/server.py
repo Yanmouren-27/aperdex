@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.cutout_engine import CutoutEngine
 from app.face_analyzer import FaceAnalyzer
 from app.folder_discovery import FolderDiscoverer
 from app.folder_picker import pick_folder_subprocess
@@ -139,6 +140,8 @@ def _reveal_in_file_manager(target: Path) -> None:
 _engine: Optional[NpuClipEngine] = None
 _face_analyzer: Optional[FaceAnalyzer] = None
 _ocr_analyzer: Optional[LocalOcrAnalyzer] = None
+_cutout_engine: Optional[CutoutEngine] = None
+_cutout_lock = threading.Lock()
 _anime_pack_lock = threading.Lock()
 _indexer: Optional[PhotoIndexer] = None
 _model_manager: Optional[ModelManager] = None
@@ -444,7 +447,7 @@ def _update_check_loop(stop: threading.Event) -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    global _engine, _face_analyzer, _ocr_analyzer, _folder_watcher, _bg_executor
+    global _engine, _face_analyzer, _ocr_analyzer, _cutout_engine, _folder_watcher, _bg_executor
     global _update_stop
     idx = get_indexer()
     mm = get_model_manager()
@@ -466,6 +469,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     _folder_watcher.start()
     _ = idx.total_photos
+    if idx.total_photos > 0:
+        threading.Thread(target=idx.backfill_pending_colors, daemon=True).start()
     _update_stop = threading.Event()
     threading.Thread(target=_update_check_loop, args=(_update_stop,), daemon=True).start()
     try:
@@ -473,6 +478,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     finally:
         _update_stop.set()
         idx.set_anime_analyzer(None)
+        with _cutout_lock:
+            if _cutout_engine is not None:
+                _cutout_engine.close()
+                _cutout_engine = None
         if _folder_watcher is not None:
             _folder_watcher.stop()
             _folder_watcher = None
@@ -676,6 +685,7 @@ def api_search(
     date_to: Optional[str] = Query(default=None),
     ym: Optional[str] = Query(default=None),
     cull: Optional[str] = Query(default=None),
+    color: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -698,6 +708,7 @@ def api_search(
             date_to=date_to,
             ym=ym,
             cull=cull,
+            color=color,
         )
         scope_count = idx.count_dedup_photos(
             folder=norm_folder,
@@ -711,6 +722,7 @@ def api_search(
             date_to=date_to,
             ym=ym,
             cull=cull,
+            color=color,
         )
         return {
             "query": "",
@@ -739,6 +751,7 @@ def api_search(
         date_to=date_to,
         ym=ym,
         cull=cull,
+        color=color,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
@@ -760,6 +773,7 @@ def api_timeline(
     orientation: Optional[str] = Query(default=None),
     file_kind: Optional[str] = Query(default=None),
     cull: Optional[str] = Query(default=None),
+    color: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -771,8 +785,92 @@ def api_timeline(
         orientation=orientation,
         file_kind=file_kind,
         cull=cull,
+        color=color,
     )
     return {"months": months}
+
+
+def get_cutout_engine() -> CutoutEngine:
+    global _cutout_engine
+    with _cutout_lock:
+        if _cutout_engine is not None:
+            return _cutout_engine
+        eng = get_model_manager().cutout_engine()
+        if eng is None:
+            raise HTTPException(
+                status_code=409,
+                detail="cutout_pack_missing",
+            )
+        _cutout_engine = eng
+        return _cutout_engine
+
+
+def _load_pil_for_cutout(photo: dict[str, Any]):
+    from PIL import Image, ImageOps
+
+    p_path = Path(photo["path"])
+    if p_path.is_file():
+        ext = p_path.suffix.lower()
+        if ext in RAW_IMAGE_EXTS or ext in TRANSCODE_PREVIEW_EXTS:
+            raw_jpg = load_preview_jpeg_bytes(p_path, max_edge=2048)
+            import io as _io
+
+            return Image.open(_io.BytesIO(raw_jpg)).convert("RGB")
+        with Image.open(p_path) as im:
+            im = ImageOps.exif_transpose(im)
+            if max(im.size) > 2400:
+                im.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+            return im.convert("RGB")
+    thumb = THUMBS_DIR / f"{photo['id']}.webp"
+    if thumb.is_file():
+        with Image.open(thumb) as im:
+            return im.convert("RGB")
+    raise HTTPException(status_code=404, detail="找不到原片或缓存图像")
+
+
+def _render_cutout_png(photo: dict[str, Any]) -> bytes:
+    cache_dir = DATA_DIR / "cutouts"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"{photo['id']}_{photo['mtime_ns']}.png"
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        return cache_path.read_bytes()
+    engine = get_cutout_engine()
+    img = _load_pil_for_cutout(photo)
+    png_bytes = engine.remove_background(img)
+    tmp = cache_path.with_suffix(".png.tmp")
+    tmp.write_bytes(png_bytes)
+    tmp.replace(cache_path)
+    return png_bytes
+
+
+@app.post("/api/photos/{photo_id}/cutout")
+def api_photo_cutout(photo_id: int) -> Response:
+    idx = get_indexer()
+    photo = idx.get_photo(photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="找不到该照片")
+    png_bytes = _render_cutout_png(photo)
+    return Response(content=png_bytes, media_type="image/png")
+
+
+@app.post("/api/photos/{photo_id}/cutout/save")
+def api_photo_cutout_save(photo_id: int) -> dict[str, Any]:
+    idx = get_indexer()
+    photo = idx.get_photo(photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="找不到该照片")
+    png_bytes = _render_cutout_png(photo)
+    src = Path(photo["path"])
+    out_dir = src.parent if src.parent.is_dir() else (Path.home() / "Pictures")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = src.stem or f"photo_{photo_id}"
+    out_path = out_dir / f"{stem}_cutout.png"
+    counter = 2
+    while out_path.exists():
+        out_path = out_dir / f"{stem}_cutout_{counter}.png"
+        counter += 1
+    out_path.write_bytes(png_bytes)
+    return {"path": str(out_path), "filename": out_path.name}
 
 
 @app.post("/api/indexing/control")
@@ -1483,6 +1581,12 @@ def api_model_pack_remove(pack_id: str) -> dict[str, Any]:
                 idx.set_anime_analyzer(mm.anime_tagger())
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"removed": removed, "packs": _list_model_packs()}
+    if pack_id == "cutout":
+        global _cutout_engine
+        with _cutout_lock:
+            if _cutout_engine is not None:
+                _cutout_engine.close()
+                _cutout_engine = None
     _require_not_syncing(idx)
     if pack_id == "faces":
         with _engine_lock:

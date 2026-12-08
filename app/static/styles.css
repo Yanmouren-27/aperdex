@@ -3978,3 +3978,101 @@ input {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Silent Color Swatch Instrument & Offline Cutout Stage
+   ========================================================================== */
+
+.color-swatch-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.color-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--swatch, var(--surface-muted));
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+[data-theme="light"] .color-dot {
+  border-color: rgba(22, 21, 19, 0.16);
+}
+
+.color-dot:hover {
+  transform: scale(1.16);
+}
+
+.color-dot.active {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--amber);
+}
+
+.color-dot-custom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  overflow: hidden;
+}
+
+.color-dot-custom.active {
+  color: transparent;
+}
+
+.color-dot-custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+}
+
+.lb-palette-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  margin-top: 12px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.lb-palette-chip {
+  flex: 1;
+  height: 14px;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  background: var(--chip-color);
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.lb-palette-chip:hover {
+  transform: scaleY(1.25);
+  opacity: 0.92;
+}
+
+.lightbox-stage.is-cutout-preview {
+  background-color: #141519;
+  background-image:
+    linear-gradient(45deg, #1d1f26 25%, transparent 25%),
+    linear-gradient(-45deg, #1d1f26 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1d1f26 75%),
+    linear-gradient(-45deg, transparent 75%, #1d1f26 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
