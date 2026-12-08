@@ -308,6 +308,16 @@ class FolderBatchRequest(BaseModel):
     folders: list[str]
 
 
+class IndexingControlRequest(BaseModel):
+    paused: Optional[bool] = None
+    low_power: Optional[bool] = None
+
+
+class PhotoCullRequest(BaseModel):
+    rating: Optional[int] = None
+    rejected: Optional[bool] = None
+
+
 class RenamePersonRequest(BaseModel):
     name: str
 
@@ -639,6 +649,7 @@ def api_status() -> dict[str, Any]:
         "total_ocr_photos": idx.total_ocr_photos,
         "total_similar_groups": idx.cached_similar_groups_count,
         "total_favorites": idx.total_favorites,
+        "rejected_summary": idx.rejected_summary(),
         "tags": idx.list_tags(),
         "locations": idx.list_locations()[:24],
         "lan_enabled": _is_lan_enabled(),
@@ -659,6 +670,12 @@ def api_search(
     favorites_only: bool = Query(default=False),
     tag: Optional[str] = Query(default=None),
     location: Optional[str] = Query(default=None),
+    orientation: Optional[str] = Query(default=None),
+    file_kind: Optional[str] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
+    ym: Optional[str] = Query(default=None),
+    cull: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -675,6 +692,12 @@ def api_search(
             favorites_only=favorites_only,
             tag=tag,
             location=location,
+            orientation=orientation,
+            file_kind=file_kind,
+            date_from=date_from,
+            date_to=date_to,
+            ym=ym,
+            cull=cull,
         )
         scope_count = idx.count_dedup_photos(
             folder=norm_folder,
@@ -682,6 +705,12 @@ def api_search(
             favorites_only=favorites_only,
             tag=tag,
             location=location,
+            orientation=orientation,
+            file_kind=file_kind,
+            date_from=date_from,
+            date_to=date_to,
+            ym=ym,
+            cull=cull,
         )
         return {
             "query": "",
@@ -704,6 +733,12 @@ def api_search(
         favorites_only=favorites_only,
         tag=tag,
         location=location,
+        orientation=orientation,
+        file_kind=file_kind,
+        date_from=date_from,
+        date_to=date_to,
+        ym=ym,
+        cull=cull,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
@@ -713,6 +748,99 @@ def api_search(
         "total_in_scope": offset + len(results) + (1 if has_more else 0),
         "has_more": has_more,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+    }
+
+
+@app.get("/api/timeline")
+def api_timeline(
+    folder: Optional[str] = Query(default=None),
+    favorites_only: bool = Query(default=False),
+    tag: Optional[str] = Query(default=None),
+    location: Optional[str] = Query(default=None),
+    orientation: Optional[str] = Query(default=None),
+    file_kind: Optional[str] = Query(default=None),
+    cull: Optional[str] = Query(default=None),
+) -> dict[str, Any]:
+    idx = get_indexer()
+    norm_folder = normalize_dir_path(folder) if folder else None
+    months = idx.list_timeline_months(
+        folder=norm_folder,
+        favorites_only=favorites_only,
+        tag=tag,
+        location=location,
+        orientation=orientation,
+        file_kind=file_kind,
+        cull=cull,
+    )
+    return {"months": months}
+
+
+@app.post("/api/indexing/control")
+def api_indexing_control(req: IndexingControlRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    if req.paused is not None:
+        idx.set_indexing_paused(req.paused)
+    if req.low_power is not None:
+        idx.set_low_power_mode(req.low_power)
+    return _index_status(idx)
+
+
+@app.post("/api/photos/{photo_id}/cull")
+def api_photo_cull(photo_id: int, req: PhotoCullRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    try:
+        return idx.set_photo_cull(photo_id, rating=req.rating, rejected=req.rejected)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到该照片") from exc
+
+
+@app.get("/api/photos/rejected/summary")
+def api_rejected_summary() -> dict[str, Any]:
+    return get_indexer().rejected_summary()
+
+
+@app.post("/api/photos/rejected/trash")
+def api_rejected_trash() -> dict[str, Any]:
+    idx = get_indexer()
+    _require_not_syncing(idx)
+    summary = idx.rejected_summary()
+    photo_ids = list(summary["photo_ids"])
+    if not photo_ids:
+        return {"trashed": 0, "freed_bytes": 0, "failed": [], "rejected_summary": summary}
+    trashed_ids: list[int] = []
+    touched_folders: set[str] = set()
+    freed_bytes = 0
+    failed: list[str] = []
+    for pid in photo_ids:
+        photo = idx.get_photo(pid)
+        if photo is None:
+            continue
+        p_path = Path(photo["path"])
+        try:
+            if p_path.exists():
+                move_to_trash(p_path)
+            trashed_ids.append(pid)
+            freed_bytes += int(photo.get("size_bytes") or 0)
+            if photo.get("folder"):
+                touched_folders.add(str(photo["folder"]))
+            for raw_sib in _find_paired_raw_siblings(p_path):
+                try:
+                    sib_sz = raw_sib.stat().st_size if raw_sib.exists() else 0
+                    move_to_trash(raw_sib)
+                    freed_bytes += int(sib_sz)
+                except Exception as exc:
+                    failed.append(f"{raw_sib.name}: {str(exc)[:80]}")
+        except Exception as exc:
+            failed.append(f"{photo['filename']}: {str(exc)[:80]}")
+    if trashed_ids:
+        idx.remove_photo_ids(trashed_ids)
+    if _folder_watcher is not None and touched_folders:
+        _folder_watcher.refresh_baseline(list(touched_folders))
+    return {
+        "trashed": len(trashed_ids),
+        "freed_bytes": freed_bytes,
+        "failed": failed,
+        "rejected_summary": idx.rejected_summary(),
     }
 
 

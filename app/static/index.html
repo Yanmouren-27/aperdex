@@ -50,16 +50,12 @@
       </div>
 
       <div class="toolbar-actions">
-        <button type="button" class="btn btn-stress" id="btnBenchmark">
-          <span class="btn-progress" id="benchmarkBar"></span>
-          <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
-        </button>
         <button type="button" class="btn btn-secondary" id="btnAddFolder">
           <span aria-hidden="true">+</span>
           <span data-i18n="btnAddFolder">添加文件夹</span>
         </button>
         <button type="button" class="btn btn-secondary" id="btnReindex" data-i18n="btnReindex">更新索引</button>
-        <button type="button" class="btn btn-secondary" id="btnPacks" data-i18n="btnPacks">能力包</button>
+        <button type="button" class="btn btn-secondary" id="btnPacks" data-i18n="btnPacks">设置</button>
         <button type="button" class="btn btn-secondary btn-lang" id="btnLang" title="Switch language / 切换中英文" data-i18n="btnLangLabel">EN</button>
         <button type="button" class="btn btn-icon" id="btnTheme" aria-label="切换深浅主题" title="切换深浅主题">
           <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -81,6 +77,10 @@
         </div>
         <div class="index-track">
           <div class="index-fill" id="indexFill"></div>
+        </div>
+        <div class="index-banner-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnIndexPause" data-i18n="btnIndexPause">暂停</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnIndexLowPower" aria-pressed="false" data-i18n="btnIndexLowPower">低占用</button>
         </div>
       </div>
     </div>
@@ -290,6 +290,38 @@
       </div>
     </section>
 
+    <section class="filter-bar" id="filterBar" aria-label="组合筛选">
+      <div class="filter-bar-left">
+        <select id="filterTimeRange" class="filter-select" aria-label="按拍摄时间筛选">
+          <option value="" data-i18n="filterTimeAll">全部时间</option>
+          <option value="7d" data-i18n="filterTime7d">近 7 天</option>
+          <option value="30d" data-i18n="filterTime30d">近 30 天</option>
+          <option value="365d" data-i18n="filterTime1y">近一年</option>
+        </select>
+        <select id="filterOrientation" class="filter-select" aria-label="按构图方向筛选">
+          <option value="" data-i18n="filterOriAll">全部构图</option>
+          <option value="landscape" data-i18n="filterOriLandscape">横图</option>
+          <option value="portrait" data-i18n="filterOriPortrait">竖图</option>
+          <option value="square" data-i18n="filterOriSquare">方图</option>
+        </select>
+        <select id="filterFileKind" class="filter-select" aria-label="按文件格式筛选">
+          <option value="" data-i18n="filterKindAll">全部格式</option>
+          <option value="raw" data-i18n="filterKindRaw">相机原片 RAW</option>
+          <option value="standard" data-i18n="filterKindStandard">普通照片</option>
+        </select>
+        <select id="filterCull" class="filter-select" aria-label="按选片标记筛选">
+          <option value="" data-i18n="filterCullAll">全部选片</option>
+          <option value="rated" data-i18n="filterCullRated">已标星</option>
+          <option value="rejected" data-i18n="filterCullRejected">待清理废片</option>
+          <option value="hide_rejected" data-i18n="filterCullHideRejected">隐藏废片</option>
+        </select>
+        <button type="button" class="pill-control hidden" id="btnClearFilters" data-i18n="btnClearFilters">清空筛选</button>
+      </div>
+      <div class="filter-bar-right">
+        <button type="button" class="btn btn-warn btn-sm hidden" id="btnCleanRejected"></button>
+      </div>
+    </section>
+
     <section class="batch-action-bar hidden" id="batchActionBar" aria-label="批量整理操作栏">
       <div class="batch-left">
         <span class="merge-bar-count" id="batchCountLabel">已选 0 张</span>
@@ -297,6 +329,7 @@
         <button type="button" class="btn btn-secondary btn-sm" id="btnBatchClear" data-i18n="btnClearSelection">取消选择</button>
       </div>
       <div class="batch-right">
+        <button type="button" class="btn btn-primary btn-sm hidden" id="btnBatchCompare" data-i18n="btnBatchCompare">并排对比</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btnBatchFav" data-i18n="btnBatchFav">★ 收藏</button>
         <div class="batch-tag-form">
           <input type="text" id="batchTagInput" class="person-rename-input" maxlength="32" data-i18n-placeholder="batchTagPlaceholder" placeholder="输入标签…" aria-label="批量添加标签" />
@@ -315,6 +348,7 @@
     <section class="people-grid hidden" id="peopleGrid" aria-live="polite"></section>
     <section class="similar-groups-list hidden" id="similarGroupsList" aria-live="polite"></section>
     <section class="gallery aspect-natural density-comfortable" id="gallery" aria-live="polite"></section>
+    <aside class="timeline-rail hidden" id="timelineRail" aria-label="时间轴快速定位"></aside>
 
     <div class="load-more-sentinel hidden" id="loadMoreSentinel">
       <span id="loadMoreText">向下滚动加载更多…</span>
@@ -382,6 +416,21 @@
             <input type="text" id="lbTagInput" class="lb-tag-input" maxlength="32" data-i18n-placeholder="lbTagPlaceholder" placeholder="输入标签按回车添加…" aria-label="添加照片标签" />
           </div>
 
+          <div class="lb-cull-block" id="lbCullBlock">
+            <span class="lb-sub-label" data-i18n="lbCullLabel">快速选片</span>
+            <div class="lb-cull-row">
+              <div class="cull-stars" id="lbCullStars" role="group" aria-label="照片星级">
+                <button type="button" class="cull-star" data-star="1" title="1 星">★</button>
+                <button type="button" class="cull-star" data-star="2" title="2 星">★</button>
+                <button type="button" class="cull-star" data-star="3" title="3 星">★</button>
+                <button type="button" class="cull-star" data-star="4" title="4 星">★</button>
+                <button type="button" class="cull-star" data-star="5" title="5 星">★</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnLbReject" data-i18n="btnLbReject">标为废片 (X)</button>
+            </div>
+            <span class="lb-cull-hint" data-i18n="lbCullHint">快捷键：1-5 打星 · 0 取消 · X 标废 · ←/→ 切图</span>
+          </div>
+
           <div class="lb-flaw-box hidden" id="lbFlawBox">
             <span class="lb-sub-label" data-i18n="lbFlawLabel">画面诊断</span>
             <p class="lb-flaw-text" id="lbFlawText">-</p>
@@ -437,6 +486,25 @@
         <input type="checkbox" id="toggleAutoWatch" class="autowatch-check" checked />
       </label>
 
+      <label class="autowatch-row" for="toggleLowPower">
+        <div class="autowatch-text">
+          <span class="autowatch-title" data-i18n="lowPowerTitle">低占用后台整理（限速防风扇狂转）</span>
+          <span class="autowatch-sub" data-i18n="lowPowerDesc">批量整理大量照片时主动放慢节奏，避免占用过高处理器或显卡影响日常使用。</span>
+        </div>
+        <input type="checkbox" id="toggleLowPower" class="autowatch-check" />
+      </label>
+
+      <div class="autowatch-row benchmark-setting-row">
+        <div class="autowatch-text">
+          <span class="autowatch-title" data-i18n="benchmarkSettingTitle">硬件加速性能测试</span>
+          <span class="autowatch-sub" data-i18n="benchmarkSettingDesc">实测当前加速硬件处理照片的速度，用于排查硬件是否生效。</span>
+        </div>
+        <button type="button" class="btn btn-stress btn-sm" id="btnBenchmark">
+          <span class="btn-progress" id="benchmarkBar"></span>
+          <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
+        </button>
+      </div>
+
       <section class="software-update" aria-labelledby="softwareUpdateTitle">
         <div class="software-update-head">
           <span class="software-update-icon" aria-hidden="true">↑</span>
@@ -488,6 +556,22 @@
         <button type="button" class="btn btn-secondary" id="btnManualFolderCancel" data-i18n="cancel">取消</button>
         <button type="button" class="btn btn-primary" id="btnManualFolderSubmit" data-i18n="btnAddFolder">添加文件夹</button>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="compareModal" role="dialog" aria-modal="true" aria-labelledby="compareTitle">
+    <div class="compare-dialog">
+      <div class="compare-head">
+        <div>
+          <h3 id="compareTitle" data-i18n="compareTitle">并排选片对比</h3>
+          <span class="compare-sub" id="compareSub" data-i18n="compareSub">开启 100% 细节对比后，拖动任意画面可同步查看各张照片的对焦清晰度。</span>
+        </div>
+        <div class="compare-head-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCompareZoom" aria-pressed="false" data-i18n="btnCompareZoom">100% 细节对比</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCloseCompare" data-i18n="btnClose">关闭</button>
+        </div>
+      </div>
+      <div class="compare-grid" id="compareGrid"></div>
     </div>
   </div>
 

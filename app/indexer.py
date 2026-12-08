@@ -353,12 +353,19 @@ class PhotoIndexer:
         self._similar_clusters_built: bool = False
         self._dismissed_similar_groups: set[str] = set()
         self._favorite_photo_ids: set[int] = set()
+        self._photo_ratings: dict[int, int] = {}
+        self._rejected_photo_ids: set[int] = set()
         self._photo_to_tags: dict[int, list[str]] = {}
         self._tag_to_photo_ids: dict[str, set[int]] = {}
         self._sync_active: bool = False
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+        self._low_power: bool = False
 
         self._progress: dict[str, Any] = {
             "indexing": False,
+            "paused": False,
+            "low_power": False,
             "current_album": "",
             "processed": 0,
             "total": 0,
@@ -368,6 +375,9 @@ class PhotoIndexer:
         }
 
         self._init_db()
+        self._low_power = self.get_meta("index_low_power", "0") == "1"
+        with self._progress_lock:
+            self._progress["low_power"] = self._low_power
         self.reload_memory_index()
         self.recheck_overexposed_flaws()
 
@@ -506,6 +516,12 @@ class PhotoIndexer:
                     photo_id INTEGER PRIMARY KEY,
                     created_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS photo_cull (
+                    photo_id INTEGER PRIMARY KEY,
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    rejected INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS photo_tags (
                     photo_id INTEGER NOT NULL,
                     tag TEXT NOT NULL,
@@ -625,6 +641,7 @@ class PhotoIndexer:
                 "photo_ocr",
                 "photo_anime",
                 "photo_favorites",
+                "photo_cull",
                 "photo_tags",
                 "photo_locations",
             ):
@@ -867,6 +884,9 @@ class PhotoIndexer:
                 "SELECT photo_id, ocr_text FROM photo_ocr WHERE ocr_text != ''"
             ).fetchall()
             fav_rows = conn.execute("SELECT photo_id FROM photo_favorites").fetchall()
+            cull_rows = conn.execute(
+                "SELECT photo_id, rating, rejected FROM photo_cull"
+            ).fetchall()
             tag_rows = conn.execute(
                 "SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC, created_at ASC"
             ).fetchall()
@@ -1008,6 +1028,15 @@ class PhotoIndexer:
             avg_ms = 0.0
 
         favorite_photo_ids = {int(r["photo_id"]) for r in fav_rows}
+        photo_ratings: dict[int, int] = {}
+        rejected_photo_ids: set[int] = set()
+        for cr in cull_rows:
+            c_pid = int(cr["photo_id"])
+            c_rat = int(cr["rating"] or 0)
+            if c_rat > 0:
+                photo_ratings[c_pid] = min(5, c_rat)
+            if int(cr["rejected"] or 0) != 0:
+                rejected_photo_ids.add(c_pid)
         photo_to_tags: dict[int, list[str]] = {}
         tag_to_photo_ids: dict[str, set[int]] = {}
         for tr in tag_rows:
@@ -1033,6 +1062,8 @@ class PhotoIndexer:
                 pid: tags for pid, tags in self._anime_tags.items() if pid in id_to_idx
             }
             self._favorite_photo_ids = favorite_photo_ids
+            self._photo_ratings = photo_ratings
+            self._rejected_photo_ids = rejected_photo_ids
             self._photo_to_tags = photo_to_tags
             self._tag_to_photo_ids = tag_to_photo_ids
             self._videos = videos
@@ -1057,7 +1088,31 @@ class PhotoIndexer:
             snap = dict(self._progress)
             if self._sync_active:
                 snap["indexing"] = True
+            snap["paused"] = not self._pause_event.is_set()
+            snap["low_power"] = self._low_power
             return snap
+
+    def set_indexing_paused(self, paused: bool) -> dict[str, Any]:
+        if paused:
+            self._pause_event.clear()
+        else:
+            self._pause_event.set()
+        with self._progress_lock:
+            self._progress["paused"] = bool(paused)
+        return self.get_progress()
+
+    def set_low_power_mode(self, enabled: bool) -> dict[str, Any]:
+        self._low_power = bool(enabled)
+        self.set_meta("index_low_power", "1" if self._low_power else "0")
+        with self._progress_lock:
+            self._progress["low_power"] = self._low_power
+        return self.get_progress()
+
+    def _wait_if_paused_and_throttle(self, delay_sec: float = 0.08) -> None:
+        while not self._pause_event.is_set():
+            self._pause_event.wait(timeout=0.25)
+        if self._low_power and delay_sec > 0:
+            time.sleep(delay_sec)
 
     def _enrich_photo(self, photo: dict[str, Any]) -> dict[str, Any]:
         pid = photo["id"]
@@ -1067,8 +1122,188 @@ class PhotoIndexer:
             "flaw": self._photo_to_flaw.get(pid),
             "ocr_text": self._photo_to_ocr.get(pid, "")[:240],
             "is_favorite": pid in self._favorite_photo_ids,
+            "rating": self._photo_ratings.get(pid, 0),
+            "rejected": pid in self._rejected_photo_ids,
             "tags": list(self._photo_to_tags.get(pid, ())),
         }
+
+    def set_photo_cull(
+        self,
+        photo_id: int,
+        *,
+        rating: Optional[int] = None,
+        rejected: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        with self._mem_lock:
+            if photo_id not in self._id_to_idx:
+                raise KeyError(photo_id)
+            cur_rating = self._photo_ratings.get(photo_id, 0)
+            cur_rejected = photo_id in self._rejected_photo_ids
+        new_rating = cur_rating if rating is None else max(0, min(5, int(rating)))
+        new_rejected = cur_rejected if rejected is None else bool(rejected)
+        if new_rejected:
+            new_rating = 0
+        elif rating is not None and new_rating > 0:
+            new_rejected = False
+        now_ts = int(time.time())
+        with self._db_lock, self._connect() as conn:
+            if new_rating == 0 and not new_rejected:
+                conn.execute("DELETE FROM photo_cull WHERE photo_id = ?", (photo_id,))
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO photo_cull (photo_id, rating, rejected, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(photo_id) DO UPDATE SET
+                        rating = excluded.rating,
+                        rejected = excluded.rejected,
+                        updated_at = excluded.updated_at
+                    """,
+                    (photo_id, new_rating, 1 if new_rejected else 0, now_ts),
+                )
+            conn.commit()
+        with self._mem_lock:
+            if new_rating > 0:
+                self._photo_ratings[photo_id] = new_rating
+            else:
+                self._photo_ratings.pop(photo_id, None)
+            if new_rejected:
+                self._rejected_photo_ids.add(photo_id)
+            else:
+                self._rejected_photo_ids.discard(photo_id)
+        return {
+            "photo_id": photo_id,
+            "rating": new_rating,
+            "rejected": new_rejected,
+            "rejected_summary": self.rejected_summary(),
+        }
+
+    def rejected_summary(self) -> dict[str, Any]:
+        with self._mem_lock:
+            ids: list[int] = []
+            total_bytes = 0
+            for pid in self._rejected_photo_ids:
+                idx = self._id_to_idx.get(pid)
+                if idx is None:
+                    continue
+                ids.append(pid)
+                total_bytes += int(self._photos[idx].get("size_bytes") or 0)
+        return {"count": len(ids), "total_bytes": total_bytes, "photo_ids": ids}
+
+    def list_timeline_months(
+        self,
+        folder: Optional[str] = None,
+        favorites_only: bool = False,
+        tag: Optional[str] = None,
+        location: Optional[str] = None,
+        orientation: Optional[str] = None,
+        file_kind: Optional[str] = None,
+        cull: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        norm_folder = normalize_dir_path(folder) if folder else None
+        clean_tag = tag.strip() if tag else ""
+        clean_loc = location.strip().lower() if location else ""
+        counts: dict[str, int] = {}
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        with self._mem_lock:
+            tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
+            for i, p in enumerate(self._photos):
+                if not self._matches_photo_filters_locked(
+                    p,
+                    norm_folder=norm_folder,
+                    favorites_only=favorites_only,
+                    tag_ids=tag_ids,
+                    clean_loc=clean_loc,
+                    orientation=orientation,
+                    file_kind=file_kind,
+                    cull=cull,
+                ):
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                taken = str(p.get("taken_at") or "")
+                ym = taken[:7] if len(taken) >= 7 and taken[4] == "-" else "未知"
+                counts[ym] = counts.get(ym, 0) + 1
+        items = [
+            {
+                "ym": ym,
+                "year": ym[:4] if len(ym) == 7 else ym,
+                "month": ym[5:7] if len(ym) == 7 else "",
+                "count": cnt,
+            }
+            for ym, cnt in counts.items()
+        ]
+        items.sort(key=lambda x: (x["ym"] != "未知", x["ym"]), reverse=True)
+        return items
+
+    def _matches_photo_filters_locked(
+        self,
+        p: dict[str, Any],
+        *,
+        norm_folder: Optional[str] = None,
+        favorites_only: bool = False,
+        tag_ids: Optional[set[int]] = None,
+        clean_loc: str = "",
+        orientation: Optional[str] = None,
+        file_kind: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        ym: Optional[str] = None,
+        cull: Optional[str] = None,
+    ) -> bool:
+        pid = p["id"]
+        if norm_folder and p["folder"] != norm_folder:
+            return False
+        if favorites_only and pid not in self._favorite_photo_ids:
+            return False
+        if tag_ids is not None and pid not in tag_ids:
+            return False
+        if clean_loc and clean_loc not in (
+            str(p.get("location_zh") or "").lower(),
+            str(p.get("location_en") or "").lower(),
+        ):
+            return False
+        if orientation:
+            ori = orientation.strip().lower()
+            w = int(p.get("width") or 0)
+            h = int(p.get("height") or 0)
+            if ori == "landscape" and not (w > 0 and h > 0 and w > h * 1.05):
+                return False
+            if ori == "portrait" and not (w > 0 and h > 0 and h > w * 1.05):
+                return False
+            if ori == "square" and not (w > 0 and h > 0 and abs(w - h) <= max(w, h) * 0.05):
+                return False
+        if file_kind:
+            fk = file_kind.strip().lower()
+            ext = str(p.get("ext") or "").lower()
+            if fk == "raw" and ext not in RAW_IMAGE_EXTS:
+                return False
+            if fk == "standard" and ext in RAW_IMAGE_EXTS:
+                return False
+        taken = str(p.get("taken_at") or "")
+        if ym:
+            clean_ym = ym.strip()
+            if clean_ym and not taken.startswith(clean_ym):
+                return False
+        if date_from:
+            df = date_from.strip()
+            if df and taken[:10] < df[:10]:
+                return False
+        if date_to:
+            dt = date_to.strip()
+            if dt and taken[:10] > dt[:10]:
+                return False
+        if cull:
+            cf = cull.strip().lower()
+            if cf == "rated" and self._photo_ratings.get(pid, 0) <= 0:
+                return False
+            if cf == "rejected" and pid not in self._rejected_photo_ids:
+                return False
+            if cf == "hide_rejected" and pid in self._rejected_photo_ids:
+                return False
+        return True
 
     def get_photo(self, photo_id: int) -> Optional[dict[str, Any]]:
         with self._mem_lock:
@@ -1522,6 +1757,8 @@ class PhotoIndexer:
                                     self._commit_batch(pending_batch)
                                     pending_batch.clear()
 
+                            self._wait_if_paused_and_throttle(0.06)
+
                             elapsed = max(0.05, time.perf_counter() - t_start)
                             speed = step_idx / elapsed
                             eta = int((total - step_idx) / speed) if speed > 0 else 0
@@ -1541,7 +1778,8 @@ class PhotoIndexer:
                             ):
                                 progress_cb(self.get_progress())
 
-                            if step_idx % 120 == 0 and step_idx < total:
+                            # Reload early at 24 photos so users see thumbnails immediately!
+                            if (step_idx == 24 or step_idx % 60 == 0) and step_idx < total:
                                 self.reload_memory_index()
 
                 if indexed_count > 0:
@@ -2601,6 +2839,12 @@ class PhotoIndexer:
         favorites_only: bool = False,
         tag: Optional[str] = None,
         location: Optional[str] = None,
+        orientation: Optional[str] = None,
+        file_kind: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        ym: Optional[str] = None,
+        cull: Optional[str] = None,
     ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -2613,15 +2857,18 @@ class PhotoIndexer:
                 self._ensure_similar_clusters_locked()
             tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             for i, p in enumerate(self._photos):
-                if norm_folder and p["folder"] != norm_folder:
-                    continue
-                if favorites_only and p["id"] not in self._favorite_photo_ids:
-                    continue
-                if tag_ids is not None and p["id"] not in tag_ids:
-                    continue
-                if clean_loc and clean_loc not in (
-                    str(p.get("location_zh") or "").lower(),
-                    str(p.get("location_en") or "").lower(),
+                if not self._matches_photo_filters_locked(
+                    p,
+                    norm_folder=norm_folder,
+                    favorites_only=favorites_only,
+                    tag_ids=tag_ids,
+                    clean_loc=clean_loc,
+                    orientation=orientation,
+                    file_kind=file_kind,
+                    date_from=date_from,
+                    date_to=date_to,
+                    ym=ym,
+                    cull=cull,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -2647,6 +2894,12 @@ class PhotoIndexer:
         favorites_only: bool = False,
         tag: Optional[str] = None,
         location: Optional[str] = None,
+        orientation: Optional[str] = None,
+        file_kind: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        ym: Optional[str] = None,
+        cull: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -2656,15 +2909,18 @@ class PhotoIndexer:
         with self._mem_lock:
             tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             for i, p in enumerate(self._photos):
-                if norm_folder and p["folder"] != norm_folder:
-                    continue
-                if favorites_only and p["id"] not in self._favorite_photo_ids:
-                    continue
-                if tag_ids is not None and p["id"] not in tag_ids:
-                    continue
-                if clean_loc and clean_loc not in (
-                    str(p.get("location_zh") or "").lower(),
-                    str(p.get("location_en") or "").lower(),
+                if not self._matches_photo_filters_locked(
+                    p,
+                    norm_folder=norm_folder,
+                    favorites_only=favorites_only,
+                    tag_ids=tag_ids,
+                    clean_loc=clean_loc,
+                    orientation=orientation,
+                    file_kind=file_kind,
+                    date_from=date_from,
+                    date_to=date_to,
+                    ym=ym,
+                    cull=cull,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -2753,6 +3009,12 @@ class PhotoIndexer:
         favorites_only: bool = False,
         tag: Optional[str] = None,
         location: Optional[str] = None,
+        orientation: Optional[str] = None,
+        file_kind: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        ym: Optional[str] = None,
+        cull: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search using time, person, GPS, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
@@ -2791,15 +3053,17 @@ class PhotoIndexer:
             base_indices = [
                 i
                 for i, p in enumerate(self._photos)
-                if (not norm_folder or p["folder"] == norm_folder)
-                and (allowed_ids is None or p["id"] in allowed_ids)
-                and (
-                    not clean_loc
-                    or clean_loc
-                    in (
-                        str(p.get("location_zh") or "").lower(),
-                        str(p.get("location_en") or "").lower(),
-                    )
+                if (allowed_ids is None or p["id"] in allowed_ids)
+                and self._matches_photo_filters_locked(
+                    p,
+                    norm_folder=norm_folder,
+                    clean_loc=clean_loc,
+                    orientation=orientation,
+                    file_kind=file_kind,
+                    date_from=date_from,
+                    date_to=date_to,
+                    ym=ym,
+                    cull=cull,
                 )
                 and _matches_time(p["taken_at"], parsed, use_season=False)
             ]

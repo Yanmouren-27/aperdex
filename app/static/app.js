@@ -52,6 +52,15 @@
     tagsCache: [],
     activeLocation: "",
     locationsCache: [],
+    orientation: "",
+    fileKind: "",
+    timeRange: "",
+    activeYm: "",
+    cullFilter: "",
+    timelineMonths: [],
+    rejectedSummary: { count: 0, total_bytes: 0 },
+    indexPaused: false,
+    indexLowPower: false,
     totalFavorites: 0,
     selectMode: false,
     selectedPhotoIds: [],
@@ -238,6 +247,25 @@
     folderRecsFooter: document.getElementById("folderRecsFooter"),
     btnRefreshFolderRecs: document.getElementById("btnRefreshFolderRecs"),
     btnAddRecommendedFolders: document.getElementById("btnAddRecommendedFolders"),
+    btnIndexPause: document.getElementById("btnIndexPause"),
+    btnIndexLowPower: document.getElementById("btnIndexLowPower"),
+    toggleLowPower: document.getElementById("toggleLowPower"),
+    filterBar: document.getElementById("filterBar"),
+    filterTimeRange: document.getElementById("filterTimeRange"),
+    filterOrientation: document.getElementById("filterOrientation"),
+    filterFileKind: document.getElementById("filterFileKind"),
+    filterCull: document.getElementById("filterCull"),
+    btnClearFilters: document.getElementById("btnClearFilters"),
+    btnCleanRejected: document.getElementById("btnCleanRejected"),
+    timelineRail: document.getElementById("timelineRail"),
+    btnBatchCompare: document.getElementById("btnBatchCompare"),
+    lbCullBlock: document.getElementById("lbCullBlock"),
+    lbCullStars: document.getElementById("lbCullStars"),
+    btnLbReject: document.getElementById("btnLbReject"),
+    compareModal: document.getElementById("compareModal"),
+    compareGrid: document.getElementById("compareGrid"),
+    btnCompareZoom: document.getElementById("btnCompareZoom"),
+    btnCloseCompare: document.getElementById("btnCloseCompare"),
     lbDimLabel: document.getElementById("lbDimLabel"),
     lbDim: document.getElementById("lbDim"),
     lbDurationRow: document.getElementById("lbDurationRow"),
@@ -554,6 +582,11 @@
     el.btnBatchTag.disabled = cnt === 0;
     el.btnBatchExport.disabled = cnt === 0;
     el.btnBatchTrash.disabled = cnt === 0;
+    if (el.btnBatchCompare) {
+      const canCompare = cnt >= 2 && cnt <= 4;
+      el.btnBatchCompare.classList.toggle("hidden", !canCompare);
+      el.btnBatchCompare.disabled = !canCompare;
+    }
 
     const selSet = new Set(state.selectedPhotoIds);
     const containers = [el.gallery, el.similarGroupsList].filter(Boolean);
@@ -674,6 +707,11 @@
       state.tab === "photos" ||
       state.tab === "videos" ||
       (state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair)));
+    const showPhotoFilters = state.tab === "photos" && !state.similarId;
+    el.filterBar?.classList.toggle("hidden", !showPhotoFilters);
+    if (!showPhotoFilters) {
+      el.timelineRail?.classList.add("hidden");
+    }
 
     el.searchHero.classList.toggle("hidden", !showSearch);
     el.quickChips.classList.toggle(
@@ -1956,6 +1994,21 @@
       card.appendChild(badge);
     }
 
+    if (!isVideos) {
+      if (p.rejected) {
+        card.classList.add("is-rejected");
+        const rbadge = document.createElement("span");
+        rbadge.className = "card-cull-badge is-rejected";
+        rbadge.textContent = i18n.t("cardRejectedBadge");
+        card.appendChild(rbadge);
+      } else if (Number(p.rating || 0) > 0) {
+        const sbadge = document.createElement("span");
+        sbadge.className = "card-cull-badge";
+        sbadge.textContent = "★".repeat(Math.min(5, Number(p.rating)));
+        card.appendChild(sbadge);
+      }
+    }
+
     const overlay = document.createElement("div");
     overlay.className = "card-overlay";
 
@@ -2182,7 +2235,19 @@
         }
       });
 
-      head.append(titleWrap, dismissBtn);
+      const headBtns = document.createElement("div");
+      headBtns.style.display = "flex";
+      headBtns.style.gap = "8px";
+      if (Array.isArray(grp.photos) && grp.photos.length >= 2) {
+        const cmpBtn = document.createElement("button");
+        cmpBtn.type = "button";
+        cmpBtn.className = "btn btn-primary btn-sm";
+        cmpBtn.textContent = i18n.t("btnCompareGroup");
+        cmpBtn.addEventListener("click", () => openCompareModal(grp.photos.slice(0, 4)));
+        headBtns.appendChild(cmpBtn);
+      }
+      headBtns.appendChild(dismissBtn);
+      head.append(titleWrap, headBtns);
 
       const grid = document.createElement("div");
       grid.className = "sim-group-grid";
@@ -2504,6 +2569,23 @@
       if (state.favoritesOnly) params.set("favorites_only", "1");
       if (state.activeTag) params.set("tag", state.activeTag);
       if (state.activeLocation) params.set("location", state.activeLocation);
+      if (state.orientation) params.set("orientation", state.orientation);
+      if (state.fileKind) params.set("file_kind", state.fileKind);
+      if (state.cullFilter) params.set("cull", state.cullFilter);
+      if (state.activeYm) {
+        params.set("ym", state.activeYm);
+      } else if (state.timeRange) {
+        if (/^\d{4}$/.test(state.timeRange)) {
+          params.set("ym", state.timeRange);
+        } else if (state.timeRange.endsWith("d")) {
+          const days = parseInt(state.timeRange, 10);
+          if (Number.isFinite(days) && days > 0) {
+            const d = new Date(Date.now() - days * 86400000);
+            const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+            params.set("date_from", iso);
+          }
+        }
+      }
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
       renderGallery(data.results || [], false, append);
@@ -2511,6 +2593,7 @@
       state.pagination.hasMore = Boolean(data.has_more);
       state.pagination.totalInScope = Number(data.total_in_scope || 0);
       updateResultStatsText(data.elapsed_ms);
+      if (!append) void refreshTimelineRail();
     } catch (err) {
       if (token !== activeLoadToken) return;
       viewFailure = { append };
@@ -2716,6 +2799,7 @@
     state.lightboxActivePhoto = photo;
     el.lbAlbum.textContent = photo.album_name || (i18n.getLang() === "en" ? "Album" : "相册");
     el.lbFilename.textContent = photo.filename;
+    updateLightboxCullUI(photo);
     el.lbDate.textContent = photo.taken_at || "-";
     if (el.lbLocationRow && el.lbLocation) {
       const locText =
@@ -2887,6 +2971,7 @@
       el.btnLbDismissFlaw.classList.add("hidden");
       el.btnLbFavorite?.classList.add("hidden");
       el.btnLbTrash?.classList.add("hidden");
+      el.lbCullBlock?.classList.add("hidden");
       el.lbTagsBlock?.classList.add("hidden");
       el.lbPeopleBlock.classList.add("hidden");
       el.lbFlawBox.classList.add("hidden");
@@ -2910,6 +2995,7 @@
       el.lightboxVideoWrap.classList.add("hidden");
       el.sceneStrip.classList.add("hidden");
       el.lbDurationRow.classList.add("hidden");
+      el.lbCullBlock?.classList.remove("hidden");
       el.btnLbSimilar.classList.remove("hidden");
       showLightboxPhoto(item, token);
       renderStackStrip(item.similar_stack_items || [], item.id, token);
@@ -3460,19 +3546,34 @@
         el.npuSummary.textContent = i18n.t("hwLoadingModel");
       }
 
+      state.indexPaused = Boolean(indexing.paused);
+      state.indexLowPower = Boolean(indexing.low_power);
+      if (el.btnIndexPause) {
+        el.btnIndexPause.textContent = i18n.t(state.indexPaused ? "btnIndexResume" : "btnIndexPause");
+      }
+      if (el.btnIndexLowPower) {
+        el.btnIndexLowPower.setAttribute("aria-pressed", state.indexLowPower ? "true" : "false");
+        el.btnIndexLowPower.textContent = i18n.t("btnIndexLowPower");
+      }
+      if (el.toggleLowPower) {
+        el.toggleLowPower.checked = state.indexLowPower;
+      }
+
       if (indexBusy) {
         el.indexBanner.classList.remove("hidden");
         const pct = running && indexing.total
           ? Math.min(100, Math.round((indexing.processed / indexing.total) * 100))
           : 0;
         el.indexFill.style.width = `${pct}%`;
-        el.indexText.textContent = !running ? i18n.t("indexQueued") : !indexing.total
-          ? i18n.t("indexRunning") : i18n.t("hwIndexing", {
-          album: indexing.current_album || (i18n.getLang() === "en" ? "Album" : "相册"),
-          done: indexing.processed,
-          total: indexing.total,
-          speed: indexing.speed_per_sec,
-        });
+        el.indexText.textContent = state.indexPaused
+          ? i18n.t("toastIndexPaused")
+          : !running ? i18n.t("indexQueued") : !indexing.total
+            ? i18n.t("indexRunning") : i18n.t("hwIndexing", {
+            album: indexing.current_album || (i18n.getLang() === "en" ? "Album" : "相册"),
+            done: indexing.processed,
+            total: indexing.total,
+            speed: indexing.speed_per_sec,
+          });
       } else {
         el.indexBanner.classList.add("hidden");
 
@@ -3503,6 +3604,10 @@
         flaws: Number(s.total_flaws || 0),
       };
       state.totalFavorites = Number(s.total_favorites || 0);
+      if (s.rejected_summary) {
+        state.rejectedSummary = s.rejected_summary;
+        updateCleanRejectedUI();
+      }
       if (el.favFilterCount) {
         el.favFilterCount.textContent = formatNumber(state.totalFavorites);
         el.favFilterCount.classList.toggle("hidden", state.totalFavorites === 0);
@@ -4004,6 +4109,53 @@
 
     el.btnBenchmark.addEventListener("click", startBenchmark);
     el.btnAddFolder.addEventListener("click", (ev) => pickAndAddFolder(ev));
+    el.btnIndexPause?.addEventListener("click", () => setIndexingControl({ paused: !state.indexPaused }));
+    el.btnIndexLowPower?.addEventListener("click", () => setIndexingControl({ low_power: !state.indexLowPower }));
+    el.toggleLowPower?.addEventListener("change", () => setIndexingControl({ low_power: Boolean(el.toggleLowPower.checked) }));
+    el.filterOrientation?.addEventListener("change", () => {
+      state.orientation = el.filterOrientation.value;
+      updateFilterBarUI();
+      refreshView();
+    });
+    el.filterFileKind?.addEventListener("change", () => {
+      state.fileKind = el.filterFileKind.value;
+      updateFilterBarUI();
+      refreshView();
+    });
+    el.filterTimeRange?.addEventListener("change", () => {
+      state.timeRange = el.filterTimeRange.value;
+      state.activeYm = "";
+      updateFilterBarUI();
+      refreshView();
+    });
+    el.filterCull?.addEventListener("change", () => {
+      state.cullFilter = el.filterCull.value;
+      updateFilterBarUI();
+      refreshView();
+    });
+    el.btnClearFilters?.addEventListener("click", clearAllFilters);
+    el.btnCleanRejected?.addEventListener("click", confirmCleanRejected);
+    el.btnBatchCompare?.addEventListener("click", () => {
+      const selSet = new Set(state.selectedPhotoIds);
+      const picked = state.items.filter((it) => it._kind !== "video" && selSet.has(it.id)).slice(0, 4);
+      if (picked.length >= 2) openCompareModal(picked);
+    });
+    el.lbCullStars?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".cull-star");
+      if (!btn || !state.lightboxActivePhoto) return;
+      const star = Number(btn.dataset.star || 0);
+      const cur = Number(state.lightboxActivePhoto.rating || 0);
+      void updatePhotoCull(state.lightboxActivePhoto.id, { rating: cur === star ? 0 : star });
+    });
+    el.btnLbReject?.addEventListener("click", () => {
+      if (!state.lightboxActivePhoto) return;
+      void updatePhotoCull(state.lightboxActivePhoto.id, { rejected: !state.lightboxActivePhoto.rejected });
+    });
+    el.btnCompareZoom?.addEventListener("click", toggleCompareZoom);
+    el.btnCloseCompare?.addEventListener("click", closeCompareModal);
+    el.compareModal?.addEventListener("click", (ev) => {
+      if (ev.target === el.compareModal) closeCompareModal();
+    });
     el.btnManualFolderCancel?.addEventListener("click", closeManualFolderModal);
     el.btnFindSampleImage?.addEventListener("click", findSampleImageFolder);
     el.btnBrowseFolder?.addEventListener("click", browseForFolder);
@@ -4195,10 +4347,24 @@
         closeDeviceDropdown();
         return;
       }
+      if (el.compareModal && !el.compareModal.classList.contains("hidden")) {
+        if (ev.key === "Escape") closeCompareModal();
+        else if (ev.key.toLowerCase() === "z") toggleCompareZoom();
+        return;
+      }
       if (!el.lightbox.classList.contains("hidden")) {
+        const activeTag = document.activeElement?.tagName || "";
+        const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(activeTag);
         if (ev.key === "Escape") closeLightbox();
-        else if (ev.key === "ArrowLeft") stepLightbox(-1);
-        else if (ev.key === "ArrowRight") stepLightbox(1);
+        else if (!typing && ev.key === "ArrowLeft") stepLightbox(-1);
+        else if (!typing && ev.key === "ArrowRight") stepLightbox(1);
+        else if (!typing && state.lightboxActivePhoto && /^[0-5]$/.test(ev.key)) {
+          ev.preventDefault();
+          void updatePhotoCull(state.lightboxActivePhoto.id, { rating: Number(ev.key) });
+        } else if (!typing && state.lightboxActivePhoto && ev.key.toLowerCase() === "x") {
+          ev.preventDefault();
+          void updatePhotoCull(state.lightboxActivePhoto.id, { rejected: !state.lightboxActivePhoto.rejected });
+        }
         return;
       }
       if (
@@ -4218,6 +4384,378 @@
         el.searchInput.focus();
       }
     });
+  }
+
+  async function setIndexingControl(payload) {
+    try {
+      const next = await apiJson("/api/indexing/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.indexPaused = Boolean(next.paused);
+      state.indexLowPower = Boolean(next.low_power);
+      if (el.btnIndexPause) {
+        el.btnIndexPause.textContent = i18n.t(state.indexPaused ? "btnIndexResume" : "btnIndexPause");
+      }
+      if (el.btnIndexLowPower) {
+        el.btnIndexLowPower.setAttribute("aria-pressed", state.indexLowPower ? "true" : "false");
+      }
+      if (el.toggleLowPower) {
+        el.toggleLowPower.checked = state.indexLowPower;
+      }
+      if (typeof payload.paused === "boolean") {
+        showToast(i18n.t(state.indexPaused ? "toastIndexPaused" : "toastIndexResumed"));
+      } else if (typeof payload.low_power === "boolean") {
+        showToast(i18n.t(state.indexLowPower ? "toastLowPowerOn" : "toastLowPowerOff"));
+      }
+    } catch (err) {
+      showToast(err.message || i18n.t("toastActionFailed"));
+    }
+  }
+
+  function updateFilterBarUI() {
+    const hasAny = Boolean(
+      state.orientation || state.fileKind || state.timeRange || state.activeYm || state.cullFilter
+    );
+    el.btnClearFilters?.classList.toggle("hidden", !hasAny);
+    el.filterOrientation?.classList.toggle("is-active", Boolean(state.orientation));
+    el.filterFileKind?.classList.toggle("is-active", Boolean(state.fileKind));
+    el.filterTimeRange?.classList.toggle("is-active", Boolean(state.timeRange || state.activeYm));
+    el.filterCull?.classList.toggle("is-active", Boolean(state.cullFilter));
+  }
+
+  function clearAllFilters() {
+    state.orientation = "";
+    state.fileKind = "";
+    state.timeRange = "";
+    state.activeYm = "";
+    state.cullFilter = "";
+    if (el.filterOrientation) el.filterOrientation.value = "";
+    if (el.filterFileKind) el.filterFileKind.value = "";
+    if (el.filterTimeRange) el.filterTimeRange.value = "";
+    if (el.filterCull) el.filterCull.value = "";
+    updateFilterBarUI();
+    refreshView();
+  }
+
+  function updateCleanRejectedUI() {
+    if (!el.btnCleanRejected) return;
+    const count = Number(state.rejectedSummary?.count || 0);
+    const bytes = Number(state.rejectedSummary?.total_bytes || 0);
+    el.btnCleanRejected.classList.toggle("hidden", count <= 0);
+    if (count > 0) {
+      el.btnCleanRejected.textContent = i18n.t("btnCleanRejectedFmt", {
+        n: formatNumber(count),
+        size: formatSize(bytes),
+      });
+    }
+  }
+
+  async function refreshTimelineRail() {
+    if (!el.timelineRail) return;
+    if (state.tab !== "photos" || state.similarId || state.query || state.mode === "random") {
+      el.timelineRail.classList.add("hidden");
+      return;
+    }
+    try {
+      const params = new URLSearchParams();
+      if (state.folder) params.set("folder", state.folder);
+      if (state.favoritesOnly) params.set("favorites_only", "1");
+      if (state.activeTag) params.set("tag", state.activeTag);
+      if (state.activeLocation) params.set("location", state.activeLocation);
+      if (state.orientation) params.set("orientation", state.orientation);
+      if (state.fileKind) params.set("file_kind", state.fileKind);
+      if (state.cullFilter) params.set("cull", state.cullFilter);
+      const data = await apiJson(`/api/timeline?${params.toString()}`);
+      const months = Array.isArray(data.months) ? data.months : [];
+      state.timelineMonths = months;
+
+      if (el.filterTimeRange) {
+        const years = Array.from(new Set(months.map((m) => m.year).filter((y) => /^\d{4}$/.test(y))));
+        Array.from(el.filterTimeRange.querySelectorAll("option[data-dyn-year]")).forEach((o) => o.remove());
+        for (const y of years) {
+          const opt = document.createElement("option");
+          opt.value = y;
+          opt.dataset.dynYear = "1";
+          opt.textContent = i18n.getLang() === "en" ? y : `${y} 年`;
+          el.filterTimeRange.appendChild(opt);
+        }
+        el.filterTimeRange.value = state.timeRange || "";
+      }
+
+      if (months.length < 2) {
+        el.timelineRail.classList.add("hidden");
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = `timeline-tick${!state.activeYm ? " active" : ""}`;
+      allBtn.textContent = i18n.t("timelineAll");
+      allBtn.addEventListener("click", () => {
+        state.activeYm = "";
+        updateFilterBarUI();
+        refreshView();
+      });
+      frag.appendChild(allBtn);
+
+      for (const m of months.slice(0, 28)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `timeline-tick${state.activeYm === m.ym ? " active" : ""}`;
+        btn.textContent = m.ym;
+        btn.title = `${m.ym} (${m.count})`;
+        btn.addEventListener("click", () => {
+          state.activeYm = state.activeYm === m.ym ? "" : m.ym;
+          state.timeRange = "";
+          if (el.filterTimeRange) el.filterTimeRange.value = "";
+          updateFilterBarUI();
+          refreshView();
+        });
+        frag.appendChild(btn);
+      }
+      el.timelineRail.replaceChildren(frag);
+      el.timelineRail.classList.remove("hidden");
+    } catch {
+      el.timelineRail.classList.add("hidden");
+    }
+  }
+
+  function updateLightboxCullUI(photo) {
+    if (!photo) return;
+    const rating = Number(photo.rating || 0);
+    const rejected = Boolean(photo.rejected);
+    if (el.lbCullStars) {
+      el.lbCullStars.querySelectorAll(".cull-star").forEach((btn) => {
+        const s = Number(btn.dataset.star || 0);
+        btn.classList.toggle("active", !rejected && s <= rating);
+      });
+    }
+    if (el.btnLbReject) {
+      el.btnLbReject.classList.toggle("is-rejected", rejected);
+      el.btnLbReject.textContent = i18n.t(rejected ? "btnLbUnreject" : "btnLbReject");
+    }
+  }
+
+  function syncPhotoCullInMemory(photoId, rating, rejected) {
+    for (const it of state.items) {
+      if (it._kind !== "video" && it.id === photoId) {
+        it.rating = rating;
+        it.rejected = rejected;
+      }
+    }
+    if (state.lightboxActivePhoto && state.lightboxActivePhoto.id === photoId) {
+      state.lightboxActivePhoto.rating = rating;
+      state.lightboxActivePhoto.rejected = rejected;
+      updateLightboxCullUI(state.lightboxActivePhoto);
+    }
+    document.querySelectorAll(`.photo-card[data-pid="${photoId}"]`).forEach((card) => {
+      card.classList.toggle("is-rejected", rejected);
+      card.querySelector(".card-cull-badge")?.remove();
+      if (rejected) {
+        const b = document.createElement("span");
+        b.className = "card-cull-badge is-rejected";
+        b.textContent = i18n.t("cardRejectedBadge");
+        card.appendChild(b);
+      } else if (rating > 0) {
+        const b = document.createElement("span");
+        b.className = "card-cull-badge";
+        b.textContent = "★".repeat(Math.min(5, rating));
+        card.appendChild(b);
+      }
+    });
+  }
+
+  async function updatePhotoCull(photoId, payload) {
+    try {
+      const res = await apiJson(`/api/photos/${photoId}/cull`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      syncPhotoCullInMemory(photoId, Number(res.rating || 0), Boolean(res.rejected));
+      if (res.rejected_summary) {
+        state.rejectedSummary = res.rejected_summary;
+        updateCleanRejectedUI();
+      }
+      return res;
+    } catch (err) {
+      showToast(err.message || i18n.t("toastActionFailed"));
+      return null;
+    }
+  }
+
+  function confirmCleanRejected() {
+    const count = Number(state.rejectedSummary?.count || 0);
+    const bytes = Number(state.rejectedSummary?.total_bytes || 0);
+    if (count <= 0) return;
+    const sizeText = formatSize(bytes);
+    openConfirmDialog(
+      i18n.t("confirmCleanRejectedTitle", { n: formatNumber(count) }),
+      i18n.t("confirmCleanRejectedDesc", { size: sizeText }),
+      i18n.t("confirmCleanRejectedOk"),
+      async () => {
+        try {
+          const res = await apiJson("/api/photos/rejected/trash", { method: "POST" });
+          if (res.rejected_summary) {
+            state.rejectedSummary = res.rejected_summary;
+            updateCleanRejectedUI();
+          }
+          showToast(i18n.t("toastCleanedRejected", {
+            n: formatNumber(res.trashed || 0),
+            size: formatSize(res.freed_bytes || 0),
+          }));
+          await pollStatus();
+          await refreshView();
+        } catch (err) {
+          showToast(err.message || i18n.t("toastActionFailed"));
+        }
+      }
+    );
+  }
+
+  let comparePhotos = [];
+  let compareZoomed = false;
+  let comparePan = { x: 0, y: 0 };
+
+  function applyCompareTransform() {
+    if (!el.compareGrid) return;
+    el.compareGrid.querySelectorAll(".compare-viewport").forEach((vp) => {
+      vp.classList.toggle("is-zoomed", compareZoomed);
+      const img = vp.querySelector("img");
+      if (!img) return;
+      img.style.transform = compareZoomed
+        ? `translate(${comparePan.x}px, ${comparePan.y}px)`
+        : "";
+    });
+    if (el.btnCompareZoom) {
+      el.btnCompareZoom.setAttribute("aria-pressed", compareZoomed ? "true" : "false");
+      el.btnCompareZoom.textContent = i18n.t(compareZoomed ? "btnCompareZoomExit" : "btnCompareZoom");
+    }
+  }
+
+  function toggleCompareZoom() {
+    compareZoomed = !compareZoomed;
+    if (!compareZoomed) comparePan = { x: 0, y: 0 };
+    applyCompareTransform();
+  }
+
+  function openCompareModal(photos) {
+    if (!el.compareModal || !el.compareGrid || !Array.isArray(photos) || photos.length < 2) return;
+    comparePhotos = photos.slice(0, 4).map((p) => ({ ...p }));
+    compareZoomed = false;
+    comparePan = { x: 0, y: 0 };
+    renderCompareGrid();
+    el.compareModal.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    applyCompareTransform();
+  }
+
+  function closeCompareModal() {
+    if (!el.compareModal) return;
+    el.compareModal.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function renderCompareGrid() {
+    if (!el.compareGrid) return;
+    const frag = document.createDocumentFragment();
+    for (const ph of comparePhotos) {
+      const pane = document.createElement("div");
+      pane.className = `compare-pane${ph.rejected ? " is-rejected" : Number(ph.rating || 0) > 0 ? " is-starred" : ""}`;
+
+      const vp = document.createElement("div");
+      vp.className = "compare-viewport";
+      const img = document.createElement("img");
+      img.src = `/api/photo/${ph.id}?thumb=0`;
+      img.alt = ph.filename || "";
+      vp.appendChild(img);
+
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let baseX = 0;
+      let baseY = 0;
+      vp.addEventListener("pointerdown", (ev) => {
+        if (!compareZoomed) return;
+        dragging = true;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        baseX = comparePan.x;
+        baseY = comparePan.y;
+        vp.classList.add("is-dragging");
+        vp.setPointerCapture(ev.pointerId);
+      });
+      vp.addEventListener("pointermove", (ev) => {
+        if (!dragging) return;
+        comparePan = { x: baseX + (ev.clientX - startX), y: baseY + (ev.clientY - startY) };
+        applyCompareTransform();
+      });
+      const stopDrag = () => {
+        dragging = false;
+        vp.classList.remove("is-dragging");
+      };
+      vp.addEventListener("pointerup", stopDrag);
+      vp.addEventListener("pointercancel", stopDrag);
+      vp.addEventListener("dblclick", toggleCompareZoom);
+
+      const meta = document.createElement("div");
+      meta.className = "compare-meta";
+      const top = document.createElement("div");
+      top.className = "compare-meta-top";
+      const fn = document.createElement("span");
+      fn.className = "compare-filename";
+      fn.textContent = ph.filename || "";
+      fn.title = ph.filename || "";
+      const sp = document.createElement("span");
+      sp.className = "compare-specs";
+      sp.textContent = `${ph.width || "-"}×${ph.height || "-"} · ${formatSize(ph.size_bytes)}`;
+      top.append(fn, sp);
+
+      const actions = document.createElement("div");
+      actions.className = "compare-actions";
+
+      const starsWrap = document.createElement("div");
+      starsWrap.className = "cull-stars";
+      for (let s = 1; s <= 5; s++) {
+        const sb = document.createElement("button");
+        sb.type = "button";
+        sb.className = `cull-star${!ph.rejected && s <= Number(ph.rating || 0) ? " active" : ""}`;
+        sb.textContent = "★";
+        sb.addEventListener("click", async () => {
+          const nextRating = Number(ph.rating || 0) === s ? 0 : s;
+          const res = await updatePhotoCull(ph.id, { rating: nextRating });
+          if (res) {
+            ph.rating = res.rating;
+            ph.rejected = res.rejected;
+            renderCompareGrid();
+            applyCompareTransform();
+          }
+        });
+        starsWrap.appendChild(sb);
+      }
+
+      const rejBtn = document.createElement("button");
+      rejBtn.type = "button";
+      rejBtn.className = `btn btn-secondary btn-sm compare-btn-reject${ph.rejected ? " is-rejected" : ""}`;
+      rejBtn.textContent = i18n.t(ph.rejected ? "compareRejected" : "compareReject");
+      rejBtn.addEventListener("click", async () => {
+        const res = await updatePhotoCull(ph.id, { rejected: !ph.rejected });
+        if (res) {
+          ph.rating = res.rating;
+          ph.rejected = res.rejected;
+          renderCompareGrid();
+          applyCompareTransform();
+        }
+      });
+
+      actions.append(starsWrap, rejBtn);
+      meta.append(top, actions);
+      pane.append(vp, meta);
+      frag.appendChild(pane);
+    }
+    el.compareGrid.replaceChildren(frag);
   }
 
   async function init() {
