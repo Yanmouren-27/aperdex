@@ -471,6 +471,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _ = idx.total_photos
     if idx.total_photos > 0:
         threading.Thread(target=idx.backfill_pending_colors, daemon=True).start()
+        threading.Thread(target=idx.backfill_pending_exif, daemon=True).start()
     _update_stop = threading.Event()
     threading.Thread(target=_update_check_loop, args=(_update_stop,), daemon=True).start()
     try:
@@ -841,6 +842,22 @@ def _render_cutout_png(photo: dict[str, Any]) -> bytes:
     tmp.write_bytes(png_bytes)
     tmp.replace(cache_path)
     return png_bytes
+
+
+@app.get("/api/photo/{photo_id}/meta")
+def api_photo_meta(photo_id: int) -> dict[str, Any]:
+    idx = get_indexer()
+    photo = idx.get_photo(photo_id)
+    if photo is None:
+        raise HTTPException(status_code=404, detail="找不到该照片")
+    ex = idx.ensure_photo_exif(photo_id)
+    return {
+        "photo_id": photo_id,
+        "camera": ex.get("camera", ""),
+        "lens": ex.get("lens", ""),
+        "exposure": ex.get("exposure", ""),
+        "palette": photo.get("palette") or [],
+    }
 
 
 @app.post("/api/photos/{photo_id}/cutout")

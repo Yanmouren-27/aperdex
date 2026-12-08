@@ -108,3 +108,56 @@ def test_cutout_tensor_mask_and_endpoints(tmp_path: Path, monkeypatch):
     assert saved.is_file() and saved.name == "cat_cutout.png"
     r_save2 = client.post(f"/api/photos/{pid}/cutout/save")
     assert Path(r_save2.json()["path"]).name == "cat_cutout_2.png"
+
+
+def test_camera_lens_exif_extraction_meta_endpoint_and_lexical_search(
+    tmp_path: Path, monkeypatch
+):
+    import app.server as srv
+    from app.indexer import _lexical_boost, parse_search_query
+    from app.raw_utils import extract_camera_exif
+
+    img = Image.new("RGB", (120, 80), (90, 120, 150))
+    exif = Image.Exif()
+    exif[271] = "SONY"
+    exif[272] = "ILCE-7M4"
+    exif[42036] = "FE 50mm F1.4 GM"
+    exif[37386] = (50, 1)
+    exif[33437] = (14, 10)
+    exif[33434] = (1, 500)
+    exif[34855] = 100
+    photo_path = tmp_path / "sony_shot.jpg"
+    img.save(photo_path, format="JPEG", exif=exif.tobytes())
+
+    parsed_ex = extract_camera_exif(photo_path)
+    assert parsed_ex["camera"] == "SONY ILCE-7M4"
+    assert parsed_ex["lens"] == "FE 50mm F1.4 GM"
+    assert parsed_ex["exposure"] == "50mm · f/1.4 · 1/500s · ISO 100"
+
+    idx = PhotoIndexer(tmp_path / "photos.db", tmp_path / "thumbs")
+    stat = photo_path.stat()
+    emb = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes()
+    with idx._db_lock, idx._connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO photos (path, folder, album_name, filename, ext, mtime_ns, size_bytes,
+                                    width, height, taken_at, embedding)
+               VALUES (?, ?, 'Album', 'sony_shot.jpg', '.jpg', ?, ?, 120, 80, '2026-05-01', ?)""",
+            (str(photo_path), str(tmp_path), stat.st_mtime_ns, stat.st_size, emb),
+        )
+        conn.commit()
+        pid = int(cur.lastrowid)
+    idx.reload_memory_index()
+
+    monkeypatch.setattr(srv, "_indexer", idx)
+    client = TestClient(srv.app)
+    r_meta = client.get(f"/api/photo/{pid}/meta")
+    assert r_meta.status_code == 200
+    body = r_meta.json()
+    assert body["camera"] == "SONY ILCE-7M4"
+    assert body["lens"] == "FE 50mm F1.4 GM"
+    assert body["exposure"] == "50mm · f/1.4 · 1/500s · ISO 100"
+
+    enriched = idx.get_photo(pid)
+    assert enriched is not None
+    boost, exact = _lexical_boost(enriched, parse_search_query("FE 50mm"))
+    assert boost > 0.0 and exact is True

@@ -472,6 +472,7 @@ def load_photo_and_meta(
     lon = valid_gps[1] if valid_gps else None
     loc_zh, loc_en, loc_tokens = resolve_offline_location(lat, lon) if valid_gps else ("", "", "")
 
+    cam_exif = extract_camera_exif(path)
     meta = {
         "width": orig_w,
         "height": orig_h,
@@ -483,8 +484,225 @@ def load_photo_and_meta(
         "location_zh": loc_zh,
         "location_en": loc_en,
         "location_tokens": loc_tokens,
+        "camera": cam_exif["camera"],
+        "lens": cam_exif["lens"],
+        "exposure": cam_exif["exposure"],
     }
     return im, meta
+
+
+def _clean_exif_str(val: object) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        text = val.decode("utf-8", errors="ignore")
+    else:
+        text = str(val)
+    return " ".join(text.replace("\x00", " ").split()).strip()
+
+
+def _exif_float(val: object) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        if isinstance(val, tuple) and len(val) == 2:
+            num, den = float(val[0]), float(val[1])
+            return num / den if den != 0 else None
+        return float(val)
+    except Exception:
+        return None
+
+
+def _format_camera_name(make: str, model: str) -> str:
+    mk = _clean_exif_str(make)
+    md = _clean_exif_str(model)
+    if not mk and not md:
+        return ""
+    if not mk:
+        return md
+    if not md:
+        return mk
+    mk_low = mk.lower()
+    md_low = md.lower()
+    if md_low.startswith(mk_low) or mk_low.split()[0] in md_low:
+        return md
+    if mk_low == "apple" and md_low.startswith(("iphone", "ipad")):
+        return md
+    short_make = mk.split()[0] if mk_low.endswith("corporation") else mk
+    return f"{short_make} {md}".strip()
+
+
+def _format_exposure(
+    focal_val: object,
+    focal35_val: object,
+    fnum_val: object,
+    exp_val: object,
+    iso_val: object,
+) -> str:
+    parts: list[str] = []
+    focal = _exif_float(focal_val)
+    focal35 = _exif_float(focal35_val)
+    if focal and focal > 0:
+        f_str = f"{int(round(focal))}mm" if abs(focal - round(focal)) < 0.1 else f"{focal:.1f}mm"
+        if focal35 and focal35 > 0 and abs(focal35 - focal) >= 2.5:
+            f_str = f"{f_str} ({int(round(focal35))}mm)"
+        parts.append(f_str)
+    elif focal35 and focal35 > 0:
+        parts.append(f"{int(round(focal35))}mm")
+
+    fnum = _exif_float(fnum_val)
+    if fnum and 0.5 <= fnum <= 64.0:
+        ap = f"{int(round(fnum))}" if abs(fnum - round(fnum)) < 0.05 else f"{fnum:.1f}"
+        parts.append(f"f/{ap}")
+
+    exp = _exif_float(exp_val)
+    if exp and exp > 0:
+        if exp >= 0.5:
+            sh = f"{int(round(exp))}s" if abs(exp - round(exp)) < 0.05 else f"{exp:.1f}s"
+        else:
+            denom = max(1, int(round(1.0 / exp)))
+            sh = f"1/{denom}s"
+        parts.append(sh)
+
+    if isinstance(iso_val, (list, tuple)) and iso_val:
+        iso_val = iso_val[0]
+    iso_f = _exif_float(iso_val)
+    if iso_f and iso_f >= 10:
+        parts.append(f"ISO {int(round(iso_f))}")
+
+    return " · ".join(parts)
+
+
+def _extract_camera_exif_from_pil(exif: object) -> dict[str, str]:
+    if not exif:
+        return {"camera": "", "lens": "", "exposure": ""}
+    make = exif.get(271)
+    model = exif.get(272)
+    sub = {}
+    if hasattr(exif, "get_ifd"):
+        try:
+            sub = exif.get_ifd(0x8769) or {}
+        except Exception:
+            sub = {}
+    lens = _clean_exif_str(sub.get(42036) or exif.get(42036) or "")
+    lens_make = _clean_exif_str(sub.get(42035) or exif.get(42035) or "")
+    if lens and lens_make and not lens.lower().startswith(lens_make.lower()):
+        if lens_make.lower() not in ("apple", "sony", "canon", "nikon", "fujifilm"):
+            lens = f"{lens_make} {lens}"
+    camera = _format_camera_name(make, model)
+    exposure = _format_exposure(
+        sub.get(37386) or exif.get(37386),
+        sub.get(41989) or exif.get(41989),
+        sub.get(33437) or exif.get(33437),
+        sub.get(33434) or exif.get(33434),
+        sub.get(34855) or exif.get(34855),
+    )
+    return {"camera": camera, "lens": lens, "exposure": exposure}
+
+
+def _read_tiff_camera_exif(data: bytes, tiff_start: int = 0) -> dict[str, str]:
+    """Parse Make, Model, LensModel, and exposure tags from TIFF-based RAW headers."""
+    empty = {"camera": "", "lens": "", "exposure": ""}
+    if tiff_start + 8 > len(data):
+        return empty
+    endian_mark = data[tiff_start : tiff_start + 2]
+    if endian_mark == b"II":
+        bo = "<"
+    elif endian_mark == b"MM":
+        bo = ">"
+    else:
+        return empty
+    if struct.unpack_from(f"{bo}H", data, tiff_start + 2)[0] != 42:
+        return empty
+    ifd0_off = struct.unpack_from(f"{bo}I", data, tiff_start + 4)[0]
+
+    def _read_ifd_values(off: int, wanted: set[int]) -> dict[int, object]:
+        out: dict[int, object] = {}
+        pos = tiff_start + off
+        if pos + 2 > len(data):
+            return out
+        count = struct.unpack_from(f"{bo}H", data, pos)[0]
+        pos += 2
+        type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}
+        for _ in range(min(count, 256)):
+            if pos + 12 > len(data):
+                break
+            tag, ftype, fcount = struct.unpack_from(f"{bo}HHI", data, pos)
+            val_field = data[pos + 8 : pos + 12]
+            pos += 12
+            if tag not in wanted:
+                continue
+            esz = type_sizes.get(ftype, 0)
+            if esz == 0 or fcount == 0:
+                continue
+            total_b = esz * fcount
+            if total_b <= 4:
+                raw_b = val_field[:total_b]
+            else:
+                voff = struct.unpack_from(f"{bo}I", val_field, 0)[0]
+                vpos = tiff_start + voff
+                if vpos + total_b > len(data):
+                    continue
+                raw_b = data[vpos : vpos + total_b]
+            if ftype == 2:
+                out[tag] = raw_b.decode("utf-8", errors="ignore").split("\x00", 1)[0].strip()
+            elif ftype == 3 and total_b >= 2:
+                out[tag] = struct.unpack_from(f"{bo}H", raw_b, 0)[0]
+            elif ftype == 4 and total_b >= 4:
+                out[tag] = struct.unpack_from(f"{bo}I", raw_b, 0)[0]
+            elif ftype == 5 and total_b >= 8:
+                out[tag] = struct.unpack_from(f"{bo}II", raw_b, 0)
+            elif ftype == 10 and total_b >= 8:
+                out[tag] = struct.unpack_from(f"{bo}ii", raw_b, 0)
+        return out
+
+    ifd0 = _read_ifd_values(ifd0_off, {271, 272, 34665})
+    sub_off = ifd0.get(34665)
+    sub = (
+        _read_ifd_values(int(sub_off), {33434, 33437, 34855, 37386, 41989, 42035, 42036})
+        if isinstance(sub_off, int)
+        else {}
+    )
+    camera = _format_camera_name(str(ifd0.get(271) or ""), str(ifd0.get(272) or ""))
+    lens = _clean_exif_str(sub.get(42036) or "")
+    exposure = _format_exposure(
+        sub.get(37386),
+        sub.get(41989),
+        sub.get(33437),
+        sub.get(33434),
+        sub.get(34855),
+    )
+    return {"camera": camera, "lens": lens, "exposure": exposure}
+
+
+def extract_camera_exif(path: Path) -> dict[str, str]:
+    """Read camera body, lens model, and exposure settings from JPG/HEIC/PNG/RAW files."""
+    empty = {"camera": "", "lens": "", "exposure": ""}
+    if not path.is_file():
+        return empty
+    ext = path.suffix.lower()
+    if ext in RAW_IMAGE_EXTS:
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(512 * 1024)
+            res = _read_tiff_camera_exif(head, 0)
+            if res["camera"] or res["lens"] or res["exposure"]:
+                return res
+        except Exception:
+            pass
+        try:
+            preview = extract_raw_preview_bytes(path)
+            if preview:
+                with Image.open(io.BytesIO(preview)) as pim:
+                    return _extract_camera_exif_from_pil(pim.getexif())
+        except Exception:
+            pass
+        return empty
+    try:
+        with Image.open(path) as im:
+            return _extract_camera_exif_from_pil(im.getexif())
+    except Exception:
+        return empty
 
 
 def load_preview_jpeg_bytes(path: Path) -> bytes:

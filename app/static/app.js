@@ -238,6 +238,12 @@
     lbDate: document.getElementById("lbDate"),
     lbLocationRow: document.getElementById("lbLocationRow"),
     lbLocation: document.getElementById("lbLocation"),
+    lbCameraRow: document.getElementById("lbCameraRow"),
+    lbCamera: document.getElementById("lbCamera"),
+    lbLensRow: document.getElementById("lbLensRow"),
+    lbLens: document.getElementById("lbLens"),
+    lbExposureRow: document.getElementById("lbExposureRow"),
+    lbExposure: document.getElementById("lbExposure"),
     manualFolderModal: document.getElementById("manualFolderModal"),
     manualFolderInput: document.getElementById("manualFolderInput"),
     btnManualFolderCancel: document.getElementById("btnManualFolderCancel"),
@@ -2826,6 +2832,7 @@
     el.lbFilename.textContent = photo.filename;
     resetLightboxCutoutPreview();
     renderLightboxPalette(photo.palette || []);
+    renderLightboxCameraExif(photo, token);
     updateLightboxCullUI(photo);
     el.lbDate.textContent = photo.taken_at || "-";
     if (el.lbLocationRow && el.lbLocation) {
@@ -2983,6 +2990,9 @@
       el.lbFilename.textContent = item.filename;
       el.lbDate.textContent = item.taken_at || "-";
       el.lbLocationRow?.classList.add("hidden");
+      el.lbCameraRow?.classList.add("hidden");
+      el.lbLensRow?.classList.add("hidden");
+      el.lbExposureRow?.classList.add("hidden");
       el.lbDimLabel.textContent = i18n.t("lbDimVideo");
       el.lbDim.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "-";
       el.lbSize.textContent = formatSize(item.size_bytes);
@@ -4590,6 +4600,46 @@
     refreshView();
   }
 
+  function applyLightboxCameraFields(camera, lens, exposure) {
+    if (el.lbCameraRow && el.lbCamera) {
+      el.lbCamera.textContent = camera || "";
+      el.lbCameraRow.classList.toggle("hidden", !camera);
+    }
+    if (el.lbLensRow && el.lbLens) {
+      el.lbLens.textContent = lens || "";
+      el.lbLensRow.classList.toggle("hidden", !lens);
+    }
+    if (el.lbExposureRow && el.lbExposure) {
+      el.lbExposure.textContent = exposure || "";
+      el.lbExposureRow.classList.toggle("hidden", !exposure);
+    }
+  }
+
+  function renderLightboxCameraExif(photo, token) {
+    const cam = String(photo.camera || "").trim();
+    const lens = String(photo.lens || "").trim();
+    const exp = String(photo.exposure || "").trim();
+    applyLightboxCameraFields(cam, lens, exp);
+    if (!cam && !lens && !exp && !photo._exifChecked) {
+      photo._exifChecked = true;
+      apiJson(`/api/photo/${photo.id}/meta`)
+        .then((meta) => {
+          photo.camera = meta.camera || "";
+          photo.lens = meta.lens || "";
+          photo.exposure = meta.exposure || "";
+          if (
+            token === lightboxToken &&
+            !el.lightbox.classList.contains("hidden") &&
+            state.lightboxActivePhoto &&
+            state.lightboxActivePhoto.id === photo.id
+          ) {
+            applyLightboxCameraFields(photo.camera, photo.lens, photo.exposure);
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
   function renderLightboxPalette(palette) {
     if (!el.lbPaletteStrip) return;
     if (!Array.isArray(palette) || palette.length === 0) {
@@ -4972,7 +5022,8 @@
       fn.title = ph.filename || "";
       const sp = document.createElement("span");
       sp.className = "compare-specs";
-      sp.textContent = `${ph.width || "-"}×${ph.height || "-"} · ${formatSize(ph.size_bytes)}`;
+      const gearPart = ph.exposure ? ` · ${ph.exposure}` : ph.camera ? ` · ${ph.camera}` : "";
+      sp.textContent = `${ph.width || "-"}×${ph.height || "-"} · ${formatSize(ph.size_bytes)}${gearPart}`;
       top.append(fn, sp);
 
       const actions = document.createElement("div");

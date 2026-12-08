@@ -138,13 +138,18 @@ def _lexical_boost(item: dict[str, Any], parsed: ParsedQuery) -> tuple[float, bo
     loc_zh_low = str(item.get("location_zh") or "").lower()
     loc_en_low = str(item.get("location_en") or "").lower()
     loc_tok_low = str(item.get("location_tokens") or "").lower()
+    gear_low = f"{item.get('camera') or ''} {item.get('lens') or ''}".lower().strip()
 
     text_boost = 0.0
     loc_boost = 0.0
+    gear_boost = 0.0
     for term in parsed.lexical_terms:
         low = term.lower()
         if low in fname or low in album_low or low in folder_low or low in path_low:
             text_boost += 0.06
+        if gear_low and len(low) >= 2 and low in gear_low:
+            gear_boost += 0.18
+            exact_hit = True
         if loc_zh_low or loc_en_low or loc_tok_low:
             if low == loc_zh_low or low == loc_en_low or low in loc_tok_low.split():
                 loc_boost += 0.24
@@ -152,7 +157,10 @@ def _lexical_boost(item: dict[str, Any], parsed: ParsedQuery) -> tuple[float, bo
             elif (loc_zh_low and low in loc_zh_low) or (loc_en_low and low in loc_en_low):
                 loc_boost += 0.18
 
-    return code_boost + min(0.14, text_boost) + min(0.30, loc_boost), exact_hit
+    return (
+        code_boost + min(0.14, text_boost) + min(0.30, loc_boost) + min(0.28, gear_boost),
+        exact_hit,
+    )
 
 
 def _compute_adaptive_cutoff(
@@ -366,6 +374,9 @@ class PhotoIndexer:
         self._photo_colors: dict[int, tuple[tuple[str, float], ...]] = {}
         self._color_backfill_lock = threading.Lock()
         self._color_backfill_running = False
+        self._photo_exif: dict[int, dict[str, str]] = {}
+        self._exif_backfill_lock = threading.Lock()
+        self._exif_backfill_running = False
         self._photo_to_tags: dict[int, list[str]] = {}
         self._tag_to_photo_ids: dict[str, set[int]] = {}
         self._sync_active: bool = False
@@ -539,6 +550,13 @@ class PhotoIndexer:
                     version INTEGER NOT NULL,
                     palette_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS photo_exif (
+                    photo_id INTEGER PRIMARY KEY,
+                    mtime_ns INTEGER NOT NULL,
+                    camera TEXT NOT NULL DEFAULT '',
+                    lens TEXT NOT NULL DEFAULT '',
+                    exposure TEXT NOT NULL DEFAULT ''
+                );
                 CREATE TABLE IF NOT EXISTS photo_tags (
                     photo_id INTEGER NOT NULL,
                     tag TEXT NOT NULL,
@@ -660,6 +678,7 @@ class PhotoIndexer:
                 "photo_favorites",
                 "photo_cull",
                 "photo_colors",
+                "photo_exif",
                 "photo_tags",
                 "photo_locations",
             ):
@@ -909,6 +928,9 @@ class PhotoIndexer:
                 "SELECT photo_id, palette_json FROM photo_colors WHERE version = ?",
                 (PALETTE_VERSION,),
             ).fetchall()
+            exif_rows = conn.execute(
+                "SELECT photo_id, camera, lens, exposure FROM photo_exif"
+            ).fetchall()
             tag_rows = conn.execute(
                 "SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC, created_at ASC"
             ).fetchall()
@@ -1064,6 +1086,13 @@ class PhotoIndexer:
             parsed_pal = parse_palette(str(colr["palette_json"] or ""))
             if parsed_pal:
                 photo_colors[int(colr["photo_id"])] = parsed_pal
+        photo_exif: dict[int, dict[str, str]] = {}
+        for er in exif_rows:
+            photo_exif[int(er["photo_id"])] = {
+                "camera": str(er["camera"] or ""),
+                "lens": str(er["lens"] or ""),
+                "exposure": str(er["exposure"] or ""),
+            }
         photo_to_tags: dict[int, list[str]] = {}
         tag_to_photo_ids: dict[str, set[int]] = {}
         for tr in tag_rows:
@@ -1092,6 +1121,13 @@ class PhotoIndexer:
             self._photo_ratings = photo_ratings
             self._rejected_photo_ids = rejected_photo_ids
             self._photo_colors = photo_colors
+            self._photo_exif = photo_exif
+            for p_item in self._photos:
+                ex = photo_exif.get(p_item["id"])
+                if ex:
+                    p_item["camera"] = ex["camera"]
+                    p_item["lens"] = ex["lens"]
+                    p_item["exposure"] = ex["exposure"]
             self._photo_to_tags = photo_to_tags
             self._tag_to_photo_ids = tag_to_photo_ids
             self._videos = videos
@@ -1153,8 +1189,117 @@ class PhotoIndexer:
             "rating": self._photo_ratings.get(pid, 0),
             "rejected": pid in self._rejected_photo_ids,
             "palette": [h for h, _w in self._photo_colors.get(pid, ())],
+            "camera": (self._photo_exif.get(pid) or {}).get("camera", ""),
+            "lens": (self._photo_exif.get(pid) or {}).get("lens", ""),
+            "exposure": (self._photo_exif.get(pid) or {}).get("exposure", ""),
             "tags": list(self._photo_to_tags.get(pid, ())),
         }
+
+    def ensure_photo_exif(self, photo_id: int) -> dict[str, str]:
+        """Return cached camera/lens/exposure, reading from disk on-demand if online."""
+        from app.raw_utils import extract_camera_exif
+
+        with self._mem_lock:
+            existing = self._photo_exif.get(photo_id)
+            idx = self._id_to_idx.get(photo_id)
+            if idx is None:
+                return {"camera": "", "lens": "", "exposure": ""}
+            p_item = self._photos[idx]
+            path_str = str(p_item["path"])
+            mtime_ns = int(p_item["mtime_ns"])
+        if existing is not None:
+            return dict(existing)
+        src = Path(path_str)
+        if not src.is_file():
+            return {"camera": "", "lens": "", "exposure": ""}
+        ex = extract_camera_exif(src)
+        with self._db_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO photo_exif (photo_id, mtime_ns, camera, lens, exposure)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(photo_id) DO UPDATE SET
+                    mtime_ns = excluded.mtime_ns,
+                    camera = excluded.camera,
+                    lens = excluded.lens,
+                    exposure = excluded.exposure
+                """,
+                (photo_id, mtime_ns, ex["camera"], ex["lens"], ex["exposure"]),
+            )
+            conn.commit()
+        with self._mem_lock:
+            self._photo_exif[photo_id] = dict(ex)
+            i2 = self._id_to_idx.get(photo_id)
+            if i2 is not None:
+                self._photos[i2]["camera"] = ex["camera"]
+                self._photos[i2]["lens"] = ex["lens"]
+                self._photos[i2]["exposure"] = ex["exposure"]
+        return dict(ex)
+
+    def backfill_pending_exif(self) -> int:
+        """Quietly populate camera/lens/exposure EXIF for existing online photos."""
+        from app.raw_utils import extract_camera_exif
+
+        with self._exif_backfill_lock:
+            if self._exif_backfill_running:
+                return 0
+            self._exif_backfill_running = True
+        completed = 0
+        try:
+            with self._db_lock, self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT p.id, p.path, p.mtime_ns FROM photos p
+                    LEFT JOIN photo_exif e ON e.photo_id = p.id
+                    WHERE e.photo_id IS NULL OR e.mtime_ns != p.mtime_ns
+                    ORDER BY p.id DESC
+                    """
+                ).fetchall()
+            if not rows:
+                return 0
+            for start in range(0, len(rows), 80):
+                batch_db: list[tuple[int, int, str, str, str]] = []
+                batch_mem: list[tuple[int, dict[str, str]]] = []
+                for row in rows[start : start + 80]:
+                    pid = int(row["id"])
+                    mtime_ns = int(row["mtime_ns"])
+                    src = Path(str(row["path"]))
+                    if not src.is_file():
+                        continue
+                    try:
+                        ex = extract_camera_exif(src)
+                    except Exception:
+                        continue
+                    batch_db.append((pid, mtime_ns, ex["camera"], ex["lens"], ex["exposure"]))
+                    batch_mem.append((pid, ex))
+                if batch_db:
+                    with self._db_lock, self._connect() as conn:
+                        conn.executemany(
+                            """
+                            INSERT INTO photo_exif (photo_id, mtime_ns, camera, lens, exposure)
+                            VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(photo_id) DO UPDATE SET
+                                mtime_ns = excluded.mtime_ns,
+                                camera = excluded.camera,
+                                lens = excluded.lens,
+                                exposure = excluded.exposure
+                            """,
+                            batch_db,
+                        )
+                        conn.commit()
+                    with self._mem_lock:
+                        for pid, ex in batch_mem:
+                            self._photo_exif[pid] = ex
+                            i2 = self._id_to_idx.get(pid)
+                            if i2 is not None:
+                                self._photos[i2]["camera"] = ex["camera"]
+                                self._photos[i2]["lens"] = ex["lens"]
+                                self._photos[i2]["exposure"] = ex["exposure"]
+                    completed += len(batch_db)
+            return completed
+        finally:
+            with self._exif_backfill_lock:
+                self._exif_backfill_running = False
 
     def backfill_pending_colors(self) -> int:
         """Extract 5-swatch color palettes from cached thumbnails for existing photos."""
@@ -2922,6 +3067,17 @@ class PhotoIndexer:
                 if pid_row is not None:
                     pid_val = int(pid_row["id"])
                     self._save_thumb(pid_val, pil_img)
+                    try:
+                        from app.raw_utils import extract_camera_exif
+
+                        ex = extract_camera_exif(Path(path_str))
+                        conn.execute(
+                            "INSERT OR REPLACE INTO photo_exif "
+                            "(photo_id, mtime_ns, camera, lens, exposure) VALUES (?, ?, ?, ?, ?)",
+                            (pid_val, mtime_ns, ex["camera"], ex["lens"], ex["exposure"]),
+                        )
+                    except Exception:
+                        pass
                     try:
                         pal = extract_palette(pil_img, k=5)
                         if pal:
