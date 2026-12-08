@@ -17,5 +17,6 @@ desktop/dist/
 desktop/bundle/
 mobile/target/
 mobile/src-tauri/target/
+mobile/node_modules/
 mobile/.preview-data/
 mobile/models/

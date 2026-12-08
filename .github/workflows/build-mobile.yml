@@ -120,20 +120,19 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "NDK_HOME=${NDK_ROOT}" >> "$GITHUB_ENV"
           echo "Using SDK=${SDK_ROOT}, NDK=${NDK_ROOT}, TAG=${TAG}"
-      - name: Install Tauri CLI v2
-        run: npm install --no-save @tauri-apps/cli@2
+      - name: Install Tauri CLI v2 in mobile/
+        working-directory: mobile
+        run: npm install
       - name: Initialize Tauri Android project & inject gallery permissions
         shell: bash
         run: |
           cd mobile
-          npx tauri android init --ci
+          npm run tauri -- android init --ci
           cd ..
           python3 scripts/patch_android_project.py mobile/src-tauri/gen/android
       - name: Build Android ARM64 APK
-        shell: bash
-        run: |
-          cd mobile
-          npx tauri android build --apk --target aarch64
+        working-directory: mobile
+        run: npm run tauri -- android build --apk --target aarch64
       - name: Align & sign installable Android APK
         shell: bash
         env:

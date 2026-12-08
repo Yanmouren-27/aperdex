@@ -1,0 +1,11 @@
+{
+  "name": "aperdex-mobile",
+  "version": "1.6.0-mobile.1",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
