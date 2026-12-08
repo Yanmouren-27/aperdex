@@ -4668,8 +4668,13 @@
       const vp = document.createElement("div");
       vp.className = "compare-viewport";
       const img = document.createElement("img");
-      img.src = `/api/photo/${ph.id}?thumb=0`;
+      img.src = `/api/photo/${ph.id}?thumb=1`;
       img.alt = ph.filename || "";
+      const fullImg = new Image();
+      fullImg.onload = () => {
+        img.src = fullImg.src;
+      };
+      fullImg.src = `/api/photo/${ph.id}?thumb=0`;
       vp.appendChild(img);
 
       let dragging = false;
