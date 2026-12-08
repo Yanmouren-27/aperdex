@@ -57,6 +57,17 @@ def test_aggregate_everything_lines_filters_noise_paths():
     assert recs[0]["video_count"] == 1
     assert recs[0]["count"] == 3
 
+    posix_lines = [
+        "/Users/me/Photos/Kyoto/a.jpg",
+        "/Users/me/Photos/Kyoto/b.mp4",
+        "/Users/me/Library/Caches/foo/x.png",
+    ]
+    p_photos, p_videos = _aggregate_file_lines(posix_lines)
+    p_recs = build_recommendations(p_photos, p_videos, limit=5, min_count=2)
+    assert len(p_recs) == 1
+    assert p_recs[0]["name"] == "Kyoto"
+    assert p_recs[0]["count"] == 2
+
 
 def test_discover_and_batch_add_api(tmp_path: Path, monkeypatch):
     import app.server as srv

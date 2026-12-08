@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
+import ntpath
 import os
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -47,8 +49,18 @@ _SKIP_PATH_FRAGMENTS = (
 )
 
 
+def _path_mod(path: str):
+    if "\\" in path and "/" not in path:
+        return ntpath
+    if path.startswith("/") and "\\" not in path:
+        return posixpath
+    return os.path
+
+
 def _norm_key(path: str | Path) -> str:
-    return os.path.normcase(os.path.normpath(str(path)))
+    s = str(path)
+    mod = _path_mod(s)
+    return mod.normcase(mod.normpath(s))
 
 
 def _is_noise_dirname(name: str) -> bool:
@@ -152,7 +164,7 @@ def _aggregate_file_lines(lines: Iterable[str]) -> tuple[Counter[str], Counter[s
         ext = os.path.splitext(line)[1].lower()
         if ext not in MEDIA_EXTS:
             continue
-        parent = os.path.dirname(line)
+        parent = _path_mod(line).dirname(line)
         if not parent or _is_noise_path(parent):
             continue
         if ext in VIDEO_EXTS:
@@ -296,10 +308,11 @@ def _discover_via_scan(
 
 def _is_already_indexed(folder: str, indexed_norms: list[str]) -> bool:
     norm = _norm_key(folder)
+    sep = _path_mod(folder).sep
     for idx in indexed_norms:
         if norm == idx:
             return True
-        prefix = idx if idx.endswith(os.sep) else idx + os.sep
+        prefix = idx if idx.endswith(sep) else idx + sep
         if norm.startswith(prefix):
             return True
     return False
@@ -322,8 +335,9 @@ def build_recommendations(
         total = p_cnt + v_cnt
         if total <= 0:
             continue
-        norm_path = os.path.normpath(folder)
-        name = os.path.basename(norm_path) or norm_path
+        mod = _path_mod(folder)
+        norm_path = mod.normpath(folder)
+        name = mod.basename(norm_path) or norm_path
         raw_items.append(
             {
                 "path": norm_path,
