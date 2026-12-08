@@ -44,8 +44,11 @@
 
       <div id="photoGrid" class="photo-grid" role="list"></div>
       <div id="photoEmpty" class="empty-state hidden">
-        <p class="empty-title">没有符合条件的照片</p>
-        <button id="resetFiltersBtn" class="btn-outline" type="button">清除筛选</button>
+        <p id="photoEmptyTitle" class="empty-title">没有符合条件的照片</p>
+        <div class="empty-actions">
+          <button id="scanGalleryBtn" class="btn-amber" type="button">扫描本机相册</button>
+          <button id="resetFiltersBtn" class="btn-outline" type="button">清除筛选</button>
+        </div>
       </div>
     </section>
 
@@ -115,7 +118,10 @@
         </div>
         <div class="card-footer-row">
           <span id="accelLatency" class="mono muted">自检耗时 —</span>
-          <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
+          <div class="header-tools">
+            <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
+            <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
+          </div>
         </div>
       </article>
 

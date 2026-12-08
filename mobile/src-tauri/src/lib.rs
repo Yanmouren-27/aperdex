@@ -1,22 +1,24 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aperdex_core::{
     CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, PersonSummary,
-    SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, TimelineMonth,
+    SearchParams, SearchResponse, SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth,
 };
-use tauri::{Manager, State};
+use base64::Engine as _;
+use tauri::{http, Manager, State};
 
 struct AppState {
     lib: Arc<MobileLibrary>,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_status(state: State<'_, AppState>) -> Result<LibraryStatus, String> {
     state.lib.status()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn search_photos(
     state: State<'_, AppState>,
     params: SearchParams,
@@ -24,7 +26,7 @@ fn search_photos(
     state.lib.search(&params)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_similar_groups(
     state: State<'_, AppState>,
     threshold: Option<f32>,
@@ -32,17 +34,17 @@ fn get_similar_groups(
     state.lib.similar_groups(threshold.unwrap_or(0.93))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn list_people(state: State<'_, AppState>) -> Result<Vec<PersonSummary>, String> {
     state.lib.list_people()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_timeline(state: State<'_, AppState>) -> Result<Vec<TimelineMonth>, String> {
     state.lib.timeline_months()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn update_cull(
     state: State<'_, AppState>,
     photo_id: i64,
@@ -59,7 +61,7 @@ fn update_cull(
     Ok(serde_json::json!({ "ok": true, "photo_id": photo_id }))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn delete_photos(
     state: State<'_, AppState>,
     ids: Vec<i64>,
@@ -71,7 +73,7 @@ fn delete_photos(
     Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn rename_person(
     state: State<'_, AppState>,
     person_id: i64,
@@ -81,27 +83,176 @@ fn rename_person(
     Ok(serde_json::json!({ "ok": true, "person_id": person_id, "name": name }))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn set_device_state(
     state: State<'_, AppState>,
-    device: DeviceState,
+    charging: Option<bool>,
+    battery_pct: Option<u8>,
+    thermal: Option<ThermalState>,
+    in_foreground: Option<bool>,
+    charging_only_backfill: Option<bool>,
 ) -> Result<DeviceState, String> {
-    state.lib.set_device_state(device)
+    let mut cur = state.lib.device_state();
+    if let Some(v) = charging {
+        cur.charging = v;
+    }
+    if let Some(v) = battery_pct {
+        cur.battery_pct = v;
+    }
+    if let Some(v) = thermal {
+        cur.thermal = v;
+    }
+    if let Some(v) = in_foreground {
+        cur.in_foreground = v;
+    }
+    if let Some(v) = charging_only_backfill {
+        cur.charging_only_backfill = v;
+    }
+    state.lib.set_device_state(cur)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn run_self_check(state: State<'_, AppState>) -> Result<SelfCheckReport, String> {
     state.lib.run_self_check()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn index_directory(state: State<'_, AppState>, dir: String) -> Result<IndexStats, String> {
     state.lib.index_directory(PathBuf::from(dir).as_path())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn scan_device_gallery(state: State<'_, AppState>) -> Result<IndexStats, String> {
+    let candidates = default_gallery_dirs();
+    let mut total_indexed = 0usize;
+    let mut total_skipped = 0usize;
+    let mut paused = false;
+    let mut total_ms = 0.0f32;
+
+    for dir in candidates {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(st) = state.lib.index_directory(&dir) {
+            total_indexed += st.indexed;
+            total_skipped += st.skipped;
+            total_ms += st.elapsed_ms;
+            if st.paused_for_thermal_or_battery {
+                paused = true;
+                break;
+            }
+        }
+    }
+
+    Ok(IndexStats {
+        indexed: total_indexed,
+        skipped: total_skipped,
+        paused_for_thermal_or_battery: paused,
+        elapsed_ms: (total_ms * 10.0).round() / 10.0,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn read_image_data_url(
+    state: State<'_, AppState>,
+    photo_id: i64,
+    full: Option<bool>,
+) -> Result<String, String> {
+    let (bytes, mime) = load_media_bytes(&state.lib, photo_id, full.unwrap_or(false))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{b64}"))
+}
+
+fn default_gallery_dirs() -> Vec<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        vec![
+            PathBuf::from("/storage/emulated/0/DCIM/Camera"),
+            PathBuf::from("/storage/emulated/0/DCIM"),
+            PathBuf::from("/storage/emulated/0/Pictures"),
+            PathBuf::from("/storage/emulated/0/Download"),
+        ]
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut out = Vec::new();
+        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+            out.push(PathBuf::from(home).join("Pictures"));
+        }
+        out
+    }
+}
+
+fn load_media_bytes(
+    lib: &MobileLibrary,
+    photo_id: i64,
+    full: bool,
+) -> Result<(Vec<u8>, &'static str), String> {
+    if !full {
+        let thumb = lib.thumbnail_path(photo_id);
+        if let Ok(bytes) = fs::read(&thumb) {
+            return Ok((bytes, "image/jpeg"));
+        }
+    }
+    let Some(orig_path) = lib.get_photo_path(photo_id)? else {
+        return Err("photo not found".to_string());
+    };
+    let p = Path::new(&orig_path);
+    let bytes = fs::read(p).map_err(|e| format!("read photo: {e}"))?;
+    let mime = match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => "image/jpeg",
+    };
+    Ok((bytes, mime))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("aperdex", |ctx, request| {
+            let app = ctx.app_handle();
+            let path = request.uri().path();
+            let (full, id_str) = if let Some(rest) = path.strip_prefix("/thumb/") {
+                (false, rest.trim_end_matches(".jpg"))
+            } else if let Some(rest) = path.strip_prefix("/photo/") {
+                (true, rest)
+            } else {
+                return http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap();
+            };
+
+            let Ok(photo_id) = id_str.parse::<i64>() else {
+                return http::Response::builder()
+                    .status(400)
+                    .body(Vec::new())
+                    .unwrap();
+            };
+
+            let state = app.state::<AppState>();
+            match load_media_bytes(&state.lib, photo_id, full) {
+                Ok((bytes, mime)) => http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", mime)
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(bytes)
+                    .unwrap(),
+                Err(_) => http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap(),
+            }
+        })
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -124,7 +275,9 @@ pub fn run() {
             rename_person,
             set_device_state,
             run_self_check,
-            index_directory
+            index_directory,
+            scan_device_gallery,
+            read_image_data_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Aperdex Mobile");

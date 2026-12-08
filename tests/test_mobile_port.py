@@ -118,3 +118,38 @@ def test_tauri_mobile_shell_config_and_permissions_exist() -> None:
     ).read_text(encoding="utf-8")
     assert "READ_MEDIA_IMAGES" in android_xml
     assert "NSPhotoLibraryUsageDescription" in ios_plist
+    assert (tauri_dir / "icons" / "icon.png").is_file()
+
+
+def test_patch_android_project_injects_permissions_and_runtime_prompt(tmp_path: Path) -> None:
+    from scripts.patch_android_project import patch_android_project
+
+    manifest_dir = tmp_path / "app" / "src" / "main"
+    kt_dir = manifest_dir / "java" / "cc" / "yanmouren" / "aperdex" / "mobile"
+    kt_dir.mkdir(parents=True)
+
+    manifest = manifest_dir / "AndroidManifest.xml"
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '  <application android:label="Aperdex"></application>\n'
+        "</manifest>\n",
+        encoding="utf-8",
+    )
+    kt = kt_dir / "MainActivity.kt"
+    kt.write_text(
+        "package cc.yanmouren.aperdex.mobile\n\nclass MainActivity : TauriActivity()\n",
+        encoding="utf-8",
+    )
+
+    res = patch_android_project(tmp_path)
+    assert res["manifest_patched"] is True
+    assert res["activity_patched"] is True
+
+    updated_xml = manifest.read_text(encoding="utf-8")
+    assert "android.permission.READ_MEDIA_IMAGES" in updated_xml
+    assert 'android:requestLegacyExternalStorage="true"' in updated_xml
+
+    updated_kt = kt.read_text(encoding="utf-8")
+    assert "requestGalleryPermissionIfNeeded" in updated_kt
+    assert "Manifest.permission.READ_MEDIA_IMAGES" in updated_kt
+

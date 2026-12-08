@@ -82,12 +82,39 @@
     return data;
   }
 
+  const isAndroid = /Android/i.test(navigator.userAgent || "");
+
   function thumbUrl(id) {
+    if (isTauri) {
+      return isAndroid
+        ? `http://aperdex.localhost/thumb/${id}.jpg`
+        : `aperdex://localhost/thumb/${id}.jpg`;
+    }
     return `/thumb/${id}.jpg`;
   }
 
   function fullUrl(id) {
+    if (isTauri) {
+      return isAndroid
+        ? `http://aperdex.localhost/photo/${id}`
+        : `aperdex://localhost/photo/${id}`;
+    }
     return `/photo/${id}`;
+  }
+
+  function attachFallback(imgEl, photoId, full) {
+    if (!isTauri || !imgEl) return;
+    imgEl.onerror = async () => {
+      if (imgEl.dataset.fallbackDone) return;
+      imgEl.dataset.fallbackDone = "1";
+      try {
+        const dataUrl = await window.__TAURI__.core.invoke("read_image_data_url", {
+          photo_id: photoId,
+          full: Boolean(full),
+        });
+        if (dataUrl) imgEl.src = dataUrl;
+      } catch (_) {}
+    };
   }
 
   function fmtBytes(bytes) {
@@ -232,6 +259,15 @@
     const empty = document.getElementById("photoEmpty");
     grid.innerHTML = "";
     if (!state.photos.length) {
+      const hasFilters = Boolean(
+        state.filters.q || state.filters.favorites_only || state.filters.cull ||
+        state.filters.orientation || state.filters.color || state.filters.ym || state.filters.person_id
+      );
+      document.getElementById("photoEmptyTitle").textContent = hasFilters
+        ? "没有符合条件的照片"
+        : "还没有导入手机照片";
+      document.getElementById("resetFiltersBtn").classList.toggle("hidden", !hasFilters);
+      document.getElementById("scanGalleryBtn").classList.toggle("hidden", hasFilters);
       empty.classList.remove("hidden");
       return;
     }
@@ -253,6 +289,7 @@
         ${p.is_favorite ? '<span class="tile-fav">♥</span>' : ""}
         ${badges.length ? `<div class="tile-badges">${badges.join("")}</div>` : ""}
       `;
+      attachFallback(tile.querySelector("img"), p.id, false);
       tile.onclick = () => openViewer(idx);
       frag.appendChild(tile);
     });
@@ -292,6 +329,7 @@
         </div>
         <span class="person-count mono">${person.photo_count} 张</span>
       `;
+      attachFallback(card.querySelector("img"), person.cover_photo_id, false);
       card.querySelector(".person-avatar-wrap").onclick = () => {
         state.filters.person_id = person.id;
         state.filters.person_name = person.display_name;
@@ -359,6 +397,10 @@
             .join("")}
         </div>
       `;
+
+      card.querySelectorAll(".sim-thumb").forEach((btn) => {
+        attachFallback(btn.querySelector("img"), Number(btn.dataset.pid), false);
+      });
 
       card.querySelector(".keep-best-btn").onclick = async () => {
         if (!extras.length) return;
@@ -501,7 +543,10 @@
     if (!p) return;
 
     document.getElementById("viewerCounter").textContent = `${state.viewerIndex + 1} / ${state.photos.length}`;
-    document.getElementById("viewerImg").src = fullUrl(p.id);
+    const viewerImg = document.getElementById("viewerImg");
+    delete viewerImg.dataset.fallbackDone;
+    viewerImg.src = fullUrl(p.id);
+    attachFallback(viewerImg, p.id, true);
     const favBtn = document.getElementById("viewerFavBtn");
     favBtn.textContent = p.is_favorite ? "♥" : "♡";
     favBtn.classList.toggle("active", p.is_favorite);
@@ -758,6 +803,24 @@
       await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos()]);
     };
 
+    async function runGalleryScan() {
+      showToast("正在扫描本机相册…");
+      try {
+        const res = await bridgeCall("scan_device_gallery", "POST", "/api/index", { dir: "" });
+        await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
+        if (res && res.indexed > 0) {
+          showToast(`已导入 ${res.indexed} 张照片`);
+        } else {
+          showToast("未发现新照片，请确认已允许相册权限");
+        }
+      } catch (err) {
+        showToast(`扫描失败：${err.message}`);
+      }
+    }
+
+    document.getElementById("scanGalleryBtn").onclick = runGalleryScan;
+    document.getElementById("settingsScanBtn").onclick = runGalleryScan;
+
     document.getElementById("recheckAccelBtn").onclick = async () => {
       await bridgeCall("run_self_check", "POST", "/api/self-check");
       await refreshStatus();
@@ -809,6 +872,15 @@
     bindEvents();
     applyLanguage();
     await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
+    if (isTauri && state.status && state.status.total_photos === 0) {
+      try {
+        const res = await window.__TAURI__.core.invoke("scan_device_gallery");
+        if (res && res.indexed > 0) {
+          await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
+          showToast(`已自动导入 ${res.indexed} 张本机照片`);
+        }
+      } catch (_) {}
+    }
   }
 
   init().catch((err) => {

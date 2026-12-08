@@ -1035,6 +1035,14 @@ button, input {
   font-size: 12.5px;
 }
 
+.empty-actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .toast {
   position: fixed;
   left: 50%;

@@ -6,15 +6,30 @@ on:
     paths:
       - "mobile/**"
       - "scripts/export_mobile_models.py"
+      - "scripts/patch_android_project.py"
       - "tests/test_mobile_port.py"
       - ".github/workflows/build-mobile.yml"
   pull_request:
     paths:
       - "mobile/**"
       - "scripts/export_mobile_models.py"
+      - "scripts/patch_android_project.py"
       - "tests/test_mobile_port.py"
       - ".github/workflows/build-mobile.yml"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Mobile release version tag (e.g. mobile-v1.6.0-beta.1)"
+        required: true
+        default: "mobile-v1.6.0-beta.1"
+      publish_release:
+        description: "Create/update a GitHub Pre-release with the signed Android APK"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
   rust-core-test:
@@ -64,6 +79,118 @@ jobs:
           name: aperdex-core-android-arm64
           path: mobile-dist/android-arm64
 
+  android-apk:
+    name: Android ARM64 APK (Tauri 2)
+    runs-on: ubuntu-latest
+    needs: rust-core-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mobile/src-tauri
+      - name: Resolve version & Android SDK/NDK environment
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="mobile-v1.6.0-beta.1"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_ROOT" ]; then
+            NDK_ROOT=$(ls -d "$SDK_ROOT"/ndk/* | sort -V | tail -n 1)
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${NDK_ROOT}" >> "$GITHUB_ENV"
+          echo "Using SDK=${SDK_ROOT}, NDK=${NDK_ROOT}, TAG=${TAG}"
+      - name: Install Tauri CLI v2
+        run: npm install --no-save @tauri-apps/cli@2
+      - name: Initialize Tauri Android project & inject gallery permissions
+        shell: bash
+        run: |
+          cd mobile
+          npx tauri android init --ci
+          cd ..
+          python3 scripts/patch_android_project.py mobile/src-tauri/gen/android
+      - name: Build Android ARM64 APK
+        shell: bash
+        run: |
+          cd mobile
+          npx tauri android build --apk --target aarch64
+      - name: Align & sign installable Android APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          RAW_APK=$(find mobile/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "No APK produced by tauri android build!"
+            exit 1
+          fi
+          echo "Found built APK: $RAW_APK"
+
+          mkdir -p mobile-dist/android-apk
+          ALIGNED_APK="mobile-dist/android-apk/aligned.apk"
+          OUT_APK="mobile-dist/android-apk/Aperdex-${{ steps.meta.outputs.tag }}-android-arm64.apk"
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
+
+          KEYSTORE_PATH="$RUNNER_TEMP/aperdex-android.jks"
+          if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            KS_PASS="${ANDROID_KEYSTORE_PASS}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-aperdex}"
+            KEY_PASS="${ANDROID_KEY_PASS:-$KS_PASS}"
+          else
+            KS_PASS="aperdex-preview-sign"
+            KEY_ALIAS="aperdex"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$KS_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Aperdex Mobile Preview, O=Aperdex, C=CN"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "$OUT_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          rm -f "$ALIGNED_APK" "$KEYSTORE_PATH"
+          ls -lh "$OUT_APK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aperdex-android-apk
+          path: mobile-dist/android-apk
+
   ios-arm64:
     name: iOS ARM64 Static Library
     runs-on: macos-latest
@@ -85,3 +212,68 @@ jobs:
         with:
           name: aperdex-core-ios
           path: mobile-dist/ios
+
+  publish-android-release:
+    name: Publish Android GitHub Release
+    runs-on: ubuntu-latest
+    needs: [android-apk, android-arm64]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: aperdex-android-apk
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: aperdex-core-android-arm64
+          path: native-lib
+      - name: Package native core archive & SHA256SUMS
+        id: rel
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          tar -czf "release-assets/aperdex-core-${TAG}-android-arm64.tar.gz" -C native-lib .
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+      - name: Create or update GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.rel.outputs.tag }}"
+          python3 - <<'PY'
+          from pathlib import Path
+          notes = """## Aperdex Mobile (Android 预览版)
+
+          基于零 Python 的原生 Rust 核心引擎与手机端暗房界面打造，全离线运行在安卓手机本地，照片不会上传到任何服务器。
+
+          ### 主要功能
+          - **离线搜图与按色找图**：支持关键词检索、无文字干扰色卡筛选、构图方向与月份筛选
+          - **全屏看图与选片**：左右滑动切图、底部 5 色主色圆点一键找同色照片、相机与镜头参数查看、1–5 星标与废片标记
+          - **相似连拍清理**：自动聚合连拍并标出「最清晰」推荐保留的一张，估算可释放空间，一键清理多余连拍与废片
+          - **硬件加速自检与省电温控**：开机 1 秒自检硬件加速并自动回退，支持仅充电息屏整理与过热自动暂停
+
+          ### 安装说明
+          1. 在安卓手机（64 位 ARM64，Android 10 及以上）下载本页的 `Aperdex-*-android-arm64.apk` 直接安装。
+          2. 首次打开时允许相册读取权限，点击「扫描本机相册」即可开始离线整理。
+          """
+          Path("release-notes.md").write_text("\n".join(line.removeprefix("          ") for line in notes.splitlines()).strip() + "\n", encoding="utf-8")
+          PY
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md --prerelease
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Aperdex Mobile $TAG (Android Preview)" \
+              --notes-file release-notes.md \
+              --prerelease
+          fi
