@@ -1,0 +1,13 @@
+<!-- Merge into generated AndroidManifest.xml after `tauri android init` -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Android 13+ (API 33+) granular photo access -->
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+  <!-- Android 10–12 (API 29–32) fallback -->
+  <uses-permission
+      android:name="android.permission.READ_EXTERNAL_STORAGE"
+      android:maxSdkVersion="32" />
+  <!-- Allow reading EXIF GPS coordinates when user enables location metadata -->
+  <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+  <!-- Background charging-only indexing service -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+</manifest>

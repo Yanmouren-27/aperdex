@@ -1,0 +1,120 @@
+"""Regression and architecture guards for the Aperdex Route-2 Rust mobile port."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from scripts.export_mobile_models import (
+    EMBED_DIM,
+    TEXT_SHAPE,
+    VISION_SHAPE,
+    cosine_similarity,
+    export_mobile_models,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MOBILE_DIR = REPO_ROOT / "mobile"
+MOBILE_UI_DIR = MOBILE_DIR / "ui"
+CORE_DIR = MOBILE_DIR / "aperdex-core"
+
+BANNED_UI_JARGON = (
+    "VitisAI",
+    "VAIML",
+    "ONNX",
+    "Cosine",
+    "Embedding",
+    "QDQ",
+    "BF16",
+    "FP32",
+    "XRT",
+    "Laplacian",
+    "ArcFace",
+    "YuNet",
+    "SCRFD",
+    "HNSW",
+    "Keyframe",
+)
+
+
+def test_mobile_model_export_generates_verified_manifest(tmp_path: Path) -> None:
+    src_models = tmp_path / "src_models"
+    src_models.mkdir()
+    (src_models / "vision.onnx").write_bytes(b"fake-vision-onnx-weights")
+    (src_models / "text.onnx").write_bytes(b"fake-text-onnx-weights")
+    (src_models / "tokenizer.json").write_text(
+        json.dumps({"model": {"vocab": {"[PAD]": 0, "[CLS]": 101, "[SEP]": 102}}}),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "mobile_out"
+    manifest = export_mobile_models(
+        models_dir=src_models,
+        out_dir=out_dir,
+        target="all",
+        quantize="int8",
+        verify_cosine=False,
+    )
+
+    manifest_path = out_dir / "mobile-model-manifest.json"
+    assert manifest_path.is_file()
+    loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert loaded["contracts"]["vision_input_shape"] == VISION_SHAPE
+    assert loaded["contracts"]["text_input_shape"] == TEXT_SHAPE
+    assert loaded["contracts"]["embedding_dim"] == EMBED_DIM
+
+    roles = {a["role"] for a in loaded["artifacts"]}
+    assert {"vision", "text", "tokenizer"}.issubset(roles)
+    for art in loaded["artifacts"]:
+        assert len(art["sha256"]) == 64
+        assert (out_dir / art["filename"]).is_file()
+        assert art["size_bytes"] == (out_dir / art["filename"]).stat().st_size
+
+    assert len(manifest["packs"]) == 3
+    assert cosine_similarity([1.0, 0.0], [1.0, 0.0]) == 1.0
+    assert abs(cosine_similarity([1.0, 0.0], [0.0, 1.0])) < 1e-6
+
+
+def test_mobile_ffi_header_matches_rust_exports() -> None:
+    header = (CORE_DIR / "include" / "aperdex_core.h").read_text(encoding="utf-8")
+    ffi_rs = (CORE_DIR / "src" / "ffi.rs").read_text(encoding="utf-8")
+
+    header_fns = set(re.findall(r"\b(aperdex_[a-z0-9_]+)\s*\(", header))
+    rust_pat = r'pub\s+unsafe\s+extern\s+"C"\s+fn\s+(aperdex_[a-z0-9_]+)\s*\('
+    rust_fns = set(re.findall(rust_pat, ffi_rs))
+
+    assert header_fns, "expected C-ABI declarations in aperdex_core.h"
+    assert header_fns == rust_fns, f"C header mismatch: header={header_fns} vs rust={rust_fns}"
+
+
+def test_mobile_ui_has_zero_banned_jargon_and_required_tabs() -> None:
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+
+    combined = f"{html}\n{js}\n{css}"
+    for term in BANNED_UI_JARGON:
+        assert term.lower() not in combined.lower(), f"Banned jargon in mobile UI: {term}"
+
+    for tab_id in ("tabPhotos", "tabPeople", "tabCleanup", "tabSettings"):
+        assert f'id="{tab_id}"' in html
+
+
+def test_tauri_mobile_shell_config_and_permissions_exist() -> None:
+    tauri_dir = MOBILE_DIR / "src-tauri"
+    conf = json.loads((tauri_dir / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert conf["build"]["frontendDist"] == "../ui"
+    assert conf["bundle"]["android"]["minSdkVersion"] >= 29
+    assert (tauri_dir / "capabilities" / "mobile.json").is_file()
+    assert (tauri_dir / "permissions" / "AndroidManifest.permissions.xml").is_file()
+    assert (tauri_dir / "permissions" / "Info.plist.permissions.xml").is_file()
+
+    android_xml = (
+        tauri_dir / "permissions" / "AndroidManifest.permissions.xml"
+    ).read_text(encoding="utf-8")
+    ios_plist = (
+        tauri_dir / "permissions" / "Info.plist.permissions.xml"
+    ).read_text(encoding="utf-8")
+    assert "READ_MEDIA_IMAGES" in android_xml
+    assert "NSPhotoLibraryUsageDescription" in ios_plist

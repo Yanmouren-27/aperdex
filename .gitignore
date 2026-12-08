@@ -15,3 +15,7 @@ build/
 desktop/node_modules/
 desktop/dist/
 desktop/bundle/
+mobile/target/
+mobile/src-tauri/target/
+mobile/.preview-data/
+mobile/models/

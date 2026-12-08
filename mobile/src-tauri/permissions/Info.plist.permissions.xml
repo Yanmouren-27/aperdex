@@ -1,0 +1,11 @@
+<!-- Merge into generated iOS Info.plist after `tauri ios init` -->
+<dict>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Aperdex 仅在您的手机本地读取相册用于离线搜图、按色找图和连拍整理，照片不会上传到任何服务器。</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>用于保存离线抠图结果和整理后的精选照片到系统相册。</string>
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array>
+    <string>cc.yanmouren.aperdex.mobile.charging-index</string>
+  </array>
+</dict>

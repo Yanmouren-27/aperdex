@@ -1,0 +1,32 @@
+[package]
+name = "aperdex-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline-first Rust core engine for Aperdex Mobile (iOS & Android)"
+
+[lib]
+name = "aperdex_core"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "aperdex_mobile_preview"
+path = "src/bin/aperdex_mobile_preview.rs"
+
+[features]
+default = []
+ort-runtime = ["dep:ort"]
+android-jni = ["dep:jni"]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+kamadak-exif = "0.5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+ort = { version = "2.0.0-rc.9", optional = true, default-features = false, features = ["ndarray"] }
+jni = { version = "0.21", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,546 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::color::{parse_palette, ColorSwatch};
+use crate::types::{AlbumCount, ExifMeta, PersonSummary, PhotoRecord, TimelineMonth, EMBED_DIM};
+
+pub struct StoredPhotoRow {
+    pub record: PhotoRecord,
+    pub swatches: Vec<ColorSwatch>,
+    pub embedding: Vec<f32>,
+}
+
+pub struct MobileDb {
+    conn: Connection,
+}
+
+impl MobileDb {
+    pub fn open(db_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create db dir: {e}"))?;
+        }
+        let conn = Connection::open(db_path).map_err(|e| format!("open sqlite: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
+        )
+        .map_err(|e| format!("pragma sqlite: {e}"))?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS photos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    album_name TEXT NOT NULL DEFAULT '',
+                    filename TEXT NOT NULL,
+                    ext TEXT NOT NULL DEFAULT '',
+                    mtime_ns INTEGER NOT NULL DEFAULT 0,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    taken_at TEXT NOT NULL DEFAULT '',
+                    sharpness REAL NOT NULL DEFAULT 0,
+                    embedding BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_photos_taken ON photos(taken_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_photos_album ON photos(album_name);
+
+                CREATE TABLE IF NOT EXISTS photo_colors (
+                    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+                    palette_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_exif (
+                    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+                    camera TEXT NOT NULL DEFAULT '',
+                    lens TEXT NOT NULL DEFAULT '',
+                    exposure TEXT NOT NULL DEFAULT '',
+                    lat REAL,
+                    lon REAL
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_cull (
+                    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+                    rating INTEGER NOT NULL DEFAULT 0,
+                    rejected INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_favorites (
+                    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_tags (
+                    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    tag TEXT NOT NULL,
+                    PRIMARY KEY (photo_id, tag)
+                );
+
+                CREATE TABLE IF NOT EXISTS persons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL DEFAULT '',
+                    cover_photo_id INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_persons (
+                    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+                    PRIMARY KEY (photo_id, person_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );",
+            )
+            .map_err(|e| format!("init schema: {e}"))
+    }
+
+    pub fn existing_photo_mtime(&self, path: &str) -> Result<Option<(i64, i64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, mtime_ns FROM photos WHERE path = ?1",
+                params![path],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("query mtime: {e}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_photo(
+        &self,
+        path: &str,
+        album_name: &str,
+        filename: &str,
+        ext: &str,
+        mtime_ns: i64,
+        size_bytes: i64,
+        width: u32,
+        height: u32,
+        taken_at: &str,
+        sharpness: f32,
+        embedding: &[f32; EMBED_DIM],
+        palette_json: &str,
+        exif: &ExifMeta,
+    ) -> Result<i64, String> {
+        let blob = encode_f32_blob(embedding);
+        self.conn
+            .execute(
+                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(path) DO UPDATE SET
+                   album_name = excluded.album_name,
+                   filename = excluded.filename,
+                   ext = excluded.ext,
+                   mtime_ns = excluded.mtime_ns,
+                   size_bytes = excluded.size_bytes,
+                   width = excluded.width,
+                   height = excluded.height,
+                   taken_at = excluded.taken_at,
+                   sharpness = excluded.sharpness,
+                   embedding = excluded.embedding",
+                params![
+                    path,
+                    album_name,
+                    filename,
+                    ext,
+                    mtime_ns,
+                    size_bytes,
+                    width as i64,
+                    height as i64,
+                    taken_at,
+                    sharpness as f64,
+                    blob
+                ],
+            )
+            .map_err(|e| format!("upsert photo: {e}"))?;
+
+        let photo_id: i64 = self
+            .conn
+            .query_row("SELECT id FROM photos WHERE path = ?1", params![path], |r| {
+                r.get(0)
+            })
+            .map_err(|e| format!("fetch photo id: {e}"))?;
+
+        self.conn
+            .execute(
+                "INSERT INTO photo_colors (photo_id, palette_json) VALUES (?1, ?2)
+                 ON CONFLICT(photo_id) DO UPDATE SET palette_json = excluded.palette_json",
+                params![photo_id, palette_json],
+            )
+            .map_err(|e| format!("upsert color: {e}"))?;
+
+        self.conn
+            .execute(
+                "INSERT INTO photo_exif (photo_id, camera, lens, exposure, lat, lon)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(photo_id) DO UPDATE SET
+                   camera = excluded.camera,
+                   lens = excluded.lens,
+                   exposure = excluded.exposure,
+                   lat = excluded.lat,
+                   lon = excluded.lon",
+                params![
+                    photo_id,
+                    &exif.camera,
+                    &exif.lens,
+                    &exif.exposure,
+                    exif.lat,
+                    exif.lon
+                ],
+            )
+            .map_err(|e| format!("upsert exif: {e}"))?;
+
+        Ok(photo_id)
+    }
+
+    pub fn load_all_photos(&self) -> Result<Vec<StoredPhotoRow>, String> {
+        let mut tags_map: HashMap<i64, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC")
+                .map_err(|e| format!("prepare tags: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("query tags: {e}"))?;
+            for row in rows.flatten() {
+                tags_map.entry(row.0).or_default().push(row.1);
+            }
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT p.id, p.path, p.album_name, p.filename, p.ext, p.mtime_ns, p.size_bytes,
+                        p.width, p.height, p.taken_at, p.sharpness, p.embedding,
+                        COALESCE(pc.palette_json, '[]'),
+                        COALESCE(pe.camera, ''), COALESCE(pe.lens, ''), COALESCE(pe.exposure, ''),
+                        COALESCE(cu.rating, 0), COALESCE(cu.rejected, 0),
+                        CASE WHEN fav.photo_id IS NOT NULL THEN 1 ELSE 0 END
+                 FROM photos p
+                 LEFT JOIN photo_colors pc ON pc.photo_id = p.id
+                 LEFT JOIN photo_exif pe ON pe.photo_id = p.id
+                 LEFT JOIN photo_cull cu ON cu.photo_id = p.id
+                 LEFT JOIN photo_favorites fav ON fav.photo_id = p.id
+                 ORDER BY CASE WHEN p.taken_at <> '' THEN p.taken_at ELSE '0000' END DESC, p.mtime_ns DESC, p.id DESC",
+            )
+            .map_err(|e| format!("prepare load_all_photos: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                let blob: Vec<u8> = r.get(11)?;
+                let palette_raw: String = r.get(12)?;
+                let swatches = parse_palette(&palette_raw);
+                let palette = swatches.iter().map(|s| s.hex.clone()).collect();
+                let record = PhotoRecord {
+                    id,
+                    path: r.get(1)?,
+                    album_name: r.get(2)?,
+                    filename: r.get(3)?,
+                    ext: r.get(4)?,
+                    mtime_ns: r.get(5)?,
+                    size_bytes: r.get(6)?,
+                    width: r.get::<_, i64>(7)?.max(0) as u32,
+                    height: r.get::<_, i64>(8)?.max(0) as u32,
+                    taken_at: r.get(9)?,
+                    sharpness: r.get::<_, f64>(10)? as f32,
+                    camera: r.get(13)?,
+                    lens: r.get(14)?,
+                    exposure: r.get(15)?,
+                    rating: r.get::<_, i64>(16)?.clamp(0, 5) as u8,
+                    rejected: r.get::<_, i64>(17)? != 0,
+                    is_favorite: r.get::<_, i64>(18)? != 0,
+                    palette,
+                    tags: tags_map.remove(&id).unwrap_or_default(),
+                    match_pct: None,
+                };
+                Ok(StoredPhotoRow {
+                    record,
+                    swatches,
+                    embedding: decode_f32_blob(&blob),
+                })
+            })
+            .map_err(|e| format!("map photos: {e}"))?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read photo row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_photo_path(&self, photo_id: i64) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT path FROM photos WHERE id = ?1",
+                params![photo_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("get photo path: {e}"))
+    }
+
+    pub fn update_cull(
+        &self,
+        photo_id: i64,
+        rating: Option<u8>,
+        rejected: Option<bool>,
+        favorite: Option<bool>,
+    ) -> Result<(), String> {
+        if rating.is_some() || rejected.is_some() {
+            let (cur_rating, cur_rej): (i64, i64) = self
+                .conn
+                .query_row(
+                    "SELECT rating, rejected FROM photo_cull WHERE photo_id = ?1",
+                    params![photo_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("read cull: {e}"))?
+                .unwrap_or((0, 0));
+
+            let new_rating = rating.map(|v| v.min(5) as i64).unwrap_or(cur_rating);
+            let new_rej = rejected.map(|v| if v { 1 } else { 0 }).unwrap_or(cur_rej);
+            self.conn
+                .execute(
+                    "INSERT INTO photo_cull (photo_id, rating, rejected) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(photo_id) DO UPDATE SET rating = excluded.rating, rejected = excluded.rejected",
+                    params![photo_id, new_rating, new_rej],
+                )
+                .map_err(|e| format!("write cull: {e}"))?;
+        }
+        if let Some(fav) = favorite {
+            if fav {
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO photo_favorites (photo_id) VALUES (?1)",
+                        params![photo_id],
+                    )
+                    .map_err(|e| format!("add favorite: {e}"))?;
+            } else {
+                self.conn
+                    .execute(
+                        "DELETE FROM photo_favorites WHERE photo_id = ?1",
+                        params![photo_id],
+                    )
+                    .map_err(|e| format!("remove favorite: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_photos(&self, ids: &[i64]) -> Result<usize, String> {
+        let mut deleted = 0usize;
+        for &id in ids {
+            let n = self
+                .conn
+                .execute("DELETE FROM photos WHERE id = ?1", params![id])
+                .map_err(|e| format!("delete photo {id}: {e}"))?;
+            deleted += n;
+        }
+        Ok(deleted)
+    }
+
+    pub fn person_photo_ids(&self, person_id: i64) -> Result<HashSet<i64>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT photo_id FROM photo_persons WHERE person_id = ?1")
+            .map_err(|e| format!("prepare person photos: {e}"))?;
+        let rows = stmt
+            .query_map(params![person_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("query person photos: {e}"))?;
+        let mut set = HashSet::new();
+        for id in rows.flatten() {
+            set.insert(id);
+        }
+        Ok(set)
+    }
+
+    pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT p.id, p.name, p.cover_photo_id, COUNT(pp.photo_id) AS cnt
+                 FROM persons p
+                 JOIN photo_persons pp ON pp.person_id = p.id
+                 GROUP BY p.id
+                 ORDER BY cnt DESC, p.id ASC",
+            )
+            .map_err(|e| format!("prepare list_people: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id: i64 = r.get(0)?;
+                let name: String = r.get(1)?;
+                let cover_photo_id: i64 = r.get(2)?;
+                let photo_count: usize = r.get::<_, i64>(3)?.max(0) as usize;
+                let display_name = if name.trim().is_empty() {
+                    format!("人物 {id}")
+                } else {
+                    name.clone()
+                };
+                Ok(PersonSummary {
+                    id,
+                    name,
+                    display_name,
+                    cover_photo_id,
+                    photo_count,
+                })
+            })
+            .map_err(|e| format!("query list_people: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read person: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn rename_person(&self, person_id: i64, name: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE persons SET name = ?1 WHERE id = ?2",
+                params![name.trim(), person_id],
+            )
+            .map_err(|e| format!("rename person: {e}"))?;
+        Ok(())
+    }
+
+    pub fn ensure_person_group(&self, name: &str, photo_ids: &[i64]) -> Result<i64, String> {
+        if photo_ids.is_empty() {
+            return Err("empty photo list for person group".to_string());
+        }
+        let cover = photo_ids[0];
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM persons WHERE name = ?1",
+                params![name.trim()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("check person: {e}"))?;
+
+        let person_id = match existing {
+            Some(id) => id,
+            None => {
+                self.conn
+                    .execute(
+                        "INSERT INTO persons (name, cover_photo_id) VALUES (?1, ?2)",
+                        params![name.trim(), cover],
+                    )
+                    .map_err(|e| format!("insert person: {e}"))?;
+                self.conn.last_insert_rowid()
+            }
+        };
+
+        for &pid in photo_ids {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO photo_persons (photo_id, person_id) VALUES (?1, ?2)",
+                    params![pid, person_id],
+                )
+                .map_err(|e| format!("link photo_person: {e}"))?;
+        }
+        Ok(person_id)
+    }
+
+    pub fn albums(&self) -> Result<Vec<AlbumCount>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT album_name, COUNT(*) AS cnt FROM photos GROUP BY album_name ORDER BY cnt DESC, album_name ASC",
+            )
+            .map_err(|e| format!("prepare albums: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AlbumCount {
+                    name: r.get(0)?,
+                    count: r.get::<_, i64>(1)?.max(0) as usize,
+                })
+            })
+            .map_err(|e| format!("query albums: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read album: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn timeline_months(&self) -> Result<Vec<TimelineMonth>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT substr(taken_at, 1, 7) AS ym, COUNT(*) AS cnt
+                 FROM photos
+                 WHERE length(taken_at) >= 7
+                 GROUP BY ym
+                 ORDER BY ym DESC",
+            )
+            .map_err(|e| format!("prepare timeline: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let ym: String = r.get(0)?;
+                let count = r.get::<_, i64>(1)?.max(0) as usize;
+                let (year, month) = ym
+                    .split_once('-')
+                    .map(|(y, m)| (y.to_string(), m.to_string()))
+                    .unwrap_or_else(|| (ym.clone(), String::new()));
+                Ok(TimelineMonth {
+                    ym,
+                    year,
+                    month,
+                    count,
+                })
+            })
+            .map_err(|e| format!("query timeline: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read timeline: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| format!("set meta: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("get meta: {e}"))
+    }
+}
+
+pub fn encode_f32_blob(vec: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vec.len() * 4);
+    for &v in vec {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_f32_blob(blob: &[u8]) -> Vec<f32> {
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    blob.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}

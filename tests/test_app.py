@@ -829,12 +829,17 @@ def test_batch_launchers_use_crlf_and_parse_cleanly(tmp_path: Path) -> None:
         )
 
     if sys.platform == "win32":
+        import os
+
         launcher = ROOT_DIR / "启动照片搜索.bat"
         bat = tmp_path / "启动照片搜索.bat"
         bat.write_bytes(launcher.read_bytes())
+        env = os.environ.copy()
+        env["APERDEX_PORT"] = "59876"
         res = subprocess.run(
             ["cmd.exe", "/c", f"chcp 936 >nul && call {bat.name}"],
             cwd=tmp_path,
+            env=env,
             input=b"\r\n",
             capture_output=True,
             timeout=15,

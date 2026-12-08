@@ -1,0 +1,238 @@
+use serde::{Deserialize, Serialize};
+
+pub const EMBED_DIM: usize = 512;
+pub const MAX_TEXT_LEN: usize = 52;
+pub const VISION_EDGE: u32 = 224;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccelBackend {
+    CoreMl,
+    Nnapi,
+    VulkanGpu,
+    DirectMl,
+    XnnpackCpu,
+    Cpu,
+}
+
+impl AccelBackend {
+    pub fn display_zh(self) -> &'static str {
+        match self {
+            Self::CoreMl => "Apple 神经网络引擎",
+            Self::Nnapi => "Android 端侧加速",
+            Self::VulkanGpu => "移动图形加速",
+            Self::DirectMl => "硬件图形加速",
+            Self::XnnpackCpu => "多核低功耗加速",
+            Self::Cpu => "处理器兼容模式",
+        }
+    }
+
+    pub fn display_en(self) -> &'static str {
+        match self {
+            Self::CoreMl => "Apple Neural Engine",
+            Self::Nnapi => "Android NPU / NNAPI",
+            Self::VulkanGpu => "Mobile GPU",
+            Self::DirectMl => "DirectML GPU",
+            Self::XnnpackCpu => "Multi-Core SIMD",
+            Self::Cpu => "CPU Compatibility",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalState {
+    #[default]
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub charging: bool,
+    pub battery_pct: u8,
+    pub thermal: ThermalState,
+    pub in_foreground: bool,
+    pub charging_only_backfill: bool,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            charging: true,
+            battery_pct: 85,
+            thermal: ThermalState::Nominal,
+            in_foreground: true,
+            charging_only_backfill: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfCheckReport {
+    pub backend: AccelBackend,
+    pub label_zh: String,
+    pub label_en: String,
+    pub passed: bool,
+    pub latency_ms: f32,
+    pub fallback_reason: Option<String>,
+    pub checked_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExifMeta {
+    pub camera: String,
+    pub lens: String,
+    pub exposure: String,
+    pub taken_at: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoRecord {
+    pub id: i64,
+    pub path: String,
+    pub album_name: String,
+    pub filename: String,
+    pub ext: String,
+    pub mtime_ns: i64,
+    pub size_bytes: i64,
+    pub width: u32,
+    pub height: u32,
+    pub taken_at: String,
+    pub sharpness: f32,
+    pub is_favorite: bool,
+    pub rating: u8,
+    pub rejected: bool,
+    pub camera: String,
+    pub lens: String,
+    pub exposure: String,
+    pub palette: Vec<String>,
+    pub tags: Vec<String>,
+    pub match_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchParams {
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub orientation: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ym: Option<String>,
+    #[serde(default)]
+    pub cull: Option<String>,
+    #[serde(default)]
+    pub favorites_only: bool,
+    #[serde(default)]
+    pub person_id: Option<i64>,
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+fn default_limit() -> usize {
+    60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub query: String,
+    pub results: Vec<PhotoRecord>,
+    pub total_in_scope: usize,
+    pub has_more: bool,
+    pub elapsed_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarGroup {
+    pub group_key: String,
+    pub similarity_pct: u8,
+    pub count: usize,
+    pub best_photo_id: i64,
+    pub reclaimable_bytes: i64,
+    pub taken_at: String,
+    pub photos: Vec<PhotoRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonSummary {
+    pub id: i64,
+    pub name: String,
+    pub display_name: String,
+    pub cover_photo_id: i64,
+    pub photo_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineMonth {
+    pub ym: String,
+    pub year: String,
+    pub month: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RejectedSummary {
+    pub count: usize,
+    pub total_bytes: i64,
+    pub photo_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobilePackSpec {
+    pub id: String,
+    pub name_zh: String,
+    pub name_en: String,
+    pub desc_zh: String,
+    pub desc_en: String,
+    pub size_mb: u32,
+    pub required: bool,
+    pub installed: bool,
+    pub quantization: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexStats {
+    pub indexed: usize,
+    pub skipped: usize,
+    pub paused_for_thermal_or_battery: bool,
+    pub elapsed_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryStatus {
+    pub version: String,
+    pub total_photos: usize,
+    pub total_people: usize,
+    pub total_favorites: usize,
+    pub similar_groups_count: usize,
+    pub reclaimable_duplicate_bytes: i64,
+    pub rejected_summary: RejectedSummary,
+    pub albums: Vec<AlbumCount>,
+    pub accel: SelfCheckReport,
+    pub device: DeviceState,
+    pub packs: Vec<MobilePackSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumCount {
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CullUpdate {
+    pub rating: Option<u8>,
+    pub rejected: Option<bool>,
+    pub favorite: Option<bool>,
+}

@@ -2,10 +2,11 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 
+if not defined APERDEX_PORT set "APERDEX_PORT=8765"
 echo 正在检查 Aperdex 本地照片检索服务...
-powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8765/api/status' -TimeoutSec 2; exit 0 } catch { exit 1 }"
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:%APERDEX_PORT%/api/status' -TimeoutSec 2; exit 0 } catch { exit 1 }"
 if %errorlevel% equ 0 (
-    start "" "http://127.0.0.1:8765"
+    start "" "http://127.0.0.1:%APERDEX_PORT%"
     exit /b 0
 )
 
