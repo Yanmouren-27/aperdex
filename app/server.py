@@ -373,6 +373,21 @@ class TrashPhotosRequest(BaseModel):
     photo_ids: list[int]
 
 
+class CollectionCreateRequest(BaseModel):
+    name: str
+    photo_ids: list[int] = []
+    description: str = ""
+
+
+class CollectionRenameRequest(BaseModel):
+    name: str
+    description: Optional[str] = None
+
+
+class CollectionPhotosRequest(BaseModel):
+    photo_ids: list[int]
+
+
 def _list_model_packs() -> list[dict[str, Any]]:
     packs = get_model_manager().list_packs()
     for pack in packs:
@@ -635,6 +650,7 @@ def api_status() -> dict[str, Any]:
     )
 
     indexing = _index_status(idx)
+    collections = idx.list_collections()
     return {
         "npu_ready": npu_ready,
         "models_ready": core_ready,
@@ -657,6 +673,9 @@ def api_status() -> dict[str, Any]:
         "total_people": idx.total_people,
         "total_flaws": idx.total_flaws,
         "total_ocr_photos": idx.total_ocr_photos,
+        "total_screenshots": idx.count_screenshots(),
+        "total_collections": len(collections),
+        "collections": collections,
         "total_similar_groups": idx.cached_similar_groups_count,
         "total_favorites": idx.total_favorites,
         "rejected_summary": idx.rejected_summary(),
@@ -687,6 +706,10 @@ def api_search(
     ym: Optional[str] = Query(default=None),
     cull: Optional[str] = Query(default=None),
     color: Optional[str] = Query(default=None),
+    asset_kind: Optional[str] = Query(default=None),
+    collection_id: Optional[int] = Query(default=None),
+    person_id: Optional[int] = Query(default=None),
+    include_videos: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -710,6 +733,9 @@ def api_search(
             ym=ym,
             cull=cull,
             color=color,
+            asset_kind=asset_kind,
+            collection_id=collection_id,
+            person_id=person_id,
         )
         scope_count = idx.count_dedup_photos(
             folder=norm_folder,
@@ -724,6 +750,9 @@ def api_search(
             ym=ym,
             cull=cull,
             color=color,
+            asset_kind=asset_kind,
+            collection_id=collection_id,
+            person_id=person_id,
         )
         return {
             "query": "",
@@ -753,16 +782,42 @@ def api_search(
         ym=ym,
         cull=cull,
         color=color,
+        asset_kind=asset_kind,
+        collection_id=collection_id,
+        person_id=person_id,
     )
     has_more = len(raw_hits) > limit
     results = raw_hits[:limit]
-    return {
+    video_matches_count = 0
+    if (
+        include_videos
+        and offset == 0
+        and idx.total_videos > 0
+        and collection_id is None
+        and person_id is None
+        and (not asset_kind or asset_kind in ("all", "photos"))
+    ):
+        try:
+            v_payload = idx.search_videos(
+                query_text=query_text,
+                engine=eng,
+                folder=norm_folder,
+                limit=12,
+                offset=0,
+            )
+            video_matches_count = len(v_payload.get("results") or [])
+        except Exception:
+            video_matches_count = 0
+    resp: dict[str, Any] = {
         "query": query_text,
         "results": results,
         "total_in_scope": offset + len(results) + (1 if has_more else 0),
         "has_more": has_more,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
+    if include_videos:
+        resp["video_matches_count"] = video_matches_count
+    return resp
 
 
 @app.get("/api/timeline")
@@ -775,6 +830,9 @@ def api_timeline(
     file_kind: Optional[str] = Query(default=None),
     cull: Optional[str] = Query(default=None),
     color: Optional[str] = Query(default=None),
+    asset_kind: Optional[str] = Query(default=None),
+    collection_id: Optional[int] = Query(default=None),
+    person_id: Optional[int] = Query(default=None),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -787,6 +845,9 @@ def api_timeline(
         file_kind=file_kind,
         cull=cull,
         color=color,
+        asset_kind=asset_kind,
+        collection_id=collection_id,
+        person_id=person_id,
     )
     return {"months": months}
 
@@ -857,7 +918,98 @@ def api_photo_meta(photo_id: int) -> dict[str, Any]:
         "lens": ex.get("lens", ""),
         "exposure": ex.get("exposure", ""),
         "palette": photo.get("palette") or [],
+        "ocr_text": idx.get_photo_ocr_text(photo_id),
+        "collection_ids": photo.get("collection_ids") or [],
+        "is_screenshot": bool(photo.get("is_screenshot")),
     }
+
+
+@app.get("/api/collections")
+def api_collections_list() -> dict[str, Any]:
+    idx = get_indexer()
+    return {"collections": idx.list_collections()}
+
+
+@app.post("/api/collections")
+def api_collections_create(req: CollectionCreateRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    try:
+        created = idx.create_collection(
+            req.name, photo_ids=req.photo_ids, description=req.description
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"collection": created, "collections": idx.list_collections()}
+
+
+@app.patch("/api/collections/{collection_id}")
+def api_collections_rename(collection_id: int, req: CollectionRenameRequest) -> dict[str, Any]:
+    idx = get_indexer()
+    try:
+        updated = idx.rename_collection(collection_id, req.name, description=req.description)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到该收藏集") from exc
+    return {"collection": updated, "collections": idx.list_collections()}
+
+
+@app.delete("/api/collections/{collection_id}")
+def api_collections_delete(collection_id: int) -> dict[str, Any]:
+    idx = get_indexer()
+    if not idx.delete_collection(collection_id):
+        raise HTTPException(status_code=404, detail="找不到该收藏集")
+    return {"deleted": True, "collections": idx.list_collections()}
+
+
+@app.post("/api/collections/{collection_id}/photos")
+def api_collections_add_photos(
+    collection_id: int, req: CollectionPhotosRequest
+) -> dict[str, Any]:
+    idx = get_indexer()
+    try:
+        updated = idx.add_photos_to_collection(collection_id, req.photo_ids)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到该收藏集") from exc
+    return {"collection": updated, "collections": idx.list_collections()}
+
+
+@app.delete("/api/collections/{collection_id}/photos")
+@app.post("/api/collections/{collection_id}/photos/remove")
+def api_collections_remove_photos(
+    collection_id: int, req: CollectionPhotosRequest
+) -> dict[str, Any]:
+    idx = get_indexer()
+    try:
+        updated = idx.remove_photos_from_collection(collection_id, req.photo_ids)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到该收藏集") from exc
+    return {"collection": updated, "collections": idx.list_collections()}
+
+
+@app.get("/api/privacy/summary")
+def api_privacy_summary() -> dict[str, Any]:
+    idx = get_indexer()
+    db_file = Path(idx.db_path)
+    db_bytes = db_file.stat().st_size if db_file.is_file() else 0
+    return {
+        "offline_only": True,
+        "lan_enabled": _is_lan_enabled(),
+        "data_dir": str(db_file.parent),
+        "db_size_mb": round(db_bytes / (1024 * 1024), 1),
+        "total_photos": idx.total_photos,
+        "total_people": idx.total_people,
+        "total_ocr_photos": idx.total_ocr_photos,
+        "total_screenshots": idx.count_screenshots(),
+    }
+
+
+@app.post("/api/privacy/clear-faces")
+def api_privacy_clear_faces() -> dict[str, Any]:
+    idx = get_indexer()
+    _require_not_syncing(idx)
+    res = idx.clear_face_data()
+    return {**res, "total_people": idx.total_people}
 
 
 @app.post("/api/photos/{photo_id}/cutout")

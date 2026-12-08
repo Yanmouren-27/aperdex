@@ -1,0 +1,197 @@
+"""Tests for persona-driven overhaul: Collections, Screenshots/OCR, Person search, and Privacy."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import numpy as np
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import app.server as srv
+from app.indexer import PhotoIndexer
+
+
+class _StubEngine:
+    accel_mode = "cpu"
+    accel_label = "CPU"
+    active_device_name = "StubCPU"
+    device_pref = "auto"
+    npu_cores = 0
+    avg_image_ms = 5.0
+    dml_device_id = None
+
+    class _Telemetry:
+        def snapshot(self) -> dict[str, object]:
+            return {
+                "device_name": "StubCPU",
+                "app_context_active": False,
+                "app_npu_submissions": 0,
+                "total_device_submissions": 0,
+                "npu_memory_mb": 0.0,
+                "npu_driver_ok": False,
+            }
+
+    telemetry = _Telemetry()
+
+    def get_benchmark_state(self) -> dict[str, object]:
+        return {"running": False, "progress": 0.0, "processed": 0}
+
+    def get_device_options(self) -> list[dict[str, object]]:
+        return []
+
+    def close(self) -> None:
+        return None
+
+    def encode_image(self, pil_img: Image.Image) -> tuple[np.ndarray, float]:
+        arr = np.asarray(pil_img.resize((16, 16)), dtype=np.float32)
+        mean_rgb = arr.mean(axis=(0, 1))
+        vec = np.zeros(16, dtype=np.float32)
+        vec[0] = float(mean_rgb[0])
+        vec[1] = float(mean_rgb[1])
+        vec[2] = float(mean_rgb[2])
+        vec /= float(np.linalg.norm(vec) or 1.0)
+        return vec, 3.0
+
+    def encode_text(self, text: str) -> np.ndarray:
+        vec = np.zeros(16, dtype=np.float32)
+        vec[0] = 1.0
+        return vec
+
+
+def _make_image_bytes(
+    color: tuple[int, int, int], fmt: str = "JPEG", size: tuple[int, int] = (240, 160)
+) -> bytes:
+    rng = np.random.default_rng(7)
+    noise = rng.integers(-16, 17, size=(size[1], size[0], 3), dtype=np.int16)
+    base = np.array(color, dtype=np.int16).reshape(1, 1, 3)
+    arr = np.clip(base + noise, 0, 255).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _make_seeded_indexer(tmp_path: Path) -> tuple[PhotoIndexer, list[int]]:
+    album = tmp_path / "album"
+    album.mkdir()
+    (album / "DSC0001.JPG").write_bytes(_make_image_bytes((220, 80, 60), "JPEG"))
+    (album / "Screenshot_2026_05_01.png").write_bytes(_make_image_bytes((40, 110, 210), "PNG"))
+    (album / "receipt_hotel.jpg").write_bytes(_make_image_bytes((230, 225, 220), "JPEG"))
+
+    idx = PhotoIndexer(
+        db_path=tmp_path / "data" / "test.db",
+        thumbs_dir=tmp_path / "data" / "thumbs",
+        faces_dir=tmp_path / "data" / "faces",
+        video_thumbs_dir=tmp_path / "data" / "vthumbs",
+        engine=_StubEngine(),
+    )
+    idx.sync_folders([album])
+
+    # Seed OCR text on receipt_hotel.jpg and a face cluster on DSC0001.JPG
+    photos = idx.browse(limit=20)
+    by_name = {p["filename"]: p["id"] for p in photos}
+    receipt_id = by_name["receipt_hotel.jpg"]
+    camera_id = by_name["DSC0001.JPG"]
+    ss_id = by_name["Screenshot_2026_05_01.png"]
+
+    with idx._db_lock, idx._connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO photo_ocr (photo_id, mtime_ns, ocr_text) VALUES (?, 1, ?)",
+            (receipt_id, "北京希尔顿酒店 增值税电子普通发票 金额 880.00元 订单号 ORD-20260501"),
+        )
+        emb = np.ones(16, dtype=np.float32)
+        emb /= np.linalg.norm(emb)
+        conn.execute(
+            "INSERT INTO persons (id, name, cover_face_id, photo_count, rep_embedding) "
+            "VALUES (1, '测试人物', 101, 1, ?)",
+            (emb.tobytes(),),
+        )
+        conn.execute(
+            "INSERT INTO photo_faces "
+            "(id, photo_id, person_id, det_score, bbox_json, face_size_px, sharpness, embedding) "
+            "VALUES (101, ?, 1, 0.99, '[0,0,50,50]', 50.0, 100.0, ?)",
+            (camera_id, emb.tobytes()),
+        )
+        conn.commit()
+    (idx.faces_dir / "101.webp").write_bytes(b"RIFFfakewebp")
+    idx.reload_memory_index()
+    return idx, [camera_id, ss_id, receipt_id]
+
+
+def test_collections_screenshots_person_filter_and_privacy(tmp_path: Path, monkeypatch) -> None:
+    idx, (camera_id, ss_id, receipt_id) = _make_seeded_indexer(tmp_path)
+    stub = _StubEngine()
+    monkeypatch.setattr(srv, "get_indexer", lambda: idx)
+    monkeypatch.setattr(srv, "get_engine", lambda: stub)
+    monkeypatch.setattr(srv, "_engine", stub)
+    monkeypatch.setattr(srv, "_require_core_models", lambda: None)
+
+    client = TestClient(srv.app)
+
+    # 1. Status exposes total_screenshots and collections
+    st = client.get("/api/status").json()
+    assert st["total_photos"] == 3
+    assert st["total_screenshots"] == 2  # Screenshot PNG + OCR-rich receipt
+    assert st["total_collections"] == 0
+
+    # 2. asset_kind filtering separates real photos vs screenshots/docs
+    ss_res = client.get("/api/search", params={"asset_kind": "screenshots"}).json()
+    ss_ids = {p["id"] for p in ss_res["results"]}
+    assert ss_ids == {ss_id, receipt_id}
+    assert ss_res["total_in_scope"] == 2
+
+    ph_res = client.get("/api/search", params={"asset_kind": "photos"}).json()
+    ph_ids = {p["id"] for p in ph_res["results"]}
+    assert ph_ids == {camera_id}
+
+    # 3. Lightbox meta returns full OCR text and is_screenshot flag
+    meta = client.get(f"/api/photo/{receipt_id}/meta").json()
+    assert "ORD-20260501" in meta["ocr_text"]
+    assert meta["is_screenshot"] is True
+
+    # 4. Collections CRUD + collection_id filter in /api/search
+    created = client.post(
+        "/api/collections",
+        json={"name": "京都灵感板", "photo_ids": [camera_id, ss_id]},
+    ).json()
+    cid = created["collection"]["id"]
+    assert created["collection"]["photo_count"] == 2
+
+    col_search = client.get("/api/search", params={"collection_id": cid}).json()
+    assert {p["id"] for p in col_search["results"]} == {camera_id, ss_id}
+
+    renamed = client.patch(f"/api/collections/{cid}", json={"name": "东京建筑灵感"}).json()
+    assert renamed["collection"]["name"] == "东京建筑灵感"
+
+    added = client.post(f"/api/collections/{cid}/photos", json={"photo_ids": [receipt_id]}).json()
+    assert added["collection"]["photo_count"] == 3
+
+    removed = client.post(
+        f"/api/collections/{cid}/photos/remove", json={"photo_ids": [ss_id]}
+    ).json()
+    assert removed["collection"]["photo_count"] == 2
+
+    deleted = client.delete(f"/api/collections/{cid}").json()
+    assert deleted["deleted"] is True
+    assert client.get("/api/collections").json()["collections"] == []
+
+    # 5. Unified search person_id filter (browse + text search)
+    per_browse = client.get("/api/search", params={"person_id": 1}).json()
+    assert [p["id"] for p in per_browse["results"]] == [camera_id]
+
+    per_search = client.get("/api/search", params={"q": "海边", "person_id": 1}).json()
+    assert [p["id"] for p in per_search["results"]] == [camera_id]
+
+    # 6. Privacy summary & one-click clear-faces (photos untouched!)
+    priv = client.get("/api/privacy/summary").json()
+    assert priv["offline_only"] is True
+    assert priv["total_people"] == 1
+    assert priv["total_photos"] == 3
+
+    cleared = client.post("/api/privacy/clear-faces").json()
+    assert cleared["cleared_faces"] == 1
+    assert cleared["cleared_people"] == 1
+    assert cleared["total_people"] == 0
+    assert not (idx.faces_dir / "101.webp").exists()
+    assert idx.total_photos == 3

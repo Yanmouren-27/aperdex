@@ -32,6 +32,12 @@
 
   const state = {
     tab: "photos",
+    mediaScope: "all",
+    cleanupSubView: "similar",
+    activeCollectionId: null,
+    collectionsCache: [],
+    searchPerson: null,
+    videoMatchesCount: 0,
     query: "",
     folder: "",
     mode: "latest",
@@ -81,7 +87,15 @@
     graphView: { tx: 0, ty: 0, scale: 1 },
     graphController: null,
     foldersCache: [],
-    totals: { photos: 0, people: 0, videos: 0, similarGroups: 0, flaws: 0 },
+    totals: {
+      photos: 0,
+      people: 0,
+      videos: 0,
+      screenshots: 0,
+      collections: 0,
+      similarGroups: 0,
+      flaws: 0,
+    },
     devices: [],
     devicePref: "auto",
     switchingDevice: false,
@@ -93,6 +107,35 @@
       totalInScope: 0,
     },
   };
+
+  function isVideoMode() {
+    return state.tab === "photos" && state.mediaScope === "videos";
+  }
+
+  function isSimilarGroupsMode() {
+    return state.tab === "cleanup" && state.cleanupSubView === "similar";
+  }
+
+  function isFlawsMode() {
+    return state.tab === "cleanup" && state.cleanupSubView === "flaws";
+  }
+
+  function isCollectionsOverview() {
+    return state.tab === "collections" && !state.activeCollectionId;
+  }
+
+  function isPhotoSearchableView() {
+    return (
+      (state.tab === "photos" && state.mediaScope !== "videos") ||
+      state.tab === "screenshots" ||
+      (state.tab === "collections" && Boolean(state.activeCollectionId))
+    );
+  }
+
+  function getActiveCollection() {
+    if (!state.activeCollectionId) return null;
+    return (state.collectionsCache || []).find((c) => c.id === state.activeCollectionId) || null;
+  }
 
   let activeLoadToken = 0;
   let confirmCallback = null;
@@ -125,17 +168,69 @@
     indexText: document.getElementById("indexText"),
     indexFill: document.getElementById("indexFill"),
     modeNav: document.getElementById("modeNav"),
+    btnPrivacy: document.getElementById("btnPrivacy"),
+    privacyModal: document.getElementById("privacyModal"),
+    btnClosePrivacy: document.getElementById("btnClosePrivacy"),
+    privacyModeVal: document.getElementById("privacyModeVal"),
+    privacyDataDirVal: document.getElementById("privacyDataDirVal"),
+    privacyDbSizeVal: document.getElementById("privacyDbSizeVal"),
+    privacyFacesVal: document.getElementById("privacyFacesVal"),
+    btnClearFaces: document.getElementById("btnClearFaces"),
     tabCountPhotos: document.getElementById("tabCountPhotos"),
     tabCountPeople: document.getElementById("tabCountPeople"),
+    tabCountScreenshots: document.getElementById("tabCountScreenshots"),
+    tabCountCollections: document.getElementById("tabCountCollections"),
+    tabCountCleanup: document.getElementById("tabCountCleanup"),
     tabCountVideos: document.getElementById("tabCountVideos"),
     tabCountSimilar: document.getElementById("tabCountSimilar"),
     tabCountFlaws: document.getElementById("tabCountFlaws"),
     searchHero: document.getElementById("searchHero"),
     searchForm: document.getElementById("searchForm"),
     searchInput: document.getElementById("searchInput"),
+    searchPersonChip: document.getElementById("searchPersonChip"),
+    searchPersonAvatar: document.getElementById("searchPersonAvatar"),
+    searchPersonName: document.getElementById("searchPersonName"),
+    btnClearSearchPerson: document.getElementById("btnClearSearchPerson"),
+    searchPopover: document.getElementById("searchPopover"),
+    searchPeopleRow: document.getElementById("searchPeopleRow"),
+    searchVideoHint: document.getElementById("searchVideoHint"),
+    searchVideoHintText: document.getElementById("searchVideoHintText"),
+    btnViewVideoMatches: document.getElementById("btnViewVideoMatches"),
     shortcutHint: document.getElementById("shortcutHint"),
     btnClearSearch: document.getElementById("btnClearSearch"),
     quickChips: document.getElementById("quickChips"),
+    collectionBar: document.getElementById("collectionBar"),
+    collectionRenameInput: document.getElementById("collectionRenameInput"),
+    btnSaveCollectionName: document.getElementById("btnSaveCollectionName"),
+    collectionBarSub: document.getElementById("collectionBarSub"),
+    btnDeleteCollection: document.getElementById("btnDeleteCollection"),
+    btnExitCollection: document.getElementById("btnExitCollection"),
+    cleanupToolbar: document.getElementById("cleanupToolbar"),
+    btnCleanupSimilar: document.getElementById("btnCleanupSimilar"),
+    btnCleanupFlaws: document.getElementById("btnCleanupFlaws"),
+    collectionsToolbar: document.getElementById("collectionsToolbar"),
+    btnNewCollection: document.getElementById("btnNewCollection"),
+    collectionsGrid: document.getElementById("collectionsGrid"),
+    ocrPackBanner: document.getElementById("ocrPackBanner"),
+    btnOpenOcrPack: document.getElementById("btnOpenOcrPack"),
+    mediaScopeGroup: document.getElementById("mediaScopeGroup"),
+    btnScopeAll: document.getElementById("btnScopeAll"),
+    btnScopePhotos: document.getElementById("btnScopePhotos"),
+    btnScopeVideos: document.getElementById("btnScopeVideos"),
+    btnSaveAsCollection: document.getElementById("btnSaveAsCollection"),
+    btnBatchCollection: document.getElementById("btnBatchCollection"),
+    btnBatchRemoveFromCollection: document.getElementById("btnBatchRemoveFromCollection"),
+    lbOcrBlock: document.getElementById("lbOcrBlock"),
+    lbOcrText: document.getElementById("lbOcrText"),
+    btnLbCopyOcr: document.getElementById("btnLbCopyOcr"),
+    btnLbCollection: document.getElementById("btnLbCollection"),
+    collectionPickerModal: document.getElementById("collectionPickerModal"),
+    collectionPickerTitle: document.getElementById("collectionPickerTitle"),
+    collectionPickerSub: document.getElementById("collectionPickerSub"),
+    btnCloseCollectionPicker: document.getElementById("btnCloseCollectionPicker"),
+    newCollectionNameInput: document.getElementById("newCollectionNameInput"),
+    btnCreateCollectionConfirm: document.getElementById("btnCreateCollectionConfirm"),
+    collectionPickerList: document.getElementById("collectionPickerList"),
     similarBar: document.getElementById("similarBar"),
     similarAnchorThumb: document.getElementById("similarAnchorThumb"),
     similarTitle: document.getElementById("similarTitle"),
@@ -402,8 +497,13 @@
 
   function renderQuickChips() {
     const lang = i18n.getLang();
-    const map = state.tab === "videos" ? i18n.VIDEO_CHIPS : i18n.PHOTO_CHIPS;
-    const list = map[lang] || (state.tab === "videos" ? VIDEO_CHIPS : PHOTO_CHIPS);
+    let map = i18n.PHOTO_CHIPS;
+    if (isVideoMode()) {
+      map = i18n.VIDEO_CHIPS;
+    } else if (state.tab === "screenshots" && i18n.SCREENSHOT_CHIPS) {
+      map = i18n.SCREENSHOT_CHIPS;
+    }
+    const list = map[lang] || (isVideoMode() ? VIDEO_CHIPS : PHOTO_CHIPS);
     const frag = document.createDocumentFragment();
     for (const label of list) {
       const btn = document.createElement("button");
@@ -414,6 +514,172 @@
       frag.appendChild(btn);
     }
     el.quickChips.replaceChildren(frag);
+  }
+
+  function extractQueryTokens(queryStr) {
+    const raw = String(queryStr || "").trim();
+    if (!raw) return [];
+    const parts = raw
+      .split(/[\s,，。；;、|/]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 || /[\u4e00-\u9fff]/.test(s));
+    return Array.from(new Set(parts)).slice(0, 6);
+  }
+
+  function appendHighlightedText(container, text, tokens) {
+    container.replaceChildren();
+    if (!text) return;
+    if (!tokens || tokens.length === 0) {
+      container.textContent = text;
+      return;
+    }
+    const escaped = tokens
+      .map((tk) => tk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .filter(Boolean);
+    if (!escaped.length) {
+      container.textContent = text;
+      return;
+    }
+    const re = new RegExp(`(${escaped.join("|")})`, "gi");
+    const chunks = text.split(re);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (!chunk) continue;
+      if (i % 2 === 1) {
+        const mk = document.createElement("mark");
+        mk.textContent = chunk;
+        frag.appendChild(mk);
+      } else {
+        frag.appendChild(document.createTextNode(chunk));
+      }
+    }
+    container.appendChild(frag);
+  }
+
+  function buildOcrCardSnippet(ocrText, queryStr) {
+    const text = String(ocrText || "").replace(/\s+/g, " ").trim();
+    if (!text || !queryStr) return null;
+    const tokens = extractQueryTokens(queryStr);
+    if (!tokens.length) return null;
+    const low = text.toLowerCase();
+    let bestIdx = -1;
+    for (const tk of tokens) {
+      const pos = low.indexOf(tk.toLowerCase());
+      if (pos !== -1 && (bestIdx === -1 || pos < bestIdx)) {
+        bestIdx = pos;
+      }
+    }
+    if (bestIdx === -1) return null;
+    const start = Math.max(0, bestIdx - 14);
+    const end = Math.min(text.length, bestIdx + 54);
+    const snippet = `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+    const pill = document.createElement("div");
+    pill.className = "card-ocr-snippet";
+    appendHighlightedText(pill, snippet, tokens);
+    return pill;
+  }
+
+  function renderLightboxOcrText(ocrText, queryStr = "") {
+    if (!el.lbOcrBlock || !el.lbOcrText) return;
+    const clean = String(ocrText || "").trim();
+    if (!clean) {
+      el.lbOcrBlock.classList.add("hidden");
+      el.lbOcrBlock.dataset.rawText = "";
+      el.lbOcrText.replaceChildren();
+      return;
+    }
+    el.lbOcrBlock.dataset.rawText = clean;
+    appendHighlightedText(el.lbOcrText, clean, extractQueryTokens(queryStr));
+    el.lbOcrBlock.classList.remove("hidden");
+  }
+
+  function updateSearchPersonChipUI() {
+    if (!el.searchPersonChip) return;
+    const sp = state.searchPerson;
+    const canUse = Boolean(sp) && isPhotoSearchableView();
+    el.searchPersonChip.classList.toggle("hidden", !canUse);
+    if (canUse) {
+      el.searchPersonAvatar.src = `/api/face/${sp.cover_face_id}`;
+      el.searchPersonAvatar.alt = sp.display_name;
+      el.searchPersonName.textContent = sp.display_name;
+    }
+  }
+
+  function renderSearchPeopleRow() {
+    if (!el.searchPeopleRow) return;
+    const people = state.peopleCache || [];
+    if (!isPhotoSearchableView() || people.length === 0) {
+      el.searchPeopleRow.classList.add("hidden");
+      el.searchPeopleRow.replaceChildren();
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const per of people.slice(0, 8)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isAct = Boolean(state.searchPerson && state.searchPerson.id === per.id);
+      btn.className = `search-person-opt ${isAct ? "active" : ""}`;
+      const av = document.createElement("img");
+      av.src = `/api/face/${per.cover_face_id}`;
+      av.alt = per.display_name;
+      const nm = document.createElement("span");
+      nm.textContent = per.display_name;
+      btn.append(av, nm);
+      btn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        state.searchPerson = isAct ? null : per;
+        state.similarId = null;
+        updateSearchPersonChipUI();
+        renderSearchPeopleRow();
+        el.searchInput.blur();
+        refreshView();
+      });
+      frag.appendChild(btn);
+    }
+    el.searchPeopleRow.replaceChildren(frag);
+    el.searchPeopleRow.classList.remove("hidden");
+  }
+
+  let peopleFetchInFlight = false;
+  async function ensurePeopleForSearch() {
+    if (state.peopleCache.length > 0 || peopleFetchInFlight || state.totals.people === 0) {
+      renderSearchPeopleRow();
+      return;
+    }
+    peopleFetchInFlight = true;
+    try {
+      const data = await apiJson("/api/people");
+      state.peopleCache = data.people || [];
+      renderSearchPeopleRow();
+    } catch {
+      // Ignore silent preload failure.
+    } finally {
+      peopleFetchInFlight = false;
+    }
+  }
+
+  function updateSaveAsCollectionBtn() {
+    if (!el.btnSaveAsCollection) return;
+    const hasCriteria = Boolean(
+      state.query ||
+      state.searchPerson ||
+      state.activeColor ||
+      state.activeTag ||
+      state.activeLocation ||
+      state.favoritesOnly ||
+      state.orientation ||
+      state.fileKind ||
+      state.timeRange ||
+      state.activeYm ||
+      state.cullFilter
+    );
+    const show =
+      (state.tab === "photos" && state.mediaScope !== "videos" || state.tab === "screenshots") &&
+      !state.similarId &&
+      hasCriteria &&
+      state.items.length > 0;
+    el.btnSaveAsCollection.classList.toggle("hidden", !show);
   }
 
   function captureImgThumbDataUrl(imgEl) {
@@ -484,7 +750,7 @@
   function renderLocationPills() {
     if (!el.locationPills) return;
     const locs = state.locationsCache || [];
-    if (locs.length === 0 || state.tab !== "photos") {
+    if (locs.length === 0 || !isPhotoSearchableView()) {
       el.locationPills.classList.add("hidden");
       el.locationPills.replaceChildren();
       return;
@@ -518,7 +784,7 @@
   function renderTagPills() {
     if (!el.tagPills) return;
     const tags = state.tagsCache || [];
-    if (tags.length === 0 || state.tab !== "photos") {
+    if (tags.length === 0 || !isPhotoSearchableView()) {
       el.tagPills.classList.add("hidden");
       el.tagPills.replaceChildren();
       return;
@@ -547,7 +813,7 @@
   }
 
   function getAllVisibleSelectablePhotos() {
-    if (state.tab === "similar") {
+    if (isSimilarGroupsMode()) {
       const flat = [];
       for (const grp of state.similarGroups || []) {
         for (const ph of grp.photos || []) flat.push(ph);
@@ -591,7 +857,8 @@
     if (!el.batchActionBar) return;
     const showBatch =
       state.selectMode &&
-      state.tab !== "videos" &&
+      !isVideoMode() &&
+      !isCollectionsOverview() &&
       !(state.tab === "people" && !state.personId && !state.coPair);
     el.batchActionBar.classList.toggle("hidden", !showBatch);
     const cnt = state.selectedPhotoIds.length;
@@ -600,6 +867,12 @@
     el.btnBatchFav.textContent = i18n.t(
       areAllSelectedFavorited() ? "btnBatchUnfav" : "btnBatchFav"
     );
+    if (el.btnBatchCollection) el.btnBatchCollection.disabled = cnt === 0;
+    if (el.btnBatchRemoveFromCollection) {
+      const inCol = state.tab === "collections" && Boolean(state.activeCollectionId);
+      el.btnBatchRemoveFromCollection.classList.toggle("hidden", !inCol);
+      el.btnBatchRemoveFromCollection.disabled = cnt === 0;
+    }
     el.btnBatchTag.disabled = cnt === 0;
     el.btnBatchExport.disabled = cnt === 0;
     el.btnBatchTrash.disabled = cnt === 0;
@@ -656,8 +929,12 @@
   }
 
   function renderAlbums() {
-    const isVideoTab = state.tab === "videos";
-    const totalScope = isVideoTab ? state.totals.videos : state.totals.photos;
+    const isVideoTab = isVideoMode();
+    const totalScope = isVideoTab
+      ? state.totals.videos
+      : state.tab === "screenshots"
+        ? state.totals.screenshots
+        : state.totals.photos;
     const allLabel = i18n.t(isVideoTab ? "allVideos" : "allPhotos");
 
     const fragment = document.createDocumentFragment();
@@ -722,46 +999,85 @@
 
     const isPeopleOverview = state.tab === "people" && !state.personId && !state.coPair;
     const isPeopleGraph = isPeopleOverview && state.peopleSubView === "graph";
-    const isSimilarGroups = state.tab === "similar";
-    const isFlaws = state.tab === "flaws";
+    const isCleanup = state.tab === "cleanup";
+    const isSimilarGroups = isSimilarGroupsMode();
+    const isFlaws = isFlawsMode();
+    const isColOverview = isCollectionsOverview();
+    const isColDetail = state.tab === "collections" && Boolean(state.activeCollectionId);
+    const isVideo = isVideoMode();
+    const isScreenshots = state.tab === "screenshots";
+    const isPhotoSearch = isPhotoSearchableView();
+
     const showSearch =
       state.tab === "photos" ||
-      state.tab === "videos" ||
+      isScreenshots ||
+      isColDetail ||
       (state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair)));
-    const showPhotoFilters = state.tab === "photos" && !state.similarId;
+    const showPhotoFilters = isPhotoSearch && !state.similarId;
+
     el.btnToggleFilters?.classList.toggle("hidden", !showPhotoFilters);
     el.filterBar?.classList.toggle("hidden", !(showPhotoFilters && state.filtersOpen));
     if (el.btnToggleFilters) {
-      el.btnToggleFilters.setAttribute("aria-expanded", showPhotoFilters && state.filtersOpen ? "true" : "false");
+      el.btnToggleFilters.setAttribute(
+        "aria-expanded",
+        showPhotoFilters && state.filtersOpen ? "true" : "false"
+      );
     }
     if (!showPhotoFilters) {
       el.timelineRail?.classList.add("hidden");
     }
 
     el.searchHero.classList.toggle("hidden", !showSearch);
-    el.quickChips.classList.toggle(
+    el.searchPopover?.classList.toggle(
       "hidden",
       state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair))
     );
     el.searchForm.classList.toggle("hidden", Boolean(state.coPair));
+    if (!isPhotoSearch || !state.query) {
+      el.searchVideoHint?.classList.add("hidden");
+    }
+
+    el.cleanupToolbar?.classList.toggle("hidden", !isCleanup);
+    if (isCleanup) {
+      el.btnCleanupSimilar?.classList.toggle("active", isSimilarGroups);
+      el.btnCleanupFlaws?.classList.toggle("active", isFlaws);
+    }
+
+    el.collectionsToolbar?.classList.toggle("hidden", !isColOverview);
+    el.collectionsGrid?.classList.toggle("hidden", !isColOverview);
+    el.collectionBar?.classList.toggle("hidden", !isColDetail);
+
+    const ocrPack = (state.packsCache || []).find((pk) => pk.id === "ocr");
+    const showOcrBanner = isScreenshots && ocrPack && !ocrPack.installed;
+    el.ocrPackBanner?.classList.toggle("hidden", !showOcrBanner);
+
     el.flawBar.classList.toggle("hidden", !isFlaws);
     el.peopleToolbar.classList.toggle("hidden", !isPeopleOverview);
-    el.controlsBar.classList.toggle("hidden", isPeopleOverview);
+    el.controlsBar.classList.toggle("hidden", isPeopleOverview || isColOverview);
+
+    el.mediaScopeGroup?.classList.toggle("hidden", state.tab !== "photos" || Boolean(state.similarId));
+    if (el.mediaScopeGroup) {
+      el.btnScopeAll?.classList.toggle("active", state.mediaScope === "all");
+      el.btnScopePhotos?.classList.toggle("active", state.mediaScope === "photos");
+      el.btnScopeVideos?.classList.toggle("active", state.mediaScope === "videos");
+    }
+
+    el.albumPills?.classList.toggle("hidden", isColDetail);
     el.aspectGroup.classList.toggle("hidden", isSimilarGroups);
     el.densityGroup.classList.toggle("hidden", isSimilarGroups);
     const showFoldToggle =
-      state.tab === "photos" || (state.tab === "people" && Boolean(state.personId));
+      isPhotoSearch || (state.tab === "people" && Boolean(state.personId));
     el.btnFoldSimilar.classList.toggle("hidden", !showFoldToggle || Boolean(state.similarId));
     el.btnFoldSimilar.classList.toggle("active", state.foldSimilar);
     el.btnFoldSimilar.setAttribute("aria-pressed", state.foldSimilar ? "true" : "false");
 
-    const showCurationTools = state.tab === "photos" && !state.similarId;
+    const showCurationTools = isPhotoSearch && !state.similarId;
     if (el.btnFilterFavs) {
       el.btnFilterFavs.classList.toggle("hidden", !showCurationTools);
       el.btnFilterFavs.classList.toggle("active", state.favoritesOnly);
       el.btnFilterFavs.setAttribute("aria-pressed", state.favoritesOnly ? "true" : "false");
     }
-    const canMultiSelect = state.tab !== "videos" && !isPeopleOverview;
+    const canMultiSelect = !isVideo && !isPeopleOverview && !isColOverview;
     if (el.btnSelectMode) {
       el.btnSelectMode.classList.toggle("hidden", !canMultiSelect);
       el.btnSelectMode.classList.toggle("active", state.selectMode);
@@ -771,7 +1087,10 @@
       );
     }
 
-    el.btnShuffle.classList.toggle("hidden", state.tab !== "photos" || Boolean(state.query) || Boolean(state.similarId));
+    el.btnShuffle.classList.toggle(
+      "hidden",
+      state.tab !== "photos" || isVideo || Boolean(state.query) || Boolean(state.similarId)
+    );
 
     if (!isPeopleOverview) {
       el.similarPeopleWrap.classList.add("hidden");
@@ -802,19 +1121,30 @@
     if (!isSimilarGroups) {
       el.similarGroupsList.classList.add("hidden");
     }
+    if (isColOverview) {
+      el.gallery.classList.add("hidden");
+    }
 
-    if (state.tab === "videos") {
+    if (isVideo) {
       el.searchInput.placeholder = i18n.t("searchPlaceholderVideo");
+    } else if (isScreenshots) {
+      el.searchInput.placeholder = i18n.t("searchPlaceholderScreenshot");
+    } else if (isColDetail) {
+      el.searchInput.placeholder = i18n.t("searchPlaceholderCollection");
     } else if (state.tab === "people" && state.personId) {
       el.searchInput.placeholder = i18n.t("searchPlaceholderPerson");
     } else {
       el.searchInput.placeholder = i18n.t("searchPlaceholderPhoto");
     }
 
+    updateSearchPersonChipUI();
+    renderSearchPeopleRow();
     renderQuickChips();
     renderAlbums();
+    renderLocationPills();
     renderTagPills();
     updateBatchBarUI();
+    updateSaveAsCollectionBtn();
   }
 
   function syncSimilarPeopleVisibility() {
@@ -1976,7 +2306,7 @@
           ? `▶ ${formatDuration(p.best_timestamp_sec)} / ${formatDuration(p.duration_sec)}`
           : `▶ ${formatDuration(p.duration_sec)}`;
       card.appendChild(vbadge);
-    } else if (p.flaw && state.tab === "flaws") {
+    } else if (p.flaw && isFlawsMode()) {
       const fbadge = document.createElement("span");
       fbadge.className = "flaw-badge";
       fbadge.textContent = p.flaw.detail_label;
@@ -1988,6 +2318,13 @@
       badge.className = "match-badge";
       badge.textContent = i18n.t("cardMatchBadge", { pct: p.match_pct });
       card.appendChild(badge);
+    }
+
+    if (!isVideos && !isGroupCard && state.query && p.ocr_text) {
+      const ocrSnippet = buildOcrCardSnippet(p.ocr_text, state.query);
+      if (ocrSnippet) {
+        card.appendChild(ocrSnippet);
+      }
     }
 
     if (!isVideos) {
@@ -2023,7 +2360,7 @@
     const btns = document.createElement("div");
     btns.className = "card-btns";
 
-    if (state.tab === "flaws" && !isVideos) {
+    if (isFlawsMode() && !isVideos) {
       const keepBtn = document.createElement("button");
       keepBtn.type = "button";
       keepBtn.className = "card-action";
@@ -2124,13 +2461,14 @@
     el.peopleGrid.classList.add("hidden");
     el.peopleGraphWrap.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
+    el.collectionsGrid?.classList.add("hidden");
     el.emptyState.classList.toggle("hidden", state.items.length > 0);
     el.gallery.classList.toggle("hidden", state.items.length === 0);
 
     if (state.items.length === 0) {
       el.emptyState.dataset.view = "gallery";
       setEmptyAction("reset", "btnEmptyReset");
-      if (state.tab === "flaws") {
+      if (isFlawsMode()) {
         el.emptyTitle.textContent = i18n.t("emptyNoFlawsTitle");
         el.emptyDesc.textContent = i18n.t("emptyNoFlawsDesc");
       } else if (isVideos) {
@@ -2138,6 +2476,9 @@
           state.query ? "emptyNoVideosQueryTitle" : "emptyNoVideosTitle"
         );
         el.emptyDesc.textContent = i18n.t("emptyNoVideosDesc");
+      } else if (state.tab === "screenshots" && !state.query) {
+        el.emptyTitle.textContent = i18n.t("emptyScreenshotsTitle");
+        el.emptyDesc.textContent = i18n.t("emptyScreenshotsDesc");
       } else if (
         state.totals.photos === 0 &&
         !state.query &&
@@ -2157,6 +2498,7 @@
         el.emptyDesc.textContent = i18n.t("emptyNoPhotosDesc");
       }
       el.gallery.replaceChildren();
+      updateSaveAsCollectionBtn();
       return;
     }
 
@@ -2169,6 +2511,77 @@
     } else {
       el.gallery.replaceChildren(fragment);
     }
+    updateSaveAsCollectionBtn();
+  }
+
+  function renderCollectionsGrid(collections) {
+    if (!el.collectionsGrid) return;
+    el.gallery.classList.add("hidden");
+    el.peopleGrid.classList.add("hidden");
+    el.peopleGraphWrap.classList.add("hidden");
+    el.similarGroupsList.classList.add("hidden");
+
+    const list = Array.isArray(collections) ? collections : [];
+    el.emptyState.classList.toggle("hidden", list.length > 0);
+    el.collectionsGrid.classList.toggle("hidden", list.length === 0);
+
+    if (list.length === 0) {
+      el.emptyState.dataset.view = "collections";
+      setEmptyAction("newCollection", "btnNewCollection");
+      el.emptyTitle.textContent = i18n.t("emptyCollectionsTitle");
+      el.emptyDesc.textContent = i18n.t("emptyCollectionsDesc");
+      el.collectionsGrid.replaceChildren();
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const col of list) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "collection-card";
+      card.dataset.collectionId = String(col.id);
+
+      const covers = Array.isArray(col.cover_photo_ids) ? col.cover_photo_ids : [];
+      const mosaic = document.createElement("div");
+      mosaic.className = `collection-mosaic ${covers.length === 1 ? "is-single" : ""}`;
+      if (covers.length === 0) {
+        const emp = document.createElement("div");
+        emp.className = "collection-mosaic-empty";
+        emp.textContent = i18n.t("collectionPhotoCount", { n: 0 });
+        mosaic.appendChild(emp);
+      } else {
+        const slots = covers.length === 1 ? 1 : 4;
+        for (let i = 0; i < slots; i += 1) {
+          const cell = document.createElement("div");
+          cell.className = "collection-mosaic-cell";
+          const pid = covers[i];
+          if (pid) {
+            const im = document.createElement("img");
+            im.loading = "lazy";
+            im.decoding = "async";
+            im.src = `/api/photo/${pid}?thumb=1`;
+            im.alt = col.name;
+            cell.appendChild(im);
+          }
+          mosaic.appendChild(cell);
+        }
+      }
+
+      const body = document.createElement("div");
+      body.className = "collection-card-body";
+      const title = document.createElement("span");
+      title.className = "collection-card-title";
+      title.textContent = col.name;
+      const cnt = document.createElement("span");
+      cnt.className = "collection-card-count";
+      cnt.textContent = i18n.t("collectionPhotoCount", { n: formatNumber(col.photo_count || 0) });
+      body.append(title, cnt);
+
+      card.append(mosaic, body);
+      card.addEventListener("click", () => openCollection(col.id));
+      frag.appendChild(card);
+    }
+    el.collectionsGrid.replaceChildren(frag);
   }
 
   function renderSimilarGroups(groups, append = false) {
@@ -2285,18 +2698,18 @@
 
   function updateSentinelUI() {
     const supportsScroll =
-      (state.tab === "photos" && !state.similarId && state.mode !== "random") ||
+      (isPhotoSearchableView() && !state.similarId && state.mode !== "random") ||
       (state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair))) ||
-      state.tab === "videos" ||
-      state.tab === "flaws" ||
-      state.tab === "similar";
+      isVideoMode() ||
+      isFlawsMode() ||
+      isSimilarGroupsMode();
 
     if (!supportsScroll || viewFailure) {
       el.loadMoreSentinel.classList.add("hidden");
       return;
     }
 
-    const curCount = state.tab === "similar" ? state.similarGroups.length : state.items.length;
+    const curCount = isSimilarGroupsMode() ? state.similarGroups.length : state.items.length;
     if (curCount === 0) {
       el.loadMoreSentinel.classList.add("hidden");
       return;
@@ -2315,20 +2728,20 @@
   function updateResultStatsText(elapsedMs = null) {
     const elapsed = elapsedMs != null ? i18n.t("statsElapsed", { ms: elapsedMs }) : "";
     const totalFmt = formatNumber(state.pagination.totalInScope);
-    if (state.tab === "similar") {
+    if (isSimilarGroupsMode()) {
       el.resultStats.textContent = i18n.t("statsSimilar", {
         shown: state.similarGroups.length,
         total: totalFmt,
       });
       return;
     }
-    if (state.tab === "videos") {
+    if (isVideoMode()) {
       el.resultStats.textContent = state.query
         ? i18n.t("statsVideoQuery", { shown: state.items.length, elapsed })
         : i18n.t("statsVideoBrowse", { shown: state.items.length, total: totalFmt });
       return;
     }
-    if (state.tab === "flaws") {
+    if (isFlawsMode()) {
       el.resultStats.textContent = i18n.t("statsFlaws", {
         shown: state.items.length,
         total: totalFmt,
@@ -2480,7 +2893,21 @@
         return;
       }
 
-      if (state.tab === "videos") {
+      if (isCollectionsOverview()) {
+        const cData = await apiJson("/api/collections");
+        if (token !== activeLoadToken) return;
+        state.collectionsCache = cData.collections || [];
+        state.totals.collections = state.collectionsCache.length;
+        if (el.tabCountCollections) {
+          el.tabCountCollections.textContent = formatNumber(state.totals.collections);
+        }
+        renderCollectionsGrid(state.collectionsCache);
+        state.pagination.hasMore = false;
+        state.pagination.loading = false;
+        return;
+      }
+
+      if (isVideoMode()) {
         const limit = 40;
         const params = new URLSearchParams({
           q: state.query,
@@ -2498,7 +2925,7 @@
         return;
       }
 
-      if (state.tab === "similar") {
+      if (isSimilarGroupsMode()) {
         const limit = 15;
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
         if (state.folder) params.set("folder", state.folder);
@@ -2512,7 +2939,7 @@
         return;
       }
 
-      if (state.tab === "flaws") {
+      if (isFlawsMode()) {
         const limit = 60;
         const params = new URLSearchParams({
           kind: state.flawKind,
@@ -2539,7 +2966,7 @@
         return;
       }
 
-      // Default: photos tab
+      // Default: photos / screenshots / collection detail
       if (state.similarId) {
         el.similarBar.classList.remove("hidden");
         const params = new URLSearchParams({ limit: "48" });
@@ -2553,6 +2980,14 @@
         return;
       }
 
+      const activeCol = state.tab === "collections" ? getActiveCollection() : null;
+      if (state.tab === "collections" && state.activeCollectionId && activeCol) {
+        el.collectionBar?.classList.remove("hidden");
+        if (!append && el.collectionRenameInput) {
+          el.collectionRenameInput.value = activeCol.name || "";
+        }
+      }
+
       const limit = 60;
       const params = new URLSearchParams({
         q: state.query,
@@ -2560,7 +2995,7 @@
         limit: String(limit),
         offset: String(offset),
       });
-      if (state.folder) params.set("folder", state.folder);
+      if (state.folder && state.tab !== "collections") params.set("folder", state.folder);
       if (state.foldSimilar) params.set("fold_similar", "1");
       if (state.favoritesOnly) params.set("favorites_only", "1");
       if (state.activeTag) params.set("tag", state.activeTag);
@@ -2569,6 +3004,26 @@
       if (state.fileKind) params.set("file_kind", state.fileKind);
       if (state.cullFilter) params.set("cull", state.cullFilter);
       if (state.activeColor) params.set("color", state.activeColor);
+      if (state.tab === "screenshots") {
+        params.set("asset_kind", "screenshots");
+      } else if (state.tab === "photos" && state.mediaScope === "photos") {
+        params.set("asset_kind", "photos");
+      }
+      if (state.tab === "collections" && state.activeCollectionId) {
+        params.set("collection_id", String(state.activeCollectionId));
+      }
+      if (state.searchPerson && isPhotoSearchableView()) {
+        params.set("person_id", String(state.searchPerson.id));
+      }
+      if (
+        state.tab === "photos" &&
+        state.mediaScope !== "videos" &&
+        state.query &&
+        offset === 0 &&
+        !state.searchPerson
+      ) {
+        params.set("include_videos", "1");
+      }
       if (state.activeYm) {
         params.set("ym", state.activeYm);
       } else if (state.timeRange) {
@@ -2589,6 +3044,22 @@
       state.pagination.offset = offset + (data.results || []).length;
       state.pagination.hasMore = Boolean(data.has_more);
       state.pagination.totalInScope = Number(data.total_in_scope || 0);
+      if (state.tab === "collections" && state.activeCollectionId && el.collectionBarSub) {
+        el.collectionBarSub.textContent = i18n.t("collectionPhotoCount", {
+          n: formatNumber(data.total_in_scope || 0),
+        });
+      }
+      if (!append) {
+        const vCnt = Number(data.video_matches_count || 0);
+        state.videoMatchesCount = vCnt;
+        if (el.searchVideoHint && el.searchVideoHintText) {
+          const showVHint = state.tab === "photos" && state.mediaScope !== "videos" && Boolean(state.query) && vCnt > 0;
+          el.searchVideoHint.classList.toggle("hidden", !showVHint);
+          if (showVHint) {
+            el.searchVideoHintText.textContent = i18n.t("searchVideoMatchesFmt", { n: vCnt });
+          }
+        }
+      }
       updateResultStatsText(data.elapsed_ms);
       if (!append) void refreshTimelineRail();
     } catch (err) {
@@ -2618,6 +3089,12 @@
         el.searchInput.value = "";
         clearSelectedPhotos();
         refreshView();
+      } else if (nextTab === "collections" && state.activeCollectionId) {
+        state.activeCollectionId = null;
+        state.query = "";
+        el.searchInput.value = "";
+        clearSelectedPhotos();
+        refreshView();
       }
       return;
     }
@@ -2628,14 +3105,22 @@
       state.coPair = null;
       state.similarPeopleOpen = false;
     }
-    if (nextTab === "videos" && state.folder) {
-      const folderRow = state.foldersCache.find((f) => f.folder === state.folder);
-      if (!folderRow || Number(folderRow.video_count || 0) === 0) {
-        state.folder = "";
-      }
+    if (nextTab !== "collections") {
+      state.activeCollectionId = null;
     }
     state.tab = nextTab;
     refreshView();
+  }
+
+  function openCollection(collectionId) {
+    state.tab = "collections";
+    state.activeCollectionId = collectionId;
+    state.similarId = null;
+    state.query = "";
+    el.searchInput.value = "";
+    clearSelectedPhotos();
+    refreshView();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function selectPerson(personId) {
@@ -2942,9 +3427,11 @@
       el.btnLbSimilar.classList.add("hidden");
       el.btnLbDismissFlaw.classList.add("hidden");
       el.btnLbFavorite?.classList.add("hidden");
+      el.btnLbCollection?.classList.add("hidden");
       el.btnLbTrash?.classList.add("hidden");
       el.lbCullBlock?.classList.add("hidden");
       el.lbPaletteStrip?.classList.add("hidden");
+      el.lbOcrBlock?.classList.add("hidden");
       el.btnLbCutout?.classList.add("hidden");
       el.btnLbCutoutSave?.classList.add("hidden");
       el.lbTagsBlock?.classList.add("hidden");
@@ -2972,6 +3459,7 @@
       el.lbDurationRow.classList.add("hidden");
       el.lbCullBlock?.classList.remove("hidden");
       el.btnLbCutout?.classList.remove("hidden");
+      el.btnLbCollection?.classList.remove("hidden");
       el.btnLbSimilar.classList.remove("hidden");
       showLightboxPhoto(item, token);
       renderStackStrip(item.similar_stack_items || [], item.id, token);
@@ -3638,9 +4126,14 @@
         photos: Number(s.total_photos || 0),
         people: Number(s.total_people || 0),
         videos: Number(s.total_videos || 0),
+        screenshots: Number(s.total_screenshots || 0),
+        collections: Number(s.total_collections || 0),
         similarGroups: Number(s.total_similar_groups || 0),
         flaws: Number(s.total_flaws || 0),
       };
+      if (Array.isArray(s.collections)) {
+        state.collectionsCache = s.collections;
+      }
       state.totalFavorites = Number(s.total_favorites || 0);
       if (s.rejected_summary) {
         state.rejectedSummary = s.rejected_summary;
@@ -3673,9 +4166,20 @@
       }
       el.tabCountPhotos.textContent = formatNumber(state.totals.photos);
       el.tabCountPeople.textContent = formatNumber(state.totals.people);
-      el.tabCountVideos.textContent = formatNumber(state.totals.videos);
-      el.tabCountSimilar.textContent = formatNumber(state.totals.similarGroups);
-      el.tabCountFlaws.textContent = formatNumber(state.totals.flaws);
+      if (el.tabCountScreenshots) {
+        el.tabCountScreenshots.textContent = formatNumber(state.totals.screenshots);
+      }
+      if (el.tabCountCollections) {
+        el.tabCountCollections.textContent = formatNumber(state.totals.collections);
+      }
+      if (el.tabCountCleanup) {
+        el.tabCountCleanup.textContent = formatNumber(
+          state.totals.similarGroups + state.totals.flaws
+        );
+      }
+      if (el.tabCountVideos) el.tabCountVideos.textContent = formatNumber(state.totals.videos);
+      if (el.tabCountSimilar) el.tabCountSimilar.textContent = formatNumber(state.totals.similarGroups);
+      if (el.tabCountFlaws) el.tabCountFlaws.textContent = formatNumber(state.totals.flaws);
 
       state.foldersCache = s.folders || [];
       renderAlbums();
@@ -3978,6 +4482,112 @@
       el.btnClearSearch.classList.toggle("hidden", !val && !state.similarId);
       el.shortcutHint.classList.toggle("hidden", Boolean(el.searchInput.value));
     });
+    el.searchInput.addEventListener("focus", () => {
+      void ensurePeopleForSearch();
+    });
+    el.btnClearSearchPerson?.addEventListener("click", () => {
+      state.searchPerson = null;
+      updateSearchPersonChipUI();
+      renderSearchPeopleRow();
+      refreshView();
+    });
+    el.btnViewVideoMatches?.addEventListener("click", () => {
+      state.tab = "photos";
+      state.mediaScope = "videos";
+      el.searchVideoHint?.classList.add("hidden");
+      refreshView();
+    });
+
+    el.mediaScopeGroup?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".seg-btn[data-scope]");
+      if (!btn) return;
+      const nextScope = btn.dataset.scope || "all";
+      if (nextScope === state.mediaScope) return;
+      state.mediaScope = nextScope;
+      if (nextScope === "videos" && state.folder) {
+        const folderRow = state.foldersCache.find((f) => f.folder === state.folder);
+        if (!folderRow || Number(folderRow.video_count || 0) === 0) {
+          state.folder = "";
+        }
+      }
+      clearSelectedPhotos();
+      refreshView();
+    });
+
+    el.btnCleanupSimilar?.addEventListener("click", () => {
+      state.cleanupSubView = "similar";
+      clearSelectedPhotos();
+      refreshView();
+    });
+    el.btnCleanupFlaws?.addEventListener("click", () => {
+      state.cleanupSubView = "flaws";
+      clearSelectedPhotos();
+      refreshView();
+    });
+
+    el.btnOpenOcrPack?.addEventListener("click", () => {
+      openPacksModal();
+      const ocrCard = el.packsList?.querySelector('[data-pack-id="ocr"]');
+      ocrCard?.querySelector("button:not(:disabled)")?.focus();
+    });
+
+    el.btnPrivacy?.addEventListener("click", () => void openPrivacyModal());
+    el.btnClosePrivacy?.addEventListener("click", closePrivacyModal);
+    el.privacyModal?.addEventListener("click", (ev) => {
+      if (ev.target === el.privacyModal) closePrivacyModal();
+    });
+    el.btnClearFaces?.addEventListener("click", confirmClearFaces);
+
+    el.btnNewCollection?.addEventListener("click", () => openCollectionPicker([], ""));
+    el.btnSaveAsCollection?.addEventListener("click", () => {
+      const ids = (state.items || [])
+        .filter((it) => it._kind !== "video")
+        .map((it) => it.id);
+      if (!ids.length) return;
+      const suggested =
+        state.query ||
+        (state.searchPerson ? state.searchPerson.display_name : "") ||
+        (state.activeTag ? state.activeTag : "") ||
+        (state.activeLocation ? state.activeLocation : "");
+      openCollectionPicker(ids, suggested);
+    });
+    el.btnBatchCollection?.addEventListener("click", () => {
+      if (state.selectedPhotoIds.length === 0) return;
+      openCollectionPicker([...state.selectedPhotoIds], "");
+    });
+    el.btnBatchRemoveFromCollection?.addEventListener("click", async () => {
+      if (!state.activeCollectionId || state.selectedPhotoIds.length === 0) return;
+      await removePhotosFromCollection(state.activeCollectionId, [...state.selectedPhotoIds]);
+      clearSelectedPhotos();
+      refreshView();
+    });
+    el.btnExitCollection?.addEventListener("click", () => {
+      state.activeCollectionId = null;
+      state.query = "";
+      el.searchInput.value = "";
+      clearSelectedPhotos();
+      refreshView();
+    });
+    el.btnSaveCollectionName?.addEventListener("click", () => void renameActiveCollection());
+    el.collectionRenameInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void renameActiveCollection();
+      }
+    });
+    el.btnDeleteCollection?.addEventListener("click", confirmDeleteActiveCollection);
+
+    el.btnCloseCollectionPicker?.addEventListener("click", closeCollectionPicker);
+    el.collectionPickerModal?.addEventListener("click", (ev) => {
+      if (ev.target === el.collectionPickerModal) closeCollectionPicker();
+    });
+    el.btnCreateCollectionConfirm?.addEventListener("click", () => void submitCreateCollection());
+    el.newCollectionNameInput?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void submitCreateCollection();
+      }
+    });
 
     el.btnClearSearch.addEventListener("click", clearSearchOnly);
     el.btnExitSimilar.addEventListener("click", clearSearchOnly);
@@ -4037,16 +4647,19 @@
         return;
       }
       if (action === "peopleList") return el.btnPeopleListView.click();
+      if (action === "newCollection") return openCollectionPicker([], "");
       if (action !== "reset") return;
       state.folder = "";
       state.flawKind = "all";
       state.personId = null;
       state.coPair = null;
+      state.searchPerson = null;
       state.favoritesOnly = false;
       state.activeTag = "";
       state.activeLocation = "";
+      state.activeColor = "";
       clearSelectedPhotos();
-      if (state.tab === "similar") {
+      if (state.tab === "cleanup") {
         state.tab = "photos";
       }
       clearSearchOnly();
@@ -4380,8 +4993,32 @@
         trashPhotosWithConfirm([active.id]);
       }
     });
+    el.btnLbCollection?.addEventListener("click", () => {
+      const active = state.lightboxActivePhoto || state.items[state.lightboxIndex];
+      if (active && state.items[state.lightboxIndex]?._kind === "photo") {
+        openCollectionPicker([active.id], "");
+      }
+    });
+    el.btnLbCopyOcr?.addEventListener("click", async () => {
+      const raw = el.lbOcrBlock?.dataset.rawText || "";
+      if (!raw) return;
+      try {
+        await navigator.clipboard.writeText(raw);
+        showToast(i18n.t("toastCopiedOcr"));
+      } catch {
+        showToast(raw.slice(0, 80));
+      }
+    });
 
     document.addEventListener("keydown", (ev) => {
+      if (el.privacyModal && !el.privacyModal.classList.contains("hidden")) {
+        if (ev.key === "Escape") closePrivacyModal();
+        return;
+      }
+      if (el.collectionPickerModal && !el.collectionPickerModal.classList.contains("hidden")) {
+        if (ev.key === "Escape") closeCollectionPicker();
+        return;
+      }
       if (el.packsModal && !el.packsModal.classList.contains("hidden")) {
         if (ev.key === "Escape") closePacksModal();
         if (ev.key === "Tab") {
@@ -4545,13 +5182,18 @@
     const lens = String(photo.lens || "").trim();
     const exp = String(photo.exposure || "").trim();
     applyLightboxCameraFields(cam, lens, exp);
-    if (!cam && !lens && !exp && !photo._exifChecked) {
-      photo._exifChecked = true;
+    renderLightboxOcrText(photo._fullOcrText || photo.ocr_text || "", state.query);
+    if (!photo._metaChecked) {
+      photo._metaChecked = true;
       apiJson(`/api/photo/${photo.id}/meta`)
         .then((meta) => {
           photo.camera = meta.camera || "";
           photo.lens = meta.lens || "";
           photo.exposure = meta.exposure || "";
+          photo._fullOcrText = meta.ocr_text || "";
+          if (Array.isArray(meta.collection_ids)) {
+            photo.collection_ids = meta.collection_ids;
+          }
           if (
             token === lightboxToken &&
             !el.lightbox.classList.contains("hidden") &&
@@ -4559,6 +5201,7 @@
             state.lightboxActivePhoto.id === photo.id
           ) {
             applyLightboxCameraFields(photo.camera, photo.lens, photo.exposure);
+            renderLightboxOcrText(photo._fullOcrText || photo.ocr_text || "", state.query);
           }
         })
         .catch(() => {});
@@ -4685,13 +5328,13 @@
 
   async function refreshTimelineRail() {
     if (!el.timelineRail) return;
-    if (state.tab !== "photos" || state.similarId || state.query || state.mode === "random") {
+    if (!isPhotoSearchableView() || state.similarId || state.query || state.mode === "random") {
       el.timelineRail.classList.add("hidden");
       return;
     }
     try {
       const params = new URLSearchParams();
-      if (state.folder) params.set("folder", state.folder);
+      if (state.folder && state.tab !== "collections") params.set("folder", state.folder);
       if (state.favoritesOnly) params.set("favorites_only", "1");
       if (state.activeTag) params.set("tag", state.activeTag);
       if (state.activeLocation) params.set("location", state.activeLocation);
@@ -4699,6 +5342,17 @@
       if (state.fileKind) params.set("file_kind", state.fileKind);
       if (state.cullFilter) params.set("cull", state.cullFilter);
       if (state.activeColor) params.set("color", state.activeColor);
+      if (state.tab === "screenshots") {
+        params.set("asset_kind", "screenshots");
+      } else if (state.tab === "photos" && state.mediaScope === "photos") {
+        params.set("asset_kind", "photos");
+      }
+      if (state.tab === "collections" && state.activeCollectionId) {
+        params.set("collection_id", String(state.activeCollectionId));
+      }
+      if (state.searchPerson && isPhotoSearchableView()) {
+        params.set("person_id", String(state.searchPerson.id));
+      }
       const data = await apiJson(`/api/timeline?${params.toString()}`);
       const months = Array.isArray(data.months) ? data.months : [];
       state.timelineMonths = months;
@@ -4994,6 +5648,281 @@
       frag.appendChild(pane);
     }
     el.compareGrid.replaceChildren(frag);
+  }
+
+  async function openPrivacyModal() {
+    if (!el.privacyModal) return;
+    el.privacyModal.classList.remove("hidden");
+    try {
+      const s = await apiJson("/api/privacy/summary");
+      if (el.privacyModeVal) {
+        el.privacyModeVal.textContent = i18n.t(
+          s.lan_enabled ? "privacyModeLan" : "privacyModeOffline"
+        );
+      }
+      if (el.privacyDataDirVal) el.privacyDataDirVal.textContent = s.data_dir || "-";
+      if (el.privacyDbSizeVal) {
+        el.privacyDbSizeVal.textContent = `${Number(s.db_size_mb || 0).toFixed(1)} MB`;
+      }
+      if (el.privacyFacesVal) {
+        el.privacyFacesVal.textContent = i18n.t("privacyFacesValFmt", {
+          n: formatNumber(s.total_people || 0),
+        });
+      }
+      if (el.btnClearFaces) {
+        el.btnClearFaces.disabled = Number(s.total_people || 0) === 0;
+      }
+    } catch {
+      // Keep default values on transient error.
+    }
+  }
+
+  function closePrivacyModal() {
+    el.privacyModal?.classList.add("hidden");
+  }
+
+  function confirmClearFaces() {
+    closePrivacyModal();
+    openConfirmDialog(
+      i18n.t("confirmClearFacesTitle"),
+      i18n.t("confirmClearFacesDesc"),
+      i18n.t("confirmClearFacesOk"),
+      async () => {
+        try {
+          const res = await apiJson("/api/privacy/clear-faces", { method: "POST" });
+          state.peopleCache = [];
+          state.searchPerson = null;
+          state.personId = null;
+          state.coPair = null;
+          updateSearchPersonChipUI();
+          showToast(
+            i18n.t("toastFacesCleared", { n: formatNumber(res.cleared_people || 0) })
+          );
+          await Promise.all([pollStatus(), refreshView()]);
+        } catch (err) {
+          showToast(err.message || "清除人脸数据失败");
+        }
+      }
+    );
+  }
+
+  let pickerPhotoIds = [];
+
+  function syncCollectionsCache(list) {
+    if (Array.isArray(list)) {
+      state.collectionsCache = list;
+      state.totals.collections = list.length;
+      if (el.tabCountCollections) {
+        el.tabCountCollections.textContent = formatNumber(list.length);
+      }
+    }
+  }
+
+  function renderCollectionPickerList() {
+    if (!el.collectionPickerList) return;
+    const cols = state.collectionsCache || [];
+    const singlePid = pickerPhotoIds.length === 1 ? pickerPhotoIds[0] : null;
+    const singlePhoto =
+      singlePid && state.lightboxActivePhoto && state.lightboxActivePhoto.id === singlePid
+        ? state.lightboxActivePhoto
+        : singlePid
+          ? (state.items || []).find((it) => it.id === singlePid)
+          : null;
+    const memberSet = new Set(singlePhoto?.collection_ids || []);
+
+    const frag = document.createDocumentFragment();
+    for (const col of cols) {
+      const row = document.createElement("div");
+      row.className = "collection-picker-row";
+      const info = document.createElement("div");
+      info.className = "collection-picker-info";
+      const nm = document.createElement("span");
+      nm.className = "collection-picker-name";
+      nm.textContent = col.name;
+      const cnt = document.createElement("span");
+      cnt.className = "collection-picker-cnt";
+      cnt.textContent = i18n.t("collectionPhotoCount", {
+        n: formatNumber(col.photo_count || 0),
+      });
+      info.append(nm, cnt);
+
+      const isMember = Boolean(singlePid && memberSet.has(col.id));
+      const actBtn = document.createElement("button");
+      actBtn.type = "button";
+      actBtn.className = isMember ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
+      actBtn.textContent =
+        pickerPhotoIds.length === 0
+          ? i18n.getLang() === "en"
+            ? "Open"
+            : "打开"
+          : isMember
+            ? i18n.t("collectionRemoveBtn")
+            : i18n.t("collectionAddBtn");
+      actBtn.addEventListener("click", async () => {
+        if (pickerPhotoIds.length === 0) {
+          closeCollectionPicker();
+          openCollection(col.id);
+          return;
+        }
+        if (isMember) {
+          await removePhotosFromCollection(col.id, pickerPhotoIds);
+          if (singlePhoto) {
+            singlePhoto.collection_ids = (singlePhoto.collection_ids || []).filter(
+              (id) => id !== col.id
+            );
+          }
+          renderCollectionPickerList();
+        } else {
+          await addPhotosToCollection(col.id, pickerPhotoIds);
+          if (singlePhoto) {
+            singlePhoto.collection_ids = Array.from(
+              new Set([...(singlePhoto.collection_ids || []), col.id])
+            );
+          }
+          if (pickerPhotoIds.length > 1) {
+            closeCollectionPicker();
+          } else {
+            renderCollectionPickerList();
+          }
+        }
+      });
+      row.append(info, actBtn);
+      frag.appendChild(row);
+    }
+    el.collectionPickerList.replaceChildren(frag);
+  }
+
+  async function openCollectionPicker(photoIds = [], suggestedName = "") {
+    if (!el.collectionPickerModal) return;
+    pickerPhotoIds = Array.from(new Set((photoIds || []).map(Number).filter(Boolean)));
+    if (el.collectionPickerSub) {
+      el.collectionPickerSub.textContent =
+        pickerPhotoIds.length > 1
+          ? i18n.t("collectionPickerSubMany", { n: formatNumber(pickerPhotoIds.length) })
+          : i18n.t("collectionPickerSubOne");
+    }
+    if (el.newCollectionNameInput) {
+      el.newCollectionNameInput.value = suggestedName || "";
+    }
+    el.collectionPickerModal.classList.remove("hidden");
+    try {
+      const data = await apiJson("/api/collections");
+      syncCollectionsCache(data.collections || []);
+    } catch {
+      // Keep cached collections.
+    }
+    renderCollectionPickerList();
+    el.newCollectionNameInput?.focus();
+  }
+
+  function closeCollectionPicker() {
+    el.collectionPickerModal?.classList.add("hidden");
+    pickerPhotoIds = [];
+  }
+
+  async function submitCreateCollection() {
+    const name = (el.newCollectionNameInput?.value || "").trim();
+    if (!name) {
+      el.newCollectionNameInput?.focus();
+      return;
+    }
+    try {
+      const data = await apiJson("/api/collections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, photo_ids: pickerPhotoIds }),
+      });
+      syncCollectionsCache(data.collections || []);
+      const created = data.collection;
+      if (pickerPhotoIds.length === 1 && state.lightboxActivePhoto?.id === pickerPhotoIds[0] && created) {
+        state.lightboxActivePhoto.collection_ids = Array.from(
+          new Set([...(state.lightboxActivePhoto.collection_ids || []), created.id])
+        );
+      }
+      showToast(
+        pickerPhotoIds.length > 0
+          ? i18n.t("toastCollectionSaved", { n: pickerPhotoIds.length, name })
+          : i18n.t("toastCollectionCreated", { name })
+      );
+      closeCollectionPicker();
+      if (isCollectionsOverview()) {
+        renderCollectionsGrid(state.collectionsCache);
+      }
+    } catch (err) {
+      showToast(err.message || "创建收藏集失败");
+    }
+  }
+
+  async function addPhotosToCollection(collectionId, photoIds) {
+    try {
+      const data = await apiJson(`/api/collections/${collectionId}/photos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds }),
+      });
+      syncCollectionsCache(data.collections || []);
+      const col = data.collection;
+      showToast(
+        i18n.t("toastCollectionSaved", {
+          n: photoIds.length,
+          name: col?.name || "",
+        })
+      );
+    } catch (err) {
+      showToast(err.message || "加入收藏集失败");
+    }
+  }
+
+  async function removePhotosFromCollection(collectionId, photoIds) {
+    try {
+      const data = await apiJson(`/api/collections/${collectionId}/photos/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_ids: photoIds }),
+      });
+      syncCollectionsCache(data.collections || []);
+      showToast(i18n.t("toastCollectionRemoved", { n: photoIds.length }));
+    } catch (err) {
+      showToast(err.message || "移出收藏集失败");
+    }
+  }
+
+  async function renameActiveCollection() {
+    if (!state.activeCollectionId || !el.collectionRenameInput) return;
+    const name = el.collectionRenameInput.value.trim();
+    if (!name) return;
+    try {
+      const data = await apiJson(`/api/collections/${state.activeCollectionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      syncCollectionsCache(data.collections || []);
+      showToast(i18n.t("toastCollectionRenamed", { name }));
+    } catch (err) {
+      showToast(err.message || "重命名失败");
+    }
+  }
+
+  function confirmDeleteActiveCollection() {
+    const col = getActiveCollection();
+    if (!col) return;
+    openConfirmDialog(
+      i18n.t("confirmDeleteCollectionTitle", { name: col.name }),
+      i18n.t("confirmDeleteCollectionDesc"),
+      i18n.t("confirmDeleteCollectionOk"),
+      async () => {
+        try {
+          const data = await apiJson(`/api/collections/${col.id}`, { method: "DELETE" });
+          syncCollectionsCache(data.collections || []);
+          state.activeCollectionId = null;
+          showToast(i18n.t("toastCollectionDeleted"));
+          refreshView();
+        } catch (err) {
+          showToast(err.message || "删除收藏集失败");
+        }
+      }
+    );
   }
 
   async function init() {

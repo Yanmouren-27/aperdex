@@ -32,46 +32,41 @@
 
         <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
           <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
-            <span data-i18n="tabPhotos">照片</span>
+            <span data-i18n="tabPhotos">图库</span>
             <span class="tab-count" id="tabCountPhotos">0</span>
           </button>
           <button type="button" class="mode-tab" data-tab="people" id="tabPeople">
-            <span data-i18n="tabPeople">人物面孔</span>
+            <span data-i18n="tabPeople">人物</span>
             <span class="tab-count" id="tabCountPeople">0</span>
           </button>
-          <button type="button" class="mode-tab" data-tab="videos" id="tabVideos">
-            <span data-i18n="tabVideos">视频画面</span>
-            <span class="tab-count" id="tabCountVideos">0</span>
+          <button type="button" class="mode-tab" data-tab="screenshots" id="tabScreenshots">
+            <span data-i18n="tabScreenshots">截图与文字</span>
+            <span class="tab-count" id="tabCountScreenshots">0</span>
           </button>
-          <button type="button" class="mode-tab" data-tab="similar" id="tabSimilar">
-            <span data-i18n="tabSimilar">相似分组</span>
-            <span class="tab-count" id="tabCountSimilar">0</span>
+          <button type="button" class="mode-tab" data-tab="collections" id="tabCollections">
+            <span data-i18n="tabCollections">收藏集</span>
+            <span class="tab-count" id="tabCountCollections">0</span>
           </button>
-          <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
-            <span data-i18n="tabFlaws">瑕疵筛查</span>
-            <span class="tab-count" id="tabCountFlaws">0</span>
+          <button type="button" class="mode-tab" data-tab="cleanup" id="tabCleanup">
+            <span data-i18n="tabCleanup">整理</span>
+            <span class="tab-count" id="tabCountCleanup">0</span>
           </button>
         </nav>
       </div>
 
       <div class="toolbar-actions">
-        <div class="device-menu-wrap" id="deviceMenuWrap">
-          <button
-            type="button"
-            class="npu-pill"
-            id="npuPill"
-            aria-haspopup="listbox"
-            aria-expanded="false"
-            title="点击切换计算加速设备"
-          >
-            <span class="status-dot" id="npuDot"></span>
-            <span class="npu-summary" id="npuSummary">正在连接本地硬件…</span>
-            <svg class="pill-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-          <div class="device-dropdown hidden" id="deviceDropdown" role="listbox" aria-label="切换计算加速设备"></div>
-        </div>
+        <button
+          type="button"
+          class="privacy-pill"
+          id="btnPrivacy"
+          title="查看本地离线与隐私控制"
+        >
+          <svg class="privacy-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 5 6v6c0 4.6 3 7.9 7 9 4-1.1 7-4.4 7-9V6l-7-3Z" />
+            <path d="m9.2 12.2 1.9 1.9 3.8-4.1" />
+          </svg>
+          <span data-i18n="btnPrivacy">本地离线</span>
+        </button>
         <button type="button" class="btn btn-primary btn-add-folder" id="btnAddFolder">
           <span aria-hidden="true">+</span>
           <span data-i18n="btnAddFolder">添加文件夹</span>
@@ -127,27 +122,54 @@
               <path d="m20 20-3.5-3.5" />
             </svg>
           </span>
+          <div class="search-person-chip hidden" id="searchPersonChip">
+            <img id="searchPersonAvatar" src="" alt="" />
+            <span id="searchPersonName"></span>
+            <button type="button" id="btnClearSearchPerson" aria-label="移除人物限定">×</button>
+          </div>
           <input
             type="search"
             id="searchInput"
             class="search-input"
-            placeholder="输入你想找的画面内容，例如：城市街景、夜晚灯光、海边日落、人物合影…"
-            aria-label="搜索照片或视频画面内容"
+            placeholder="搜画面、图内文字、人物或色调，例如：海边日落、发票、城市街景…"
+            aria-label="搜索照片、图内文字或视频画面内容"
           />
           <kbd class="shortcut-hint" id="shortcutHint">/</kbd>
           <button type="button" class="clear-btn hidden" id="btnClearSearch" aria-label="清空搜索">×</button>
           <button type="submit" class="search-submit" data-i18n="searchBtn">搜索</button>
         </form>
 
-        <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
-          <button type="button" class="chip" data-q="城市街景">城市街景</button>
-          <button type="button" class="chip" data-q="夜晚灯光">夜晚灯光</button>
-          <button type="button" class="chip" data-q="海边日落">海边日落</button>
-          <button type="button" class="chip" data-q="舞台演出">舞台演出</button>
-          <button type="button" class="chip" data-q="人物合影">人物合影</button>
-          <button type="button" class="chip" data-q="建筑天空">建筑天空</button>
-          <button type="button" class="chip" data-q="美食餐饮">美食餐饮</button>
-          <button type="button" class="chip" data-q="自然风光">自然风光</button>
+        <div class="search-popover" id="searchPopover">
+          <div class="search-people-row hidden" id="searchPeopleRow" aria-label="按人物缩小搜索范围"></div>
+          <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
+            <button type="button" class="chip" data-q="城市街景">城市街景</button>
+            <button type="button" class="chip" data-q="夜晚灯光">夜晚灯光</button>
+            <button type="button" class="chip" data-q="海边日落">海边日落</button>
+            <button type="button" class="chip" data-q="舞台演出">舞台演出</button>
+            <button type="button" class="chip" data-q="人物合影">人物合影</button>
+            <button type="button" class="chip" data-q="建筑天空">建筑天空</button>
+            <button type="button" class="chip" data-q="美食餐饮">美食餐饮</button>
+            <button type="button" class="chip" data-q="自然风光">自然风光</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="search-video-hint hidden" id="searchVideoHint">
+        <span id="searchVideoHintText"></span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnViewVideoMatches" data-i18n="btnViewVideoMatches">查看视频</button>
+      </div>
+
+      <div class="collection-bar hidden" id="collectionBar">
+        <div class="collection-bar-meta">
+          <div class="person-rename-row">
+            <input type="text" id="collectionRenameInput" class="person-rename-input" maxlength="60" data-i18n-placeholder="collectionRenamePlaceholder" placeholder="收藏集名称…" aria-label="收藏集名称" />
+            <button type="button" class="btn btn-primary btn-sm" id="btnSaveCollectionName" data-i18n="btnSaveCollectionName">保存名称</button>
+          </div>
+          <span class="similar-sub" id="collectionBarSub">共 0 张照片</span>
+        </div>
+        <div class="collection-bar-actions">
+          <button type="button" class="btn btn-warn btn-sm" id="btnDeleteCollection" data-i18n="btnDeleteCollection">删除收藏集</button>
+          <button type="button" class="btn btn-secondary" id="btnExitCollection" data-i18n="btnExitCollection">返回收藏集</button>
         </div>
       </div>
 
@@ -246,6 +268,41 @@
       </div>
     </section>
 
+    <section class="cleanup-toolbar hidden" id="cleanupToolbar" aria-label="整理分类切换">
+      <div class="segmented" role="group" aria-label="整理视图">
+        <button type="button" class="seg-btn active" id="btnCleanupSimilar" data-cview="similar">
+          <span data-i18n="tabSimilar">相似分组</span>
+          <span class="album-count" id="tabCountSimilar">0</span>
+        </button>
+        <button type="button" class="seg-btn" id="btnCleanupFlaws" data-cview="flaws">
+          <span data-i18n="tabFlaws">瑕疵筛查</span>
+          <span class="album-count" id="tabCountFlaws">0</span>
+        </button>
+      </div>
+      <div class="cleanup-toolbar-right">
+        <span class="result-stats" id="cleanupViewHint" data-i18n="cleanupViewHint">把连拍重复与模糊过曝集中在一起整理</span>
+      </div>
+    </section>
+
+    <section class="collections-toolbar hidden" id="collectionsToolbar" aria-label="收藏集管理">
+      <div class="collections-toolbar-left">
+        <h2 class="collections-heading" data-i18n="collectionsHeading">收藏集</h2>
+        <span class="result-stats" id="collectionsSummary" data-i18n="collectionsSub">跨文件夹整理灵感板与主题合集，不复制原文件</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="btnNewCollection">
+        <span aria-hidden="true">+</span>
+        <span data-i18n="btnNewCollection">新建收藏集</span>
+      </button>
+    </section>
+
+    <section class="ocr-banner hidden" id="ocrPackBanner">
+      <div class="ocr-banner-copy">
+        <strong data-i18n="ocrBannerTitle">开启图内文字识别</strong>
+        <span data-i18n="ocrBannerDesc">安装「图内文字搜索」能力包后，可搜截图、票据和聊天记录里的文字，并在大图里一键复制。</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="btnOpenOcrPack" data-i18n="btnOpenOcrPack">去能力包开启</button>
+    </section>
+
     <section class="flaw-bar hidden" id="flawBar" aria-label="瑕疵分类筛选">
       <div class="flaw-pills" id="flawPills">
         <button type="button" class="flaw-pill active" data-kind="all"><span data-i18n="flawAll">全部疑似异常</span> <span class="album-count" id="flawCntAll">0</span></button>
@@ -258,10 +315,21 @@
     </section>
 
     <section class="controls-bar" id="controlsBar">
-      <div class="album-pills" id="albumPills" role="tablist" aria-label="相册筛选"></div>
+      <div class="controls-left">
+        <div class="segmented media-scope-group" id="mediaScopeGroup" role="group" aria-label="媒体类型">
+          <button type="button" class="seg-btn active" data-scope="all" id="btnScopeAll" data-i18n="scopeAll">全部</button>
+          <button type="button" class="seg-btn" data-scope="photos" id="btnScopePhotos" data-i18n="scopePhotos">实拍</button>
+          <button type="button" class="seg-btn" data-scope="videos" id="btnScopeVideos">
+            <span data-i18n="scopeVideos">视频</span>
+            <span class="album-count" id="tabCountVideos">0</span>
+          </button>
+        </div>
+        <div class="album-pills" id="albumPills" role="tablist" aria-label="相册筛选"></div>
+      </div>
 
       <div class="view-controls">
         <span class="result-stats" id="resultStats">加载照片库中…</span>
+        <button type="button" class="pill-control hidden" id="btnSaveAsCollection" data-i18n="btnSaveAsCollection">存为收藏集</button>
         <button type="button" class="pill-control" id="btnToggleFilters" aria-expanded="false" aria-controls="filterBar">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="4" y1="6" x2="20" y2="6" />
@@ -350,6 +418,8 @@
       </div>
       <div class="batch-right">
         <button type="button" class="btn btn-primary btn-sm hidden" id="btnBatchCompare" data-i18n="btnBatchCompare">并排对比</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnBatchCollection" data-i18n="btnBatchCollection">加入收藏集</button>
+        <button type="button" class="btn btn-secondary btn-sm hidden" id="btnBatchRemoveFromCollection" data-i18n="btnBatchRemoveFromCollection">移出收藏集</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btnBatchFav" data-i18n="btnBatchFav">★ 收藏</button>
         <div class="batch-tag-form">
           <input type="text" id="batchTagInput" class="person-rename-input" maxlength="32" data-i18n-placeholder="batchTagPlaceholder" placeholder="输入标签…" aria-label="批量添加标签" />
@@ -365,6 +435,7 @@
       <button type="button" class="btn btn-secondary btn-sm" id="btnRetryView" data-i18n="btnRetryView">重试</button>
     </div>
 
+    <section class="collections-grid hidden" id="collectionsGrid" aria-live="polite"></section>
     <section class="people-grid hidden" id="peopleGrid" aria-live="polite"></section>
     <section class="similar-groups-list hidden" id="similarGroupsList" aria-live="polite"></section>
     <section class="gallery aspect-natural density-comfortable" id="gallery" aria-live="polite"></section>
@@ -430,6 +501,14 @@
 
           <div class="lb-palette-strip hidden" id="lbPaletteStrip" role="group" aria-label="色卡"></div>
 
+          <div class="lb-ocr-block hidden" id="lbOcrBlock">
+            <div class="lb-ocr-head">
+              <span class="lb-sub-label" data-i18n="lbOcrLabel">图内文字</span>
+              <button type="button" class="btn btn-secondary btn-sm lb-ocr-copy" id="btnLbCopyOcr" data-i18n="btnLbCopyOcr">复制文字</button>
+            </div>
+            <div class="lb-ocr-text" id="lbOcrText"></div>
+          </div>
+
           <div class="lb-people-block hidden" id="lbPeopleBlock">
             <span class="lb-sub-label" data-i18n="lbPeopleLabel">画面人物</span>
             <div class="lb-people-chips" id="lbPeopleChips"></div>
@@ -463,6 +542,7 @@
         </div>
         <div class="lightbox-actions">
           <button type="button" class="btn btn-secondary" id="btnLbFavorite" data-i18n="btnLbFavoriteOff">☆ 收藏照片</button>
+          <button type="button" class="btn btn-secondary" id="btnLbCollection" data-i18n="btnLbCollection">加入收藏集</button>
           <button type="button" class="btn btn-primary" id="btnLbSimilar" data-i18n="btnLbSimilar">查找相似画面</button>
           <button type="button" class="btn btn-secondary" id="btnLbCutout" data-i18n="btnLbCutout">抠图</button>
           <button type="button" class="btn btn-primary hidden" id="btnLbCutoutSave" data-i18n="btnLbCutoutSave">保存透明图</button>
@@ -545,7 +625,31 @@
         </div>
 
         <div class="settings-pane hidden" id="settingsPanePerf" data-pane="perf" role="tabpanel">
-          <div class="settings-group">
+          <div class="settings-group settings-group-visible">
+            <div class="setting-switch-row device-setting-row">
+              <div class="autowatch-text">
+                <span class="autowatch-title" data-i18n="deviceSettingTitle">计算加速硬件</span>
+                <span class="autowatch-sub" data-i18n="deviceSettingDesc">自动优先本地加速设备，也可手动指定处理方式。</span>
+              </div>
+              <div class="device-menu-wrap" id="deviceMenuWrap">
+                <button
+                  type="button"
+                  class="npu-pill"
+                  id="npuPill"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
+                  title="点击切换计算加速设备"
+                >
+                  <span class="status-dot" id="npuDot"></span>
+                  <span class="npu-summary" id="npuSummary">正在连接本地硬件…</span>
+                  <svg class="pill-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <div class="device-dropdown hidden" id="deviceDropdown" role="listbox" aria-label="切换计算加速设备"></div>
+              </div>
+            </div>
+
             <label class="setting-switch-row" for="toggleAutoWatch">
               <div class="autowatch-text">
                 <span class="autowatch-title" data-i18n="autoWatchTitle">后台自动监听文件夹变化</span>
@@ -644,6 +748,68 @@
         </div>
       </div>
       <div class="compare-grid" id="compareGrid"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="privacyModal" role="dialog" aria-modal="true" aria-labelledby="privacyModalTitle">
+    <div class="confirm-dialog privacy-dialog">
+      <div class="privacy-head">
+        <div class="privacy-title-wrap">
+          <span class="privacy-badge-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3 5 6v6c0 4.6 3 7.9 7 9 4-1.1 7-4.4 7-9V6l-7-3Z" />
+              <path d="m9.2 12.2 1.9 1.9 3.8-4.1" />
+            </svg>
+          </span>
+          <div>
+            <h3 id="privacyModalTitle" data-i18n="privacyTitle">本地离线 · 隐私状态</h3>
+            <p class="privacy-sub" data-i18n="privacySub">照片、人脸和文字全部保存在你这台电脑，不经过任何云端服务器。</p>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnClosePrivacy" data-i18n="btnClose">关闭</button>
+      </div>
+      <dl class="privacy-facts">
+        <div class="privacy-fact-row">
+          <dt data-i18n="privacyModeLabel">运行模式</dt>
+          <dd id="privacyModeVal" data-i18n="privacyModeOffline">仅本机离线 · 零云端上传</dd>
+        </div>
+        <div class="privacy-fact-row">
+          <dt data-i18n="privacyDataDirLabel">本地索引目录</dt>
+          <dd class="meta-path" id="privacyDataDirVal">-</dd>
+        </div>
+        <div class="privacy-fact-row">
+          <dt data-i18n="privacyDbSizeLabel">索引数据库</dt>
+          <dd class="meta-mono" id="privacyDbSizeVal">-</dd>
+        </div>
+        <div class="privacy-fact-row">
+          <dt data-i18n="privacyFacesLabel">本地人脸分组</dt>
+          <dd id="privacyFacesVal">-</dd>
+        </div>
+      </dl>
+      <div class="privacy-danger-row">
+        <div class="autowatch-text">
+          <span class="autowatch-title" data-i18n="privacyClearFacesTitle">清除本地人脸数据</span>
+          <span class="autowatch-sub" data-i18n="privacyClearFacesDesc">仅删除本机人物聚类与人脸头像缓存，不会影响原始照片。</span>
+        </div>
+        <button type="button" class="btn btn-warn btn-sm" id="btnClearFaces" data-i18n="btnClearFaces">清除人脸数据</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="collectionPickerModal" role="dialog" aria-modal="true" aria-labelledby="collectionPickerTitle">
+    <div class="confirm-dialog collection-picker-dialog">
+      <div class="collection-picker-head">
+        <div>
+          <h3 id="collectionPickerTitle" data-i18n="collectionPickerTitle">加入收藏集</h3>
+          <p class="privacy-sub" id="collectionPickerSub"></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnCloseCollectionPicker" data-i18n="btnClose">关闭</button>
+      </div>
+      <div class="collection-picker-create">
+        <input type="text" id="newCollectionNameInput" class="lb-tag-input" maxlength="60" data-i18n-placeholder="newCollectionPlaceholder" placeholder="输入新收藏集名称，例如：京都穿搭灵感…" aria-label="新收藏集名称" />
+        <button type="button" class="btn btn-primary btn-sm" id="btnCreateCollectionConfirm" data-i18n="btnCreateCollectionConfirm">创建并加入</button>
+      </div>
+      <div class="collection-picker-list" id="collectionPickerList"></div>
     </div>
   </div>
 

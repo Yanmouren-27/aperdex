@@ -387,6 +387,9 @@ class PhotoIndexer:
         self._photo_exif: dict[int, dict[str, str]] = {}
         self._exif_backfill_lock = threading.Lock()
         self._exif_backfill_running = False
+        self._collections: list[dict[str, Any]] = []
+        self._collection_photo_ids: dict[int, set[int]] = {}
+        self._photo_to_collections: dict[int, list[int]] = {}
         self._photo_to_tags: dict[int, list[str]] = {}
         self._tag_to_photo_ids: dict[str, set[int]] = {}
         self._sync_active: bool = False
@@ -567,6 +570,21 @@ class PhotoIndexer:
                     lens TEXT NOT NULL DEFAULT '',
                     exposure TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS collections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS collection_items (
+                    collection_id INTEGER NOT NULL,
+                    photo_id INTEGER NOT NULL,
+                    added_at INTEGER NOT NULL,
+                    PRIMARY KEY (collection_id, photo_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_collection_items_photo
+                    ON collection_items(photo_id);
                 CREATE TABLE IF NOT EXISTS photo_tags (
                     photo_id INTEGER NOT NULL,
                     tag TEXT NOT NULL,
@@ -689,6 +707,7 @@ class PhotoIndexer:
                 "photo_cull",
                 "photo_colors",
                 "photo_exif",
+                "collection_items",
                 "photo_tags",
                 "photo_locations",
             ):
@@ -941,6 +960,14 @@ class PhotoIndexer:
             exif_rows = conn.execute(
                 "SELECT photo_id, camera, lens, exposure FROM photo_exif"
             ).fetchall()
+            col_rows = conn.execute(
+                "SELECT id, name, description, created_at, updated_at "
+                "FROM collections ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            col_item_rows = conn.execute(
+                "SELECT collection_id, photo_id FROM collection_items "
+                "ORDER BY added_at DESC, photo_id DESC"
+            ).fetchall()
             tag_rows = conn.execute(
                 "SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC, created_at ASC"
             ).fetchall()
@@ -1103,6 +1130,32 @@ class PhotoIndexer:
                 "lens": str(er["lens"] or ""),
                 "exposure": str(er["exposure"] or ""),
             }
+        collection_photo_ids: dict[int, set[int]] = {}
+        collection_ordered_ids: dict[int, list[int]] = {}
+        photo_to_collections: dict[int, list[int]] = {}
+        for cir in col_item_rows:
+            cid = int(cir["collection_id"])
+            cpid = int(cir["photo_id"])
+            if cpid not in id_to_idx:
+                continue
+            collection_photo_ids.setdefault(cid, set()).add(cpid)
+            collection_ordered_ids.setdefault(cid, []).append(cpid)
+            photo_to_collections.setdefault(cpid, []).append(cid)
+        collections_list: list[dict[str, Any]] = []
+        for cr in col_rows:
+            cid = int(cr["id"])
+            pids = collection_ordered_ids.get(cid, [])
+            collections_list.append(
+                {
+                    "id": cid,
+                    "name": str(cr["name"]),
+                    "description": str(cr["description"] or ""),
+                    "photo_count": len(pids),
+                    "cover_photo_ids": pids[:4],
+                    "created_at": int(cr["created_at"] or 0),
+                    "updated_at": int(cr["updated_at"] or 0),
+                }
+            )
         photo_to_tags: dict[int, list[str]] = {}
         tag_to_photo_ids: dict[str, set[int]] = {}
         for tr in tag_rows:
@@ -1132,6 +1185,9 @@ class PhotoIndexer:
             self._rejected_photo_ids = rejected_photo_ids
             self._photo_colors = photo_colors
             self._photo_exif = photo_exif
+            self._collections = collections_list
+            self._collection_photo_ids = collection_photo_ids
+            self._photo_to_collections = photo_to_collections
             for p_item in self._photos:
                 ex = photo_exif.get(p_item["id"])
                 if ex:
@@ -1202,8 +1258,237 @@ class PhotoIndexer:
             "camera": (self._photo_exif.get(pid) or {}).get("camera", ""),
             "lens": (self._photo_exif.get(pid) or {}).get("lens", ""),
             "exposure": (self._photo_exif.get(pid) or {}).get("exposure", ""),
+            "is_screenshot": self._is_screenshot_or_doc_locked(photo),
+            "collection_ids": list(self._photo_to_collections.get(pid, ())),
             "tags": list(self._photo_to_tags.get(pid, ())),
         }
+
+    def get_photo_ocr_text(self, photo_id: int) -> str:
+        with self._mem_lock:
+            return str(self._photo_to_ocr.get(photo_id, ""))
+
+    def _is_screenshot_or_doc_locked(self, p: dict[str, Any]) -> bool:
+        ext = str(p.get("ext") or "").lower()
+        if ext in RAW_IMAGE_EXTS:
+            return False
+        fname = str(p.get("filename") or "").lower()
+        album = str(p.get("album_name") or "").lower()
+        markers = (
+            "screenshot", "screen_shot", "snip", "pixpin", "snipaste", "sharex",
+            "cleanshot", "截屏", "截图", "屏幕截图", "wx_camera", "mmexport",
+            "微信图片", "invoice", "receipt", "slide",
+        )
+        if any(m in fname or m in album for m in markers):
+            return True
+        ocr_text = self._photo_to_ocr.get(p["id"], "").strip()
+        if len(ocr_text) >= 12:
+            return True
+        ex = self._photo_exif.get(p["id"]) or {}
+        if ext == ".png" and not ex.get("camera"):
+            return True
+        return False
+
+    def count_screenshots(self) -> int:
+        seen_sigs: set[tuple[int, int, int, bytes]] = set()
+        count = 0
+        with self._mem_lock:
+            for i, p in enumerate(self._photos):
+                if not self._is_screenshot_or_doc_locked(p):
+                    continue
+                sig = self._dedup_sigs[i]
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                count += 1
+        return count
+
+    def list_collections(self) -> list[dict[str, Any]]:
+        with self._mem_lock:
+            return [dict(c) for c in self._collections]
+
+    def _refresh_collections_cache(self) -> None:
+        with self._db_lock, self._connect() as conn:
+            col_rows = conn.execute(
+                "SELECT id, name, description, created_at, updated_at "
+                "FROM collections ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            col_item_rows = conn.execute(
+                "SELECT collection_id, photo_id FROM collection_items "
+                "ORDER BY added_at DESC, photo_id DESC"
+            ).fetchall()
+        with self._mem_lock:
+            id_to_idx = self._id_to_idx
+            collection_photo_ids: dict[int, set[int]] = {}
+            collection_ordered_ids: dict[int, list[int]] = {}
+            photo_to_collections: dict[int, list[int]] = {}
+            for cir in col_item_rows:
+                cid = int(cir["collection_id"])
+                cpid = int(cir["photo_id"])
+                if cpid not in id_to_idx:
+                    continue
+                collection_photo_ids.setdefault(cid, set()).add(cpid)
+                collection_ordered_ids.setdefault(cid, []).append(cpid)
+                photo_to_collections.setdefault(cpid, []).append(cid)
+            collections_list: list[dict[str, Any]] = []
+            for cr in col_rows:
+                cid = int(cr["id"])
+                pids = collection_ordered_ids.get(cid, [])
+                collections_list.append(
+                    {
+                        "id": cid,
+                        "name": str(cr["name"]),
+                        "description": str(cr["description"] or ""),
+                        "photo_count": len(pids),
+                        "cover_photo_ids": pids[:4],
+                        "created_at": int(cr["created_at"] or 0),
+                        "updated_at": int(cr["updated_at"] or 0),
+                    }
+                )
+            self._collections = collections_list
+            self._collection_photo_ids = collection_photo_ids
+            self._photo_to_collections = photo_to_collections
+
+    def create_collection(
+        self, name: str, photo_ids: Iterable[int] = (), description: str = ""
+    ) -> dict[str, Any]:
+        clean = " ".join(str(name or "").split()).strip()[:60]
+        if not clean:
+            raise ValueError("收藏集名称不能为空")
+        desc = str(description or "").strip()[:200]
+        now_ts = int(time.time())
+        with self._mem_lock:
+            valid_ids = [int(pid) for pid in photo_ids if int(pid) in self._id_to_idx]
+        with self._db_lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO collections (name, description, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (clean, desc, now_ts, now_ts),
+            )
+            cid = int(cur.lastrowid)
+            if valid_ids:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO collection_items (collection_id, photo_id, added_at) "
+                    "VALUES (?, ?, ?)",
+                    [(cid, pid, now_ts) for pid in valid_ids],
+                )
+            conn.commit()
+        self._refresh_collections_cache()
+        for c in self.list_collections():
+            if c["id"] == cid:
+                return c
+        return {"id": cid, "name": clean, "description": desc, "photo_count": len(valid_ids)}
+
+    def rename_collection(
+        self, collection_id: int, name: str, description: Optional[str] = None
+    ) -> dict[str, Any]:
+        clean = " ".join(str(name or "").split()).strip()[:60]
+        if not clean:
+            raise ValueError("收藏集名称不能为空")
+        now_ts = int(time.time())
+        with self._db_lock, self._connect() as conn:
+            if description is None:
+                cur = conn.execute(
+                    "UPDATE collections SET name = ?, updated_at = ? WHERE id = ?",
+                    (clean, now_ts, collection_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE collections SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+                    (clean, description.strip()[:200], now_ts, collection_id),
+                )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise KeyError(collection_id)
+        self._refresh_collections_cache()
+        for c in self.list_collections():
+            if c["id"] == collection_id:
+                return c
+        raise KeyError(collection_id)
+
+    def delete_collection(self, collection_id: int) -> bool:
+        with self._db_lock, self._connect() as conn:
+            conn.execute("DELETE FROM collection_items WHERE collection_id = ?", (collection_id,))
+            cur = conn.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
+            conn.commit()
+            deleted = cur.rowcount > 0
+        self._refresh_collections_cache()
+        return deleted
+
+    def add_photos_to_collection(
+        self, collection_id: int, photo_ids: Iterable[int]
+    ) -> dict[str, Any]:
+        now_ts = int(time.time())
+        with self._mem_lock:
+            valid_ids = [int(pid) for pid in photo_ids if int(pid) in self._id_to_idx]
+        with self._db_lock, self._connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM collections WHERE id = ?", (collection_id,)
+            ).fetchone()
+            if exists is None:
+                raise KeyError(collection_id)
+            if valid_ids:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO collection_items (collection_id, photo_id, added_at) "
+                    "VALUES (?, ?, ?)",
+                    [(collection_id, pid, now_ts) for pid in valid_ids],
+                )
+                conn.execute(
+                    "UPDATE collections SET updated_at = ? WHERE id = ?",
+                    (now_ts, collection_id),
+                )
+            conn.commit()
+        self._refresh_collections_cache()
+        for c in self.list_collections():
+            if c["id"] == collection_id:
+                return c
+        raise KeyError(collection_id)
+
+    def remove_photos_from_collection(
+        self, collection_id: int, photo_ids: Iterable[int]
+    ) -> dict[str, Any]:
+        ids = [int(pid) for pid in photo_ids]
+        now_ts = int(time.time())
+        with self._db_lock, self._connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM collections WHERE id = ?", (collection_id,)
+            ).fetchone()
+            if exists is None:
+                raise KeyError(collection_id)
+            if ids:
+                ph = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"DELETE FROM collection_items WHERE collection_id = ? AND photo_id IN ({ph})",
+                    [collection_id, *ids],
+                )
+                conn.execute(
+                    "UPDATE collections SET updated_at = ? WHERE id = ?",
+                    (now_ts, collection_id),
+                )
+            conn.commit()
+        self._refresh_collections_cache()
+        for c in self.list_collections():
+            if c["id"] == collection_id:
+                return c
+        raise KeyError(collection_id)
+
+    def clear_face_data(self) -> dict[str, int]:
+        """Privacy control: remove all local face embeddings and person clusters."""
+        with self._db_lock, self._connect() as conn:
+            f_cnt = int(conn.execute("SELECT COUNT(*) FROM photo_faces").fetchone()[0])
+            p_cnt = int(conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0])
+            conn.execute("DELETE FROM photo_faces")
+            conn.execute("DELETE FROM persons")
+            conn.execute("DELETE FROM person_names")
+            conn.execute("DELETE FROM person_splits")
+            conn.execute("UPDATE photo_analysis_state SET faces_done = 0")
+            conn.commit()
+        try:
+            for item in self.faces_dir.glob("*.webp"):
+                item.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.reload_memory_index()
+        return {"cleared_faces": f_cnt, "cleared_people": p_cnt}
 
     def ensure_photo_exif(self, photo_id: int) -> dict[str, str]:
         """Return cached camera/lens/exposure, reading from disk on-demand if online."""
@@ -1446,6 +1731,9 @@ class PhotoIndexer:
         file_kind: Optional[str] = None,
         cull: Optional[str] = None,
         color: Optional[str] = None,
+        asset_kind: Optional[str] = None,
+        collection_id: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -1466,6 +1754,9 @@ class PhotoIndexer:
                     file_kind=file_kind,
                     cull=cull,
                     color_hex=clean_color,
+                    asset_kind=asset_kind,
+                    collection_id=collection_id,
+                    person_id=person_id,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -1502,6 +1793,9 @@ class PhotoIndexer:
         ym: Optional[str] = None,
         cull: Optional[str] = None,
         color_hex: str = "",
+        asset_kind: Optional[str] = None,
+        collection_id: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> bool:
         pid = p["id"]
         if norm_folder and p["folder"] != norm_folder:
@@ -1556,6 +1850,20 @@ class PhotoIndexer:
         if color_hex:
             pal = self._photo_colors.get(pid, ())
             if color_match_score(color_hex, pal) <= 0.0:
+                return False
+        if collection_id is not None:
+            col_set = self._collection_photo_ids.get(int(collection_id), set())
+            if pid not in col_set:
+                return False
+        if person_id is not None:
+            per_set = self._person_to_photo_ids.get(int(person_id), set())
+            if pid not in per_set:
+                return False
+        if asset_kind:
+            ak = asset_kind.strip().lower()
+            if ak == "screenshots" and not self._is_screenshot_or_doc_locked(p):
+                return False
+            if ak == "photos" and self._is_screenshot_or_doc_locked(p):
                 return False
         return True
 
@@ -3121,6 +3429,9 @@ class PhotoIndexer:
         ym: Optional[str] = None,
         cull: Optional[str] = None,
         color: Optional[str] = None,
+        asset_kind: Optional[str] = None,
+        collection_id: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> int:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -3147,6 +3458,9 @@ class PhotoIndexer:
                     ym=ym,
                     cull=cull,
                     color_hex=clean_color,
+                    asset_kind=asset_kind,
+                    collection_id=collection_id,
+                    person_id=person_id,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -3179,6 +3493,9 @@ class PhotoIndexer:
         ym: Optional[str] = None,
         cull: Optional[str] = None,
         color: Optional[str] = None,
+        asset_kind: Optional[str] = None,
+        collection_id: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -3202,6 +3519,9 @@ class PhotoIndexer:
                     ym=ym,
                     cull=cull,
                     color_hex=clean_color,
+                    asset_kind=asset_kind,
+                    collection_id=collection_id,
+                    person_id=person_id,
                 ):
                     continue
                 sig = self._dedup_sigs[i]
@@ -3305,6 +3625,9 @@ class PhotoIndexer:
         ym: Optional[str] = None,
         cull: Optional[str] = None,
         color: Optional[str] = None,
+        asset_kind: Optional[str] = None,
+        collection_id: Optional[int] = None,
+        person_id: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search using time, person, GPS, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
@@ -3356,6 +3679,9 @@ class PhotoIndexer:
                     ym=ym,
                     cull=cull,
                     color_hex=clean_color,
+                    asset_kind=asset_kind,
+                    collection_id=collection_id,
+                    person_id=person_id,
                 )
                 and _matches_time(p["taken_at"], parsed, use_season=False)
             ]
