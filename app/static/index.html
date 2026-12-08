@@ -47,10 +47,44 @@
             <span data-i18n="tabCollections">收藏集</span>
             <span class="tab-count" id="tabCountCollections">0</span>
           </button>
+          <button type="button" class="mode-tab hidden" data-tab="videos" id="tabVideos">
+            <span data-i18n="tabVideosShort">视频</span>
+            <span class="tab-count" id="tabCountVideosNav">0</span>
+          </button>
+          <button type="button" class="mode-tab hidden" data-tab="similar" id="tabSimilar">
+            <span data-i18n="tabSimilar">相似分组</span>
+            <span class="tab-count" id="tabCountSimilarNav">0</span>
+          </button>
+          <button type="button" class="mode-tab hidden" data-tab="flaws" id="tabFlaws">
+            <span data-i18n="tabFlaws">瑕疵筛查</span>
+            <span class="tab-count" id="tabCountFlawsNav">0</span>
+          </button>
           <button type="button" class="mode-tab" data-tab="cleanup" id="tabCleanup">
             <span data-i18n="tabCleanup">整理</span>
             <span class="tab-count" id="tabCountCleanup">0</span>
           </button>
+          <div class="nav-customize-wrap" id="navCustomizeWrap">
+            <button
+              type="button"
+              class="nav-customize-btn"
+              id="btnCustomizeNav"
+              aria-haspopup="true"
+              aria-expanded="false"
+              title="自定义顶栏入口"
+              aria-label="自定义顶栏入口"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+            <div class="nav-customize-menu hidden" id="navCustomizeMenu" role="dialog" aria-label="自定义顶栏功能">
+              <div class="nav-customize-head">
+                <span data-i18n="navCustomizeTitle">顶栏入口</span>
+                <button type="button" class="nav-customize-reset" id="btnResetNavTabs" data-i18n="navCustomizeReset">恢复默认</button>
+              </div>
+              <div class="nav-customize-list" id="navCustomizeList"></div>
+            </div>
+          </div>
         </nav>
       </div>
 

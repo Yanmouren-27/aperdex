@@ -32,6 +32,7 @@
 
   const state = {
     tab: "photos",
+    visibleNavTabs: ["photos", "people", "screenshots", "collections", "cleanup"],
     mediaScope: "all",
     cleanupSubView: "similar",
     activeCollectionId: null,
@@ -108,16 +109,46 @@
     },
   };
 
+  const DEFAULT_NAV_TABS = ["photos", "people", "screenshots", "collections", "cleanup"];
+  const NAV_TAB_CATALOG = [
+    { id: "photos", i18nKey: "tabPhotos", countKey: "photos", locked: true },
+    { id: "people", i18nKey: "tabPeople", countKey: "people" },
+    { id: "screenshots", i18nKey: "tabScreenshots", countKey: "screenshots" },
+    { id: "collections", i18nKey: "tabCollections", countKey: "collections" },
+    { id: "cleanup", i18nKey: "tabCleanup", countKey: "cleanup" },
+    { divider: true },
+    { id: "videos", i18nKey: "tabVideosShort", countKey: "videos" },
+    { id: "similar", i18nKey: "tabSimilar", countKey: "similarGroups" },
+    { id: "flaws", i18nKey: "tabFlaws", countKey: "flaws" },
+  ];
+  const VALID_NAV_TAB_IDS = new Set(NAV_TAB_CATALOG.filter((x) => x.id).map((x) => x.id));
+
+  function loadSavedNavTabs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("aperdex.navTabs") || "null");
+      if (Array.isArray(raw)) {
+        const cleaned = raw.filter((id) => VALID_NAV_TAB_IDS.has(id));
+        if (!cleaned.includes("photos")) cleaned.unshift("photos");
+        return Array.from(new Set(cleaned));
+      }
+    } catch {
+      // Fall back to default tabs.
+    }
+    return [...DEFAULT_NAV_TABS];
+  }
+
   function isVideoMode() {
-    return state.tab === "photos" && state.mediaScope === "videos";
+    return state.tab === "videos" || (state.tab === "photos" && state.mediaScope === "videos");
   }
 
   function isSimilarGroupsMode() {
-    return state.tab === "cleanup" && state.cleanupSubView === "similar";
+    return (
+      state.tab === "similar" || (state.tab === "cleanup" && state.cleanupSubView === "similar")
+    );
   }
 
   function isFlawsMode() {
-    return state.tab === "cleanup" && state.cleanupSubView === "flaws";
+    return state.tab === "flaws" || (state.tab === "cleanup" && state.cleanupSubView === "flaws");
   }
 
   function isCollectionsOverview() {
@@ -181,6 +212,14 @@
     tabCountScreenshots: document.getElementById("tabCountScreenshots"),
     tabCountCollections: document.getElementById("tabCountCollections"),
     tabCountCleanup: document.getElementById("tabCountCleanup"),
+    tabCountVideosNav: document.getElementById("tabCountVideosNav"),
+    tabCountSimilarNav: document.getElementById("tabCountSimilarNav"),
+    tabCountFlawsNav: document.getElementById("tabCountFlawsNav"),
+    navCustomizeWrap: document.getElementById("navCustomizeWrap"),
+    btnCustomizeNav: document.getElementById("btnCustomizeNav"),
+    navCustomizeMenu: document.getElementById("navCustomizeMenu"),
+    navCustomizeList: document.getElementById("navCustomizeList"),
+    btnResetNavTabs: document.getElementById("btnResetNavTabs"),
     tabCountVideos: document.getElementById("tabCountVideos"),
     tabCountSimilar: document.getElementById("tabCountSimilar"),
     tabCountFlaws: document.getElementById("tabCountFlaws"),
@@ -1010,6 +1049,7 @@
 
     const showSearch =
       state.tab === "photos" ||
+      state.tab === "videos" ||
       isScreenshots ||
       isColDetail ||
       (state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair)));
@@ -3108,6 +3148,12 @@
     if (nextTab !== "collections") {
       state.activeCollectionId = null;
     }
+    if (nextTab === "videos" && state.folder) {
+      const folderRow = state.foldersCache.find((f) => f.folder === state.folder);
+      if (!folderRow || Number(folderRow.video_count || 0) === 0) {
+        state.folder = "";
+      }
+    }
     state.tab = nextTab;
     refreshView();
   }
@@ -4178,8 +4224,16 @@
         );
       }
       if (el.tabCountVideos) el.tabCountVideos.textContent = formatNumber(state.totals.videos);
+      if (el.tabCountVideosNav) el.tabCountVideosNav.textContent = formatNumber(state.totals.videos);
       if (el.tabCountSimilar) el.tabCountSimilar.textContent = formatNumber(state.totals.similarGroups);
+      if (el.tabCountSimilarNav) {
+        el.tabCountSimilarNav.textContent = formatNumber(state.totals.similarGroups);
+      }
       if (el.tabCountFlaws) el.tabCountFlaws.textContent = formatNumber(state.totals.flaws);
+      if (el.tabCountFlawsNav) el.tabCountFlawsNav.textContent = formatNumber(state.totals.flaws);
+      if (el.navCustomizeMenu && !el.navCustomizeMenu.classList.contains("hidden")) {
+        renderNavCustomizeList();
+      }
 
       state.foldersCache = s.folders || [];
       renderAlbums();
@@ -4461,6 +4515,20 @@
       if (!el.deviceMenuWrap.contains(ev.target)) {
         closeDeviceDropdown();
       }
+      if (el.navCustomizeWrap && !el.navCustomizeWrap.contains(ev.target)) {
+        closeNavCustomizeMenu();
+      }
+    });
+
+    el.btnCustomizeNav?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleNavCustomizeMenu();
+    });
+    el.btnResetNavTabs?.addEventListener("click", () => {
+      state.visibleNavTabs = [...DEFAULT_NAV_TABS];
+      saveNavTabs();
+      applyNavTabs();
+      renderNavCustomizeList();
     });
 
     el.modeNav.addEventListener("click", (ev) => {
@@ -4492,9 +4560,13 @@
       refreshView();
     });
     el.btnViewVideoMatches?.addEventListener("click", () => {
-      state.tab = "photos";
-      state.mediaScope = "videos";
       el.searchVideoHint?.classList.add("hidden");
+      if (state.visibleNavTabs.includes("videos")) {
+        state.tab = "videos";
+      } else {
+        state.tab = "photos";
+        state.mediaScope = "videos";
+      }
       refreshView();
     });
 
@@ -4659,7 +4731,7 @@
       state.activeLocation = "";
       state.activeColor = "";
       clearSelectedPhotos();
-      if (state.tab === "cleanup") {
+      if (state.tab === "cleanup" || state.tab === "similar") {
         state.tab = "photos";
       }
       clearSearchOnly();
@@ -5014,6 +5086,12 @@
       if (el.privacyModal && !el.privacyModal.classList.contains("hidden")) {
         if (ev.key === "Escape") closePrivacyModal();
         return;
+      }
+      if (el.navCustomizeMenu && !el.navCustomizeMenu.classList.contains("hidden")) {
+        if (ev.key === "Escape") {
+          closeNavCustomizeMenu();
+          return;
+        }
       }
       if (el.collectionPickerModal && !el.collectionPickerModal.classList.contains("hidden")) {
         if (ev.key === "Escape") closeCollectionPicker();
@@ -5925,7 +6003,100 @@
     );
   }
 
+  function saveNavTabs() {
+    localStorage.setItem("aperdex.navTabs", JSON.stringify(state.visibleNavTabs));
+  }
+
+  function applyNavTabs() {
+    const enabled = new Set(state.visibleNavTabs || DEFAULT_NAV_TABS);
+    enabled.add("photos");
+    el.modeNav.querySelectorAll(".mode-tab[data-tab]").forEach((btn) => {
+      btn.classList.toggle("hidden", !enabled.has(btn.dataset.tab));
+    });
+    if (!enabled.has(state.tab)) {
+      state.tab = "photos";
+      refreshView();
+    }
+  }
+
+  function getNavTabCount(countKey) {
+    if (countKey === "cleanup") {
+      return Number(state.totals.similarGroups || 0) + Number(state.totals.flaws || 0);
+    }
+    return Number(state.totals[countKey] || 0);
+  }
+
+  function renderNavCustomizeList() {
+    if (!el.navCustomizeList) return;
+    const enabled = new Set(state.visibleNavTabs || DEFAULT_NAV_TABS);
+    const frag = document.createDocumentFragment();
+    for (const item of NAV_TAB_CATALOG) {
+      if (item.divider) {
+        const div = document.createElement("div");
+        div.className = "nav-customize-divider";
+        frag.appendChild(div);
+        continue;
+      }
+      const row = document.createElement("label");
+      row.className = `nav-customize-item${item.locked ? " is-locked" : ""}`;
+      const left = document.createElement("span");
+      left.className = "nav-customize-item-left";
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = item.locked || enabled.has(item.id);
+      chk.disabled = Boolean(item.locked);
+      if (!item.locked) {
+        chk.addEventListener("change", () => {
+          const next = new Set(state.visibleNavTabs || DEFAULT_NAV_TABS);
+          if (chk.checked) {
+            next.add(item.id);
+          } else {
+            next.delete(item.id);
+          }
+          next.add("photos");
+          state.visibleNavTabs = NAV_TAB_CATALOG.filter((x) => x.id && next.has(x.id)).map(
+            (x) => x.id
+          );
+          saveNavTabs();
+          applyNavTabs();
+        });
+      }
+      const lbl = document.createElement("span");
+      lbl.textContent = i18n.t(item.i18nKey);
+      left.append(chk, lbl);
+
+      const cnt = document.createElement("span");
+      cnt.className = "nav-customize-count";
+      cnt.textContent = item.locked
+        ? i18n.t("navCustomizePinned")
+        : formatNumber(getNavTabCount(item.countKey));
+
+      row.append(left, cnt);
+      frag.appendChild(row);
+    }
+    el.navCustomizeList.replaceChildren(frag);
+  }
+
+  function closeNavCustomizeMenu() {
+    el.navCustomizeMenu?.classList.add("hidden");
+    el.btnCustomizeNav?.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleNavCustomizeMenu() {
+    if (!el.navCustomizeMenu) return;
+    const isHidden = el.navCustomizeMenu.classList.contains("hidden");
+    if (isHidden) {
+      renderNavCustomizeList();
+      el.navCustomizeMenu.classList.remove("hidden");
+      el.btnCustomizeNav?.setAttribute("aria-expanded", "true");
+    } else {
+      closeNavCustomizeMenu();
+    }
+  }
+
   async function init() {
+    state.visibleNavTabs = loadSavedNavTabs();
+    applyNavTabs();
     applyTheme();
     i18n.applyDom();
     applyViewPreferences();
