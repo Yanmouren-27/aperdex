@@ -57,6 +57,7 @@
     timeRange: "",
     activeYm: "",
     cullFilter: "",
+    filtersOpen: false,
     timelineMonths: [],
     rejectedSummary: { count: 0, total_bytes: 0 },
     indexPaused: false,
@@ -250,6 +251,8 @@
     btnIndexPause: document.getElementById("btnIndexPause"),
     btnIndexLowPower: document.getElementById("btnIndexLowPower"),
     toggleLowPower: document.getElementById("toggleLowPower"),
+    btnToggleFilters: document.getElementById("btnToggleFilters"),
+    filterActiveCount: document.getElementById("filterActiveCount"),
     filterBar: document.getElementById("filterBar"),
     filterTimeRange: document.getElementById("filterTimeRange"),
     filterOrientation: document.getElementById("filterOrientation"),
@@ -488,6 +491,7 @@
       btn.addEventListener("click", () => {
         state.activeLocation = state.activeLocation === key ? "" : key;
         clearSelectedPhotos();
+        updateFilterBarUI();
         refreshView();
       });
       frag.appendChild(btn);
@@ -518,6 +522,7 @@
       btn.addEventListener("click", () => {
         state.activeTag = state.activeTag === item.tag ? "" : item.tag;
         clearSelectedPhotos();
+        updateFilterBarUI();
         refreshView();
       });
       frag.appendChild(btn);
@@ -708,7 +713,11 @@
       state.tab === "videos" ||
       (state.tab === "people" && (Boolean(state.personId) || Boolean(state.coPair)));
     const showPhotoFilters = state.tab === "photos" && !state.similarId;
-    el.filterBar?.classList.toggle("hidden", !showPhotoFilters);
+    el.btnToggleFilters?.classList.toggle("hidden", !showPhotoFilters);
+    el.filterBar?.classList.toggle("hidden", !(showPhotoFilters && state.filtersOpen));
+    if (el.btnToggleFilters) {
+      el.btnToggleFilters.setAttribute("aria-expanded", showPhotoFilters && state.filtersOpen ? "true" : "false");
+    }
     if (!showPhotoFilters) {
       el.timelineRail?.classList.add("hidden");
     }
@@ -4036,6 +4045,7 @@
       state.similarId = null;
       state.query = nextQ;
       el.searchInput.value = state.query;
+      el.searchInput.blur();
       refreshView();
     });
 
@@ -4112,6 +4122,11 @@
     el.btnIndexPause?.addEventListener("click", () => setIndexingControl({ paused: !state.indexPaused }));
     el.btnIndexLowPower?.addEventListener("click", () => setIndexingControl({ low_power: !state.indexLowPower }));
     el.toggleLowPower?.addEventListener("change", () => setIndexingControl({ low_power: Boolean(el.toggleLowPower.checked) }));
+    el.btnToggleFilters?.addEventListener("click", () => {
+      state.filtersOpen = !state.filtersOpen;
+      updateTabChrome();
+      updateFilterBarUI();
+    });
     el.filterOrientation?.addEventListener("change", () => {
       state.orientation = el.filterOrientation.value;
       updateFilterBarUI();
@@ -4415,10 +4430,20 @@
   }
 
   function updateFilterBarUI() {
-    const hasAny = Boolean(
-      state.orientation || state.fileKind || state.timeRange || state.activeYm || state.cullFilter
-    );
-    el.btnClearFilters?.classList.toggle("hidden", !hasAny);
+    const activeCount = [
+      state.orientation,
+      state.fileKind,
+      state.timeRange || state.activeYm,
+      state.cullFilter,
+      state.activeLocation,
+      state.activeTag,
+    ].filter(Boolean).length;
+    el.btnClearFilters?.classList.toggle("hidden", activeCount === 0);
+    el.btnToggleFilters?.classList.toggle("is-active", activeCount > 0);
+    if (el.filterActiveCount) {
+      el.filterActiveCount.textContent = String(activeCount);
+      el.filterActiveCount.classList.toggle("hidden", activeCount === 0);
+    }
     el.filterOrientation?.classList.toggle("is-active", Boolean(state.orientation));
     el.filterFileKind?.classList.toggle("is-active", Boolean(state.fileKind));
     el.filterTimeRange?.classList.toggle("is-active", Boolean(state.timeRange || state.activeYm));
@@ -4431,10 +4456,14 @@
     state.timeRange = "";
     state.activeYm = "";
     state.cullFilter = "";
+    state.activeLocation = "";
+    state.activeTag = "";
     if (el.filterOrientation) el.filterOrientation.value = "";
     if (el.filterFileKind) el.filterFileKind.value = "";
     if (el.filterTimeRange) el.filterTimeRange.value = "";
     if (el.filterCull) el.filterCull.value = "";
+    renderLocationPills();
+    renderTagPills();
     updateFilterBarUI();
     refreshView();
   }

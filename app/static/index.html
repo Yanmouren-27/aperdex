@@ -30,6 +30,31 @@
           <span class="brand-title">Aperdex</span>
         </a>
 
+        <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
+          <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
+            <span data-i18n="tabPhotos">照片</span>
+            <span class="tab-count" id="tabCountPhotos">0</span>
+          </button>
+          <button type="button" class="mode-tab" data-tab="people" id="tabPeople">
+            <span data-i18n="tabPeople">人物面孔</span>
+            <span class="tab-count" id="tabCountPeople">0</span>
+          </button>
+          <button type="button" class="mode-tab" data-tab="videos" id="tabVideos">
+            <span data-i18n="tabVideos">视频画面</span>
+            <span class="tab-count" id="tabCountVideos">0</span>
+          </button>
+          <button type="button" class="mode-tab" data-tab="similar" id="tabSimilar">
+            <span data-i18n="tabSimilar">相似分组</span>
+            <span class="tab-count" id="tabCountSimilar">0</span>
+          </button>
+          <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
+            <span data-i18n="tabFlaws">瑕疵筛查</span>
+            <span class="tab-count" id="tabCountFlaws">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="toolbar-actions">
         <div class="device-menu-wrap" id="deviceMenuWrap">
           <button
             type="button"
@@ -47,16 +72,13 @@
           </button>
           <div class="device-dropdown hidden" id="deviceDropdown" role="listbox" aria-label="切换计算加速设备"></div>
         </div>
-      </div>
-
-      <div class="toolbar-actions">
-        <button type="button" class="btn btn-secondary" id="btnAddFolder">
+        <button type="button" class="btn btn-primary btn-add-folder" id="btnAddFolder">
           <span aria-hidden="true">+</span>
           <span data-i18n="btnAddFolder">添加文件夹</span>
         </button>
-        <button type="button" class="btn btn-secondary" id="btnReindex" data-i18n="btnReindex">更新索引</button>
-        <button type="button" class="btn btn-secondary" id="btnPacks" data-i18n="btnPacks">设置</button>
-        <button type="button" class="btn btn-secondary btn-lang" id="btnLang" title="Switch language / 切换中英文" data-i18n="btnLangLabel">EN</button>
+        <button type="button" class="btn btn-ghost" id="btnReindex" data-i18n="btnReindex">更新索引</button>
+        <button type="button" class="btn btn-ghost" id="btnPacks" data-i18n="btnPacks">设置</button>
+        <button type="button" class="btn btn-ghost btn-lang" id="btnLang" title="Switch language / 切换中英文" data-i18n="btnLangLabel">EN</button>
         <button type="button" class="btn btn-icon" id="btnTheme" aria-label="切换深浅主题" title="切换深浅主题">
           <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="4" />
@@ -95,58 +117,38 @@
         <button type="button" class="btn btn-secondary btn-sm" id="updateLater"></button>
       </div>
     </section>
-    <nav class="mode-nav" id="modeNav" aria-label="浏览分类">
-      <button type="button" class="mode-tab active" data-tab="photos" id="tabPhotos">
-        <span data-i18n="tabPhotos">照片</span>
-        <span class="tab-count" id="tabCountPhotos">0</span>
-      </button>
-      <button type="button" class="mode-tab" data-tab="people" id="tabPeople">
-        <span data-i18n="tabPeople">人物面孔</span>
-        <span class="tab-count" id="tabCountPeople">0</span>
-      </button>
-      <button type="button" class="mode-tab" data-tab="videos" id="tabVideos">
-        <span data-i18n="tabVideos">视频画面</span>
-        <span class="tab-count" id="tabCountVideos">0</span>
-      </button>
-      <button type="button" class="mode-tab" data-tab="similar" id="tabSimilar">
-        <span data-i18n="tabSimilar">相似分组</span>
-        <span class="tab-count" id="tabCountSimilar">0</span>
-      </button>
-      <button type="button" class="mode-tab" data-tab="flaws" id="tabFlaws">
-        <span data-i18n="tabFlaws">瑕疵筛查</span>
-        <span class="tab-count" id="tabCountFlaws">0</span>
-      </button>
-    </nav>
 
     <section class="search-hero" id="searchHero">
-      <form class="search-box" id="searchForm" autocomplete="off">
-        <span class="search-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-        </span>
-        <input
-          type="search"
-          id="searchInput"
-          class="search-input"
-          placeholder="输入你想找的画面内容，例如：城市街景、夜晚灯光、海边日落、人物合影…"
-          aria-label="搜索照片或视频画面内容"
-        />
-        <kbd class="shortcut-hint" id="shortcutHint">/</kbd>
-        <button type="button" class="clear-btn hidden" id="btnClearSearch" aria-label="清空搜索">×</button>
-        <button type="submit" class="search-submit" data-i18n="searchBtn">搜索</button>
-      </form>
+      <div class="search-shell">
+        <form class="search-box" id="searchForm" autocomplete="off">
+          <span class="search-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </span>
+          <input
+            type="search"
+            id="searchInput"
+            class="search-input"
+            placeholder="输入你想找的画面内容，例如：城市街景、夜晚灯光、海边日落、人物合影…"
+            aria-label="搜索照片或视频画面内容"
+          />
+          <kbd class="shortcut-hint" id="shortcutHint">/</kbd>
+          <button type="button" class="clear-btn hidden" id="btnClearSearch" aria-label="清空搜索">×</button>
+          <button type="submit" class="search-submit" data-i18n="searchBtn">搜索</button>
+        </form>
 
-      <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
-        <button type="button" class="chip" data-q="城市街景">城市街景</button>
-        <button type="button" class="chip" data-q="夜晚灯光">夜晚灯光</button>
-        <button type="button" class="chip" data-q="海边日落">海边日落</button>
-        <button type="button" class="chip" data-q="舞台演出">舞台演出</button>
-        <button type="button" class="chip" data-q="人物合影">人物合影</button>
-        <button type="button" class="chip" data-q="建筑天空">建筑天空</button>
-        <button type="button" class="chip" data-q="美食餐饮">美食餐饮</button>
-        <button type="button" class="chip" data-q="自然风光">自然风光</button>
+        <div class="quick-chips" id="quickChips" aria-label="推荐搜索词">
+          <button type="button" class="chip" data-q="城市街景">城市街景</button>
+          <button type="button" class="chip" data-q="夜晚灯光">夜晚灯光</button>
+          <button type="button" class="chip" data-q="海边日落">海边日落</button>
+          <button type="button" class="chip" data-q="舞台演出">舞台演出</button>
+          <button type="button" class="chip" data-q="人物合影">人物合影</button>
+          <button type="button" class="chip" data-q="建筑天空">建筑天空</button>
+          <button type="button" class="chip" data-q="美食餐饮">美食餐饮</button>
+          <button type="button" class="chip" data-q="自然风光">自然风光</button>
+        </div>
       </div>
 
       <div class="similar-bar hidden" id="similarBar">
@@ -269,13 +271,20 @@
 
       <div class="view-controls">
         <span class="result-stats" id="resultStats">加载照片库中…</span>
+        <button type="button" class="pill-control" id="btnToggleFilters" aria-expanded="false" aria-controls="filterBar">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <line x1="7" y1="12" x2="17" y2="12" />
+            <line x1="10" y1="18" x2="14" y2="18" />
+          </svg>
+          <span data-i18n="btnToggleFilters">筛选</span>
+          <span class="album-count hidden" id="filterActiveCount">0</span>
+        </button>
         <button type="button" class="pill-control" id="btnFilterFavs" aria-pressed="false" title="仅查看收藏照片">
           <span>★</span>
           <span data-i18n="btnFilterFavs">收藏</span>
           <span class="album-count hidden" id="favFilterCount">0</span>
         </button>
-        <div class="tag-pills" id="locationPills" aria-label="拍摄地点筛选"></div>
-        <div class="tag-pills" id="tagPills" aria-label="自定义标签筛选"></div>
         <button type="button" class="pill-control" id="btnSelectMode" aria-pressed="false" data-i18n="btnSelectMode">多选</button>
         <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张" data-i18n="btnFoldSimilar">折叠相似</button>
         <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看" data-i18n="btnShuffle">随机逛逛</button>
@@ -287,38 +296,42 @@
           <button type="button" class="seg-btn active" data-density="comfortable" id="btnDensityComfortable" data-i18n="btnDensityComfortable">大图</button>
           <button type="button" class="seg-btn" data-density="compact" id="btnDensityCompact" data-i18n="btnDensityCompact">紧凑</button>
         </div>
+        <button type="button" class="btn btn-warn btn-sm hidden" id="btnCleanRejected"></button>
       </div>
     </section>
 
-    <section class="filter-bar" id="filterBar" aria-label="组合筛选">
-      <div class="filter-bar-left">
-        <select id="filterTimeRange" class="filter-select" aria-label="按拍摄时间筛选">
-          <option value="" data-i18n="filterTimeAll">全部时间</option>
-          <option value="7d" data-i18n="filterTime7d">近 7 天</option>
-          <option value="30d" data-i18n="filterTime30d">近 30 天</option>
-          <option value="365d" data-i18n="filterTime1y">近一年</option>
-        </select>
-        <select id="filterOrientation" class="filter-select" aria-label="按构图方向筛选">
-          <option value="" data-i18n="filterOriAll">全部构图</option>
-          <option value="landscape" data-i18n="filterOriLandscape">横图</option>
-          <option value="portrait" data-i18n="filterOriPortrait">竖图</option>
-          <option value="square" data-i18n="filterOriSquare">方图</option>
-        </select>
-        <select id="filterFileKind" class="filter-select" aria-label="按文件格式筛选">
-          <option value="" data-i18n="filterKindAll">全部格式</option>
-          <option value="raw" data-i18n="filterKindRaw">相机原片 RAW</option>
-          <option value="standard" data-i18n="filterKindStandard">普通照片</option>
-        </select>
-        <select id="filterCull" class="filter-select" aria-label="按选片标记筛选">
-          <option value="" data-i18n="filterCullAll">全部选片</option>
-          <option value="rated" data-i18n="filterCullRated">已标星</option>
-          <option value="rejected" data-i18n="filterCullRejected">待清理废片</option>
-          <option value="hide_rejected" data-i18n="filterCullHideRejected">隐藏废片</option>
-        </select>
-        <button type="button" class="pill-control hidden" id="btnClearFilters" data-i18n="btnClearFilters">清空筛选</button>
+    <section class="filter-bar hidden" id="filterBar" aria-label="组合筛选">
+      <div class="filter-bar-row">
+        <div class="filter-bar-left">
+          <select id="filterTimeRange" class="filter-select" aria-label="按拍摄时间筛选">
+            <option value="" data-i18n="filterTimeAll">全部时间</option>
+            <option value="7d" data-i18n="filterTime7d">近 7 天</option>
+            <option value="30d" data-i18n="filterTime30d">近 30 天</option>
+            <option value="365d" data-i18n="filterTime1y">近一年</option>
+          </select>
+          <select id="filterOrientation" class="filter-select" aria-label="按构图方向筛选">
+            <option value="" data-i18n="filterOriAll">全部构图</option>
+            <option value="landscape" data-i18n="filterOriLandscape">横图</option>
+            <option value="portrait" data-i18n="filterOriPortrait">竖图</option>
+            <option value="square" data-i18n="filterOriSquare">方图</option>
+          </select>
+          <select id="filterFileKind" class="filter-select" aria-label="按文件格式筛选">
+            <option value="" data-i18n="filterKindAll">全部格式</option>
+            <option value="raw" data-i18n="filterKindRaw">相机原片 RAW</option>
+            <option value="standard" data-i18n="filterKindStandard">普通照片</option>
+          </select>
+          <select id="filterCull" class="filter-select" aria-label="按选片标记筛选">
+            <option value="" data-i18n="filterCullAll">全部选片</option>
+            <option value="rated" data-i18n="filterCullRated">已标星</option>
+            <option value="rejected" data-i18n="filterCullRejected">待清理废片</option>
+            <option value="hide_rejected" data-i18n="filterCullHideRejected">隐藏废片</option>
+          </select>
+          <button type="button" class="pill-control hidden" id="btnClearFilters" data-i18n="btnClearFilters">清空筛选</button>
+        </div>
       </div>
-      <div class="filter-bar-right">
-        <button type="button" class="btn btn-warn btn-sm hidden" id="btnCleanRejected"></button>
+      <div class="filter-pills-row" id="filterPillsRow">
+        <div class="tag-pills" id="locationPills" aria-label="拍摄地点筛选"></div>
+        <div class="tag-pills" id="tagPills" aria-label="自定义标签筛选"></div>
       </div>
     </section>
 
