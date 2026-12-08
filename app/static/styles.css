@@ -3628,8 +3628,8 @@ input {
    ========================================================================== */
 
 .settings-shell.packs-dialog {
-  width: min(780px, calc(100vw - 32px));
-  max-height: min(640px, calc(100vh - 48px));
+  width: min(800px, calc(100vw - 32px));
+  max-height: min(760px, calc(100vh - 48px));
   padding: 0;
   overflow: hidden;
   display: grid;
@@ -3645,6 +3645,7 @@ input {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-height: 0;
   padding: 20px 14px 16px;
   background: var(--bg);
   border-right: 1px solid var(--border);
