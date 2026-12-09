@@ -289,7 +289,6 @@
     peopleToolbar: document.getElementById("peopleToolbar"),
     btnPeopleListView: document.getElementById("btnPeopleListView"),
     btnPeopleGraphView: document.getElementById("btnPeopleGraphView"),
-    peopleViewHint: document.getElementById("peopleViewHint"),
     btnToggleSimilarPeople: document.getElementById("btnToggleSimilarPeople"),
     similarPeopleCount: document.getElementById("similarPeopleCount"),
     similarPeopleWrap: document.getElementById("similarPeopleWrap"),
@@ -5874,10 +5873,11 @@
     if (!el.collectionPickerModal) return;
     pickerPhotoIds = Array.from(new Set((photoIds || []).map(Number).filter(Boolean)));
     if (el.collectionPickerSub) {
-      el.collectionPickerSub.textContent =
-        pickerPhotoIds.length > 1
-          ? i18n.t("collectionPickerSubMany", { n: formatNumber(pickerPhotoIds.length) })
-          : i18n.t("collectionPickerSubOne");
+      const showSub = pickerPhotoIds.length > 1;
+      el.collectionPickerSub.classList.toggle("hidden", !showSub);
+      el.collectionPickerSub.textContent = showSub
+        ? i18n.t("collectionPickerSubMany", { n: formatNumber(pickerPhotoIds.length) })
+        : "";
     }
     if (el.newCollectionNameInput) {
       el.newCollectionNameInput.value = suggestedName || "";
