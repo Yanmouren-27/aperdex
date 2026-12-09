@@ -718,6 +718,7 @@ def api_search(
     collection_id: Optional[int] = Query(default=None),
     person_id: Optional[int] = Query(default=None),
     include_videos: bool = Query(default=False),
+    include_low_confidence: bool = Query(default=True),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -773,29 +774,66 @@ def api_search(
     _require_core_models()
 
     eng = get_engine()
-    raw_hits = idx.search_photos(
-        query_text,
-        eng,
-        folder=norm_folder,
-        limit=limit + 1,
-        offset=offset,
-        fold_similar=fold_similar,
-        favorites_only=favorites_only,
-        tag=tag,
-        location=location,
-        orientation=orientation,
-        file_kind=file_kind,
-        date_from=date_from,
-        date_to=date_to,
-        ym=ym,
-        cull=cull,
-        color=color,
-        asset_kind=asset_kind,
-        collection_id=collection_id,
-        person_id=person_id,
-    )
-    has_more = len(raw_hits) > limit
-    results = raw_hits[:limit]
+    if include_low_confidence:
+        raw_hits = idx.search_photos(
+            query_text,
+            eng,
+            folder=norm_folder,
+            limit=limit + 1,
+            offset=offset,
+            fold_similar=fold_similar,
+            favorites_only=favorites_only,
+            tag=tag,
+            location=location,
+            orientation=orientation,
+            file_kind=file_kind,
+            date_from=date_from,
+            date_to=date_to,
+            ym=ym,
+            cull=cull,
+            color=color,
+            asset_kind=asset_kind,
+            collection_id=collection_id,
+            person_id=person_id,
+        )
+        has_more = len(raw_hits) > limit
+        results = raw_hits[:limit]
+        low_confidence_count = 0
+        total_in_scope = offset + len(results) + (1 if has_more else 0)
+    else:
+        all_hits = idx.search_photos(
+            query_text,
+            eng,
+            folder=norm_folder,
+            limit=max(offset + limit + 1, 240),
+            offset=0,
+            fold_similar=fold_similar,
+            favorites_only=favorites_only,
+            tag=tag,
+            location=location,
+            orientation=orientation,
+            file_kind=file_kind,
+            date_from=date_from,
+            date_to=date_to,
+            ym=ym,
+            cull=cull,
+            color=color,
+            asset_kind=asset_kind,
+            collection_id=collection_id,
+            person_id=person_id,
+        )
+        high_hits = [r for r in all_hits if r.get("confidence", "high") == "high"]
+        low_hits = [r for r in all_hits if r.get("confidence", "high") != "high"]
+        if high_hits:
+            results = high_hits[offset : offset + limit]
+            has_more = (offset + limit) < len(high_hits)
+            low_confidence_count = len(low_hits)
+            total_in_scope = len(high_hits)
+        else:
+            results = all_hits[offset : offset + limit]
+            has_more = (offset + limit) < len(all_hits)
+            low_confidence_count = 0
+            total_in_scope = len(all_hits)
     video_matches_count = 0
     if (
         include_videos
@@ -810,17 +848,20 @@ def api_search(
                 query_text=query_text,
                 engine=eng,
                 folder=norm_folder,
-                limit=12,
+                limit=24,
                 offset=0,
             )
-            video_matches_count = len(v_payload.get("results") or [])
+            v_all = v_payload.get("results") or []
+            v_hi = [v for v in v_all if v.get("confidence", "high") == "high"]
+            video_matches_count = len(v_hi) if v_hi else len(v_all)
         except Exception:
             video_matches_count = 0
     resp: dict[str, Any] = {
         "query": query_text,
         "results": results,
-        "total_in_scope": offset + len(results) + (1 if has_more else 0),
+        "total_in_scope": total_in_scope,
         "has_more": has_more,
+        "low_confidence_count": low_confidence_count,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
     if include_videos:
@@ -1188,7 +1229,13 @@ def api_reveal(photo_id: int) -> dict[str, str]:
 @app.get("/api/people")
 def api_people() -> dict[str, Any]:
     idx = get_indexer()
-    return {"people": idx.list_people()}
+    people = idx.list_people()
+    hi_cnt = sum(1 for p in people if p.get("confidence", "high") == "high")
+    return {
+        "people": people,
+        "high_confidence_count": hi_cnt,
+        "low_confidence_count": len(people) - hi_cnt,
+    }
 
 
 @app.get("/api/people/similar")
@@ -1272,6 +1319,7 @@ def api_person_photos(
     limit: int = Query(default=80, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     fold_similar: bool = Query(default=False),
+    include_low_confidence: bool = Query(default=True),
 ) -> dict[str, Any]:
     idx = get_indexer()
     person = idx.get_person(person_id)
@@ -1283,31 +1331,55 @@ def api_person_photos(
     query_text = q.strip()
     if query_text:
         _require_core_models()
-    raw_results = idx.person_photos(
-        person_id=person_id,
-        query_text=query_text,
-        engine=get_engine() if query_text else None,
-        folder=norm_folder,
-        limit=limit + 1 if query_text else limit,
-        offset=offset,
-        fold_similar=fold_similar,
-    )
-    if query_text:
-        has_more = len(raw_results) > limit
-        results = raw_results[:limit]
-        total_scope = offset + len(results) + (1 if has_more else 0)
-    else:
-        results = raw_results
-        total_scope = idx.count_person_photos(
-            person_id, folder=norm_folder, fold_similar=fold_similar
+    low_confidence_count = 0
+    if query_text and not include_low_confidence:
+        all_results = idx.person_photos(
+            person_id=person_id,
+            query_text=query_text,
+            engine=get_engine(),
+            folder=norm_folder,
+            limit=max(offset + limit + 1, 200),
+            offset=0,
+            fold_similar=fold_similar,
         )
-        has_more = (offset + len(results)) < total_scope
+        hi = [r for r in all_results if r.get("confidence", "high") == "high"]
+        lo = [r for r in all_results if r.get("confidence", "high") != "high"]
+        if hi:
+            results = hi[offset : offset + limit]
+            has_more = (offset + limit) < len(hi)
+            total_scope = len(hi)
+            low_confidence_count = len(lo)
+        else:
+            results = all_results[offset : offset + limit]
+            has_more = (offset + limit) < len(all_results)
+            total_scope = len(all_results)
+    else:
+        raw_results = idx.person_photos(
+            person_id=person_id,
+            query_text=query_text,
+            engine=get_engine() if query_text else None,
+            folder=norm_folder,
+            limit=limit + 1 if query_text else limit,
+            offset=offset,
+            fold_similar=fold_similar,
+        )
+        if query_text:
+            has_more = len(raw_results) > limit
+            results = raw_results[:limit]
+            total_scope = offset + len(results) + (1 if has_more else 0)
+        else:
+            results = raw_results
+            total_scope = idx.count_person_photos(
+                person_id, folder=norm_folder, fold_similar=fold_similar
+            )
+            has_more = (offset + len(results)) < total_scope
     return {
         "person": person,
         "query": query_text,
         "results": results,
         "total_in_scope": total_scope,
         "has_more": has_more,
+        "low_confidence_count": low_confidence_count,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
@@ -1339,6 +1411,7 @@ def api_videos_search(
     folder: Optional[str] = Query(default=None),
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    include_low_confidence: bool = Query(default=True),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -1346,6 +1419,34 @@ def api_videos_search(
     query_text = q.strip()
     if query_text:
         _require_core_models()
+    if query_text and not include_low_confidence:
+        payload = idx.search_videos(
+            query_text=query_text,
+            engine=get_engine(),
+            folder=norm_folder,
+            limit=max(offset + limit + 1, 120),
+            offset=0,
+        )
+        all_v = payload["results"]
+        hi = [v for v in all_v if v.get("confidence", "high") == "high"]
+        lo = [v for v in all_v if v.get("confidence", "high") != "high"]
+        if hi:
+            return {
+                "query": query_text,
+                "results": hi[offset : offset + limit],
+                "total_in_scope": len(hi),
+                "has_more": (offset + limit) < len(hi),
+                "low_confidence_count": len(lo),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+        return {
+            "query": query_text,
+            "results": all_v[offset : offset + limit],
+            "total_in_scope": len(all_v),
+            "has_more": (offset + limit) < len(all_v),
+            "low_confidence_count": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }
     payload = idx.search_videos(
         query_text=query_text,
         engine=get_engine() if query_text else None,
@@ -1358,6 +1459,7 @@ def api_videos_search(
         "results": payload["results"],
         "total_in_scope": payload["total_in_scope"],
         "has_more": payload.get("has_more", False),
+        "low_confidence_count": 0,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 

@@ -4826,3 +4826,179 @@ input {
   background: var(--border);
   margin: 4px 6px;
 }
+
+/* ── Symbol-First Toolbar & Lightbox Icon Grid ── */
+.pill-control.pill-icon {
+  min-width: 30px;
+  padding: 0 8px;
+  justify-content: center;
+}
+
+.pill-control.pill-with-icon {
+  padding: 0 10px;
+  gap: 5px;
+}
+
+.pill-control svg,
+.seg-btn.seg-icon svg {
+  flex: none;
+  display: block;
+}
+
+.pill-control.active .icon-star,
+.pill-control[aria-pressed="true"] .icon-star {
+  fill: currentColor;
+}
+
+.seg-btn.seg-icon {
+  width: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.lightbox-actions .lb-act {
+  height: 36px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lightbox-actions .lb-act svg {
+  flex: none;
+  display: block;
+}
+
+.lightbox-actions .lb-act.active .icon-star {
+  fill: var(--amber);
+  stroke: var(--amber);
+}
+
+.lightbox-actions .lb-act.active {
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  color: var(--amber);
+}
+
+.lightbox-actions .lb-act-full {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 820px) {
+  .lightbox-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lightbox-actions .lb-act {
+    flex: initial;
+  }
+}
+
+/* ── Confidence Tiering & Hairline Show-More Divider ── */
+.expand-more-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin: 22px 0 32px;
+}
+
+.expand-more-wrap::before,
+.expand-more-wrap::after {
+  content: "";
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--border);
+}
+
+.expand-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+
+.expand-more-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.expand-more-btn:active {
+  transform: translateY(0.5px);
+}
+
+.expand-more-chevron {
+  transition: transform 0.18s ease;
+}
+
+.expand-more-btn.is-expanded .expand-more-chevron {
+  transform: rotate(180deg);
+}
+
+.photo-card.is-low-confidence {
+  opacity: 0.86;
+  transition: opacity 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.photo-card.is-low-confidence:hover {
+  opacity: 1;
+}
+
+.photo-card.is-low-confidence .match-badge {
+  opacity: 0.72;
+}
+
+.person-card.is-low-confidence {
+  opacity: 0.82;
+  transition: opacity 0.18s ease, transform 0.16s ease, border-color 0.16s ease;
+}
+
+.person-card.is-low-confidence:hover {
+  opacity: 1;
+}
+
+.result-stats {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.person-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-content-head {
+  padding-bottom: 12px;
+}
+
+.setting-switch-row {
+  min-height: 48px;
+}

@@ -181,6 +181,22 @@ def _compute_adaptive_cutoff(
     return cutoff, median, std, False
 
 
+def _compute_high_confidence_cutoff(
+    sub_scores: np.ndarray,
+    emb_dim: int,
+    median: float,
+    std: float,
+    *,
+    min_pool: int = 20,
+) -> float:
+    """Tighter threshold for primary high-confidence hits; lower hits live behind 'Show more'."""
+    if emb_dim < 128 or len(sub_scores) < min_pool:
+        return -1.0
+    top_score = float(sub_scores.max())
+    hi_floor = 0.422 if len(sub_scores) >= 200 else 0.375
+    return max(hi_floor, median + 2.2 * std, top_score - 0.032)
+
+
 def _calibrated_match_pct(
     score: float,
     median: float,
@@ -3921,6 +3937,10 @@ class PhotoIndexer:
             raw_scores, emb_dim, min_pool=20
         )
         adaptive = emb_dim >= 128 and len(raw_scores) >= 20
+        high_cutoff = _compute_high_confidence_cutoff(
+            raw_scores, emb_dim, median, std, min_pool=20
+        )
+        top_score = float(raw_scores.max()) if raw_scores.size > 0 else 0.0
         semantic_anime_weights: dict[str, float] = {}
         if self._anime_tags and not anime_query.concept_groups and not anime_query.english:
             semantic_anime_weights = self._match_anime_tags_semantically(q_vec, engine)
@@ -3963,20 +3983,33 @@ class PhotoIndexer:
                 if sig in seen_sigs:
                     continue
                 seen_sigs.add(sig)
+                pct = _calibrated_match_pct(
+                    raw_sim,
+                    median,
+                    std,
+                    adaptive,
+                    exact_hit=exact_hit,
+                    lex_boost=total_lex,
+                )
+                is_high = (
+                    exact_hit
+                    or total_lex >= 0.14
+                    or not adaptive
+                    or (raw_sim >= high_cutoff and pct >= 65)
+                )
                 results.append(
                     {
                         **self._enrich_photo(self._photos[orig_idx]),
                         "score": round(raw_sim, 4),
-                        "match_pct": _calibrated_match_pct(
-                            raw_sim,
-                            median,
-                            std,
-                            adaptive,
-                            exact_hit=exact_hit,
-                            lex_boost=total_lex,
-                        ),
+                        "match_pct": pct,
+                        "confidence": "high" if is_high else "low",
                     }
                 )
+            if adaptive and results and not any(r["confidence"] == "high" for r in results):
+                for r in results:
+                    sc = float(r.get("score") or 0.0)
+                    if sc >= top_score - 0.022 and int(r.get("match_pct") or 0) >= 58:
+                        r["confidence"] = "high"
             if fold_similar:
                 results = self._fold_similar_items_locked(results, use_embedding_fallback=True)
             start = max(0, int(offset))
@@ -4004,7 +4037,15 @@ class PhotoIndexer:
 
     def list_people(self) -> list[dict[str, Any]]:
         with self._mem_lock:
-            return [dict(p) for p in self._persons]
+            out: list[dict[str, Any]] = []
+            for p in self._persons:
+                d = dict(p)
+                is_high = bool(str(d.get("name") or "").strip()) or int(
+                    d.get("photo_count") or 0
+                ) >= 3
+                d["confidence"] = "high" if is_high else "low"
+                out.append(d)
+            return out
 
     def get_person(self, person_id: int) -> Optional[dict[str, Any]]:
         with self._mem_lock:
@@ -4302,8 +4343,12 @@ class PhotoIndexer:
                     best_arr, emb_dim, min_pool=10
                 )
                 adaptive = emb_dim >= 128 and len(best_arr) >= 10
+                high_cutoff = _compute_high_confidence_cutoff(
+                    best_arr, emb_dim, median, std, min_pool=10
+                )
             else:
                 cutoff, median, std, no_visual_match, adaptive = -1.0, 0.0, 1.0, False, False
+                high_cutoff = -1.0
 
             ranked: list[tuple[float, str, dict[str, Any]]] = []
             for v, best_sim, best_fidx, scene_frames, lex_boost, exact_hit in prepared:
@@ -4353,6 +4398,13 @@ class PhotoIndexer:
                     if month is not None and month in parsed.season_months:
                         season_boost = 0.025
 
+                is_high = (
+                    exact_hit
+                    or lex_boost >= 0.14
+                    or not adaptive
+                    or frame_scores is None
+                    or (best_sim >= high_cutoff and int(best_match_pct or 0) >= 65)
+                )
                 payload = {
                     **v,
                     "best_frame_id": best_frame["frame_id"],
@@ -4361,6 +4413,7 @@ class PhotoIndexer:
                     ),
                     "match_pct": best_match_pct,
                     "score": round(best_sim, 4) if frame_scores is not None else None,
+                    "confidence": "high" if is_high else "low",
                     "scene_frames": scene_frames,
                 }
                 score_key = (

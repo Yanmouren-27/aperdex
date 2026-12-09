@@ -49,6 +49,9 @@
     similarPeopleOpen: false,
     similarPeopleTotal: 0,
     peopleCache: [],
+    showLowConfidencePeople: false,
+    showLowConfidenceSearch: false,
+    lowConfidenceSearchCount: 0,
     coPair: null,
     flawKind: "all",
     aspect: localStorage.getItem("photoAspect") || "natural",
@@ -305,6 +308,12 @@
     btnGraphFit: document.getElementById("btnGraphFit"),
     graphCanvasBox: document.getElementById("graphCanvasBox"),
     peopleGraphSvg: document.getElementById("peopleGraphSvg"),
+    peopleShowMoreWrap: document.getElementById("peopleShowMoreWrap"),
+    btnPeopleShowMore: document.getElementById("btnPeopleShowMore"),
+    peopleShowMoreLabel: document.getElementById("peopleShowMoreLabel"),
+    searchShowMoreWrap: document.getElementById("searchShowMoreWrap"),
+    btnSearchShowMore: document.getElementById("btnSearchShowMore"),
+    searchShowMoreLabel: document.getElementById("searchShowMoreLabel"),
     flawBar: document.getElementById("flawBar"),
     flawPills: document.getElementById("flawPills"),
     flawCntAll: document.getElementById("flawCntAll"),
@@ -646,7 +655,9 @@
 
   function renderSearchPeopleRow() {
     if (!el.searchPeopleRow) return;
-    const people = state.peopleCache || [];
+    const allPeople = state.peopleCache || [];
+    const highPeople = allPeople.filter((p) => p.confidence !== "low");
+    const people = highPeople.length > 0 ? highPeople : allPeople;
     if (!isPhotoSearchableView() || people.length === 0) {
       el.searchPeopleRow.classList.add("hidden");
       el.searchPeopleRow.replaceChildren();
@@ -1121,9 +1132,9 @@
       el.btnSelectMode.classList.toggle("hidden", !canMultiSelect);
       el.btnSelectMode.classList.toggle("active", state.selectMode);
       el.btnSelectMode.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
-      el.btnSelectMode.textContent = i18n.t(
-        state.selectMode ? "btnSelectModeExit" : "btnSelectMode"
-      );
+      const selTitle = i18n.t(state.selectMode ? "btnSelectModeExit" : "btnSelectMode");
+      el.btnSelectMode.setAttribute("title", selTitle);
+      el.btnSelectMode.setAttribute("aria-label", selTitle);
     }
 
     el.btnShuffle.classList.toggle(
@@ -1135,7 +1146,11 @@
       el.similarPeopleWrap.classList.add("hidden");
       el.peopleGraphWrap.classList.add("hidden");
       el.peopleGrid.classList.add("hidden");
+      el.peopleShowMoreWrap?.classList.add("hidden");
     } else {
+      if (isPeopleGraph) {
+        el.peopleShowMoreWrap?.classList.add("hidden");
+      }
       el.btnPeopleListView.classList.toggle("active", !isPeopleGraph);
       el.btnPeopleGraphView.classList.toggle("active", isPeopleGraph);
       const hasSug = state.similarPeopleTotal > 0;
@@ -1312,10 +1327,15 @@
         n: members.length,
         pct: grp.max_similarity_pct || 0,
       });
-      const sub = document.createElement("span");
-      sub.className = "sim-sug-sub";
-      sub.textContent = i18n.t("simGroupHint");
-      titleWrap.append(title, sub);
+      const hintText = i18n.t("simGroupHint");
+      if (hintText) {
+        const sub = document.createElement("span");
+        sub.className = "sim-sug-sub";
+        sub.textContent = hintText;
+        titleWrap.append(title, sub);
+      } else {
+        titleWrap.append(title);
+      }
 
       const actions = document.createElement("div");
       actions.className = "sim-sug-actions";
@@ -1506,6 +1526,7 @@
     el.emptyState.classList.toggle("hidden", people.length > 0);
     el.peopleGrid.classList.toggle("hidden", people.length === 0);
     el.gallery.classList.add("hidden");
+    el.searchShowMoreWrap?.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.loadMoreSentinel.classList.add("hidden");
 
@@ -1514,13 +1535,23 @@
       el.emptyTitle.textContent = i18n.t("emptyNoPeopleTitle");
       updatePeopleEmptyAction(false);
       el.peopleGrid.replaceChildren();
+      el.peopleShowMoreWrap?.classList.add("hidden");
       return;
     }
 
+    const highPeople = people.filter((p) => p.confidence !== "low");
+    const lowPeople = people.filter((p) => p.confidence === "low");
+    const hasTierSplit = highPeople.length > 0 && lowPeople.length > 0;
+    const visiblePeople =
+      hasTierSplit && !state.showLowConfidencePeople ? highPeople : people;
+
     const frag = document.createDocumentFragment();
-    for (const p of people) {
+    for (const p of visiblePeople) {
       const card = document.createElement("article");
       card.className = "person-card";
+      if (p.confidence === "low") {
+        card.classList.add("is-low-confidence");
+      }
       card.setAttribute("role", "button");
       card.tabIndex = 0;
       card.dataset.pid = String(p.id);
@@ -1551,6 +1582,17 @@
       frag.appendChild(card);
     }
     el.peopleGrid.replaceChildren(frag);
+
+    if (el.peopleShowMoreWrap && el.btnPeopleShowMore && el.peopleShowMoreLabel) {
+      el.peopleShowMoreWrap.classList.toggle("hidden", !hasTierSplit);
+      if (hasTierSplit) {
+        const expanded = Boolean(state.showLowConfidencePeople);
+        el.btnPeopleShowMore.classList.toggle("is-expanded", expanded);
+        el.peopleShowMoreLabel.textContent = expanded
+          ? i18n.t("showLessLabel")
+          : i18n.t("showMoreFmt", { n: formatNumber(lowPeople.length) });
+      }
+    }
   }
 
   function pickAutoGraphMinShared(allEdges) {
@@ -1623,6 +1665,8 @@
     state.graphController = null;
     el.emptyState.classList.add("hidden");
     el.gallery.classList.add("hidden");
+    el.peopleShowMoreWrap?.classList.add("hidden");
+    el.searchShowMoreWrap?.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.loadMoreSentinel.classList.add("hidden");
 
@@ -2353,6 +2397,9 @@
     }
 
     if (typeof p.match_pct === "number") {
+      if (p.confidence === "low") {
+        card.classList.add("is-low-confidence");
+      }
       const badge = document.createElement("span");
       badge.className = "match-badge";
       badge.textContent = i18n.t("cardMatchBadge", { pct: p.match_pct });
@@ -2498,6 +2545,7 @@
     }
 
     el.peopleGrid.classList.add("hidden");
+    el.peopleShowMoreWrap?.classList.add("hidden");
     el.peopleGraphWrap.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.collectionsGrid?.classList.add("hidden");
@@ -2557,6 +2605,8 @@
     if (!el.collectionsGrid) return;
     el.gallery.classList.add("hidden");
     el.peopleGrid.classList.add("hidden");
+    el.peopleShowMoreWrap?.classList.add("hidden");
+    el.searchShowMoreWrap?.classList.add("hidden");
     el.peopleGraphWrap.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
 
@@ -2631,6 +2681,8 @@
     }
     el.gallery.classList.add("hidden");
     el.peopleGrid.classList.add("hidden");
+    el.peopleShowMoreWrap?.classList.add("hidden");
+    el.searchShowMoreWrap?.classList.add("hidden");
     el.peopleGraphWrap.classList.add("hidden");
     el.emptyState.classList.toggle("hidden", state.similarGroups.length > 0);
     el.similarGroupsList.classList.toggle("hidden", state.similarGroups.length === 0);
@@ -2735,6 +2787,28 @@
     }
   }
 
+  function updateSearchShowMoreUI() {
+    if (!el.searchShowMoreWrap || !el.searchShowMoreLabel) return;
+    const inGallerySearch =
+      Boolean(state.query) &&
+      !state.similarId &&
+      !viewFailure &&
+      state.items.length > 0 &&
+      !el.gallery.classList.contains("hidden");
+    const show =
+      inGallerySearch &&
+      !state.showLowConfidenceSearch &&
+      state.lowConfidenceSearchCount > 0 &&
+      !state.pagination.hasMore &&
+      !state.pagination.loading;
+    el.searchShowMoreWrap.classList.toggle("hidden", !show);
+    if (show) {
+      el.searchShowMoreLabel.textContent = i18n.t("showMoreFmt", {
+        n: formatNumber(state.lowConfidenceSearchCount),
+      });
+    }
+  }
+
   function updateSentinelUI() {
     const supportsScroll =
       (isPhotoSearchableView() && !state.similarId && state.mode !== "random") ||
@@ -2754,13 +2828,17 @@
       return;
     }
 
-    el.loadMoreSentinel.classList.remove("hidden");
     if (state.pagination.loading) {
+      el.loadMoreSentinel.classList.remove("hidden");
       el.loadMoreText.textContent = i18n.t("loadMoreLoading");
     } else if (state.pagination.hasMore) {
-      el.loadMoreText.textContent = i18n.t("loadMoreScroll");
+      const scrollTxt = i18n.t("loadMoreScroll");
+      el.loadMoreSentinel.classList.remove("hidden");
+      el.loadMoreText.textContent = scrollTxt;
     } else {
-      el.loadMoreText.textContent = i18n.t("loadMoreDone");
+      const doneTxt = i18n.t("loadMoreDone");
+      el.loadMoreText.textContent = doneTxt;
+      el.loadMoreSentinel.classList.toggle("hidden", !doneTxt);
     }
   }
 
@@ -2831,9 +2909,14 @@
     });
   }
 
-  async function refreshView(append = false) {
+  async function refreshView(append = false, opts = {}) {
     const token = append ? activeLoadToken : ++activeLoadToken;
     if (!append) {
+      if (!opts.keepLowConfidence) {
+        state.showLowConfidenceSearch = false;
+      }
+      state.lowConfidenceSearchCount = 0;
+      el.searchShowMoreWrap?.classList.add("hidden");
       state.pagination.offset = 0;
       state.pagination.hasMore = false;
       state.pagination.loading = false;
@@ -2895,9 +2978,11 @@
           el.coAvatarA.src = `/api/face/${pa.cover_face_id}`;
           el.coAvatarB.src = `/api/face/${pb.cover_face_id}`;
           el.coPhotoTitle.textContent = `${pa.display_name} & ${pb.display_name}`;
-          el.coPhotoSub.textContent = i18n.t("coPhotoBarSub", {
-            n: formatNumber(data.total_in_scope),
-          });
+          if (el.coPhotoSub) {
+            el.coPhotoSub.textContent = i18n.t("coPhotoBarSub", {
+              n: formatNumber(data.total_in_scope),
+            });
+          }
           renderGallery(data.results || [], false, append);
           state.pagination.offset = offset + (data.results || []).length;
           state.pagination.hasMore = Boolean(data.has_more);
@@ -2909,7 +2994,10 @@
         el.personBar.classList.remove("hidden");
         const limit = 60;
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-        if (state.query) params.set("q", state.query);
+        if (state.query) {
+          params.set("q", state.query);
+          params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+        }
         if (state.folder) params.set("folder", state.folder);
         if (state.foldSimilar) params.set("fold_similar", "1");
         const data = await apiJson(`/api/people/${state.personId}/photos?${params.toString()}`);
@@ -2928,6 +3016,7 @@
         state.pagination.offset = offset + (data.results || []).length;
         state.pagination.hasMore = Boolean(data.has_more);
         state.pagination.totalInScope = Number(data.total_in_scope || 0);
+        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
         updateResultStatsText(data.elapsed_ms);
         return;
       }
@@ -2953,6 +3042,9 @@
           limit: String(limit),
           offset: String(offset),
         });
+        if (state.query) {
+          params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+        }
         if (state.folder) params.set("folder", state.folder);
         const data = await apiJson(`/api/videos/search?${params.toString()}`);
         if (token !== activeLoadToken) return;
@@ -2960,6 +3052,7 @@
         state.pagination.offset = offset + (data.results || []).length;
         state.pagination.hasMore = Boolean(data.has_more);
         state.pagination.totalInScope = Number(data.total_in_scope || 0);
+        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
         updateResultStatsText(data.elapsed_ms);
         return;
       }
@@ -3077,12 +3170,16 @@
           }
         }
       }
+      if (state.query) {
+        params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+      }
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
       renderGallery(data.results || [], false, append);
       state.pagination.offset = offset + (data.results || []).length;
       state.pagination.hasMore = Boolean(data.has_more);
       state.pagination.totalInScope = Number(data.total_in_scope || 0);
+      state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
       if (state.tab === "collections" && state.activeCollectionId && el.collectionBarSub) {
         el.collectionBarSub.textContent = i18n.t("collectionPhotoCount", {
           n: formatNumber(data.total_in_scope || 0),
@@ -3115,6 +3212,7 @@
       if (token === activeLoadToken) {
         state.pagination.loading = false;
         updateSentinelUI();
+        updateSearchShowMoreUI();
       }
     }
   }
@@ -3376,8 +3474,9 @@
 
     if (el.btnLbFavorite) {
       el.btnLbFavorite.classList.remove("hidden");
-      el.btnLbFavorite.textContent = i18n.t(
-        photo.is_favorite ? "btnLbFavoriteOn" : "btnLbFavoriteOff"
+      setLbActionLabel(
+        el.btnLbFavorite,
+        i18n.t(photo.is_favorite ? "btnLbFavoriteOn" : "btnLbFavoriteOff")
       );
       el.btnLbFavorite.classList.toggle("active", Boolean(photo.is_favorite));
     }
@@ -3558,8 +3657,9 @@
         if (it.id === photo.id) it.is_favorite = nextFav;
       }
       if (state.lightboxActivePhoto && state.lightboxActivePhoto.id === photo.id && el.btnLbFavorite) {
-        el.btnLbFavorite.textContent = i18n.t(
-          nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff"
+        setLbActionLabel(
+          el.btnLbFavorite,
+          i18n.t(nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff")
         );
         el.btnLbFavorite.classList.toggle("active", nextFav);
       }
@@ -3737,16 +3837,16 @@
     for (const pane of el.settingsPanes || []) {
       pane.classList.toggle("hidden", pane.dataset.pane !== activeSettingsPane);
     }
-    if (el.settingsPaneHeading && el.settingsPaneDesc) {
+    if (el.settingsPaneHeading) {
       if (activeSettingsPane === "perf") {
         el.settingsPaneHeading.textContent = i18n.t("settingsPanePerfTitle");
-        el.settingsPaneDesc.textContent = i18n.t("settingsPanePerfDesc");
+        if (el.settingsPaneDesc) el.settingsPaneDesc.textContent = i18n.t("settingsPanePerfDesc");
       } else if (activeSettingsPane === "updates") {
         el.settingsPaneHeading.textContent = i18n.t("settingsPaneUpdatesTitle");
-        el.settingsPaneDesc.textContent = i18n.t("settingsPaneUpdatesDesc");
+        if (el.settingsPaneDesc) el.settingsPaneDesc.textContent = i18n.t("settingsPaneUpdatesDesc");
       } else {
         el.settingsPaneHeading.textContent = i18n.t("packsTitle");
-        el.settingsPaneDesc.textContent = i18n.t("packsDesc");
+        if (el.settingsPaneDesc) el.settingsPaneDesc.textContent = i18n.t("packsDesc");
       }
     }
   }
@@ -4954,6 +5054,15 @@
       refreshView();
     });
 
+    el.btnPeopleShowMore?.addEventListener("click", () => {
+      state.showLowConfidencePeople = !state.showLowConfidencePeople;
+      renderPeopleGrid(state.peopleCache || []);
+    });
+    el.btnSearchShowMore?.addEventListener("click", () => {
+      state.showLowConfidenceSearch = true;
+      refreshView(false, { keepLowConfidence: true });
+    });
+
     el.btnFilterFavs?.addEventListener("click", () => {
       state.favoritesOnly = !state.favoritesOnly;
       clearSelectedPhotos();
@@ -5320,6 +5429,16 @@
   let lbCutoutShowing = false;
   let lbCutoutOriginalSrc = "";
 
+  function setLbActionLabel(btn, text) {
+    if (!btn) return;
+    const span = btn.querySelector(".lb-action-label");
+    if (span) {
+      span.textContent = text;
+    } else {
+      btn.textContent = text;
+    }
+  }
+
   function resetLightboxCutoutPreview() {
     if (lbCutoutObjectUrl) {
       URL.revokeObjectURL(lbCutoutObjectUrl);
@@ -5331,7 +5450,7 @@
     el.btnLbCutoutSave?.classList.add("hidden");
     if (el.btnLbCutout) {
       el.btnLbCutout.disabled = false;
-      el.btnLbCutout.textContent = i18n.t("btnLbCutout");
+      setLbActionLabel(el.btnLbCutout, i18n.t("btnLbCutout"));
     }
   }
 
@@ -5345,7 +5464,7 @@
       return;
     }
     el.btnLbCutout.disabled = true;
-    el.btnLbCutout.textContent = i18n.t("btnLbCutoutBusy");
+    setLbActionLabel(el.btnLbCutout, i18n.t("btnLbCutoutBusy"));
     try {
       const resp = await fetch(`/api/photos/${photo.id}/cutout`, { method: "POST" });
       if (resp.status === 409) {
@@ -5368,7 +5487,7 @@
       el.lightboxImg.src = lbCutoutObjectUrl;
       el.lightboxStage?.classList.add("is-cutout-preview");
       el.btnLbCutout.disabled = false;
-      el.btnLbCutout.textContent = i18n.t("btnLbCutoutBack");
+      setLbActionLabel(el.btnLbCutout, i18n.t("btnLbCutoutBack"));
       el.btnLbCutoutSave?.classList.remove("hidden");
     } catch (err) {
       resetLightboxCutoutPreview();

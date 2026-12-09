@@ -223,3 +223,62 @@ def test_corrupt_nan_embeddings_detected_and_repaired(tmp_path: Path) -> None:
     idx.sync_folders()
     assert idx.has_corrupt_embeddings() is False
 
+
+def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> None:
+    import app.server as srv
+
+    idx, (camera_id, ss_id, receipt_id) = _make_seeded_indexer(tmp_path)
+    # Seed 3 people:
+    # - person 1: 3 photos (unnamed) -> high confidence
+    # - person 2: 2 photos (named "Alice") -> high confidence
+    # - person 3: 2 photos (unnamed) -> low confidence
+    with idx._db_lock, idx._connect() as conn:
+        conn.execute("DELETE FROM persons")
+        rep_blob = np.ones(16, dtype=np.float32).tobytes()
+        for pid, name, cnt in ((101, "", 3), (102, "Alice", 2), (103, "", 2)):
+            conn.execute(
+                """
+                INSERT INTO persons (id, name, cover_face_id, photo_count, rep_embedding)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (pid, name, pid * 10, cnt, rep_blob),
+            )
+        conn.commit()
+    idx.reload_memory_index()
+
+    monkeypatch.setattr(srv, "get_indexer", lambda: idx)
+    monkeypatch.setattr(srv, "get_engine", lambda: _StubEngine())
+    with TestClient(srv.app) as client:
+        res = client.get("/api/people")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["high_confidence_count"] == 2
+        assert body["low_confidence_count"] == 1
+        by_id = {p["id"]: p for p in body["people"]}
+        assert by_id[101]["confidence"] == "high"
+        assert by_id[102]["confidence"] == "high"
+        assert by_id[103]["confidence"] == "low"
+
+        # Mock search_photos returning mixed high + low confidence results
+        def _fake_search(*_args, **_kwargs):
+            return [
+                {"id": camera_id, "match_pct": 88, "confidence": "high"},
+                {"id": ss_id, "match_pct": 52, "confidence": "low"},
+                {"id": receipt_id, "match_pct": 48, "confidence": "low"},
+            ]
+
+        monkeypatch.setattr(idx, "search_photos", _fake_search)
+
+        hi_only = client.get("/api/search", params={"q": "night", "include_low_confidence": "0"})
+        assert hi_only.status_code == 200
+        hi_body = hi_only.json()
+        assert [r["id"] for r in hi_body["results"]] == [camera_id]
+        assert hi_body["low_confidence_count"] == 2
+
+        full_res = client.get("/api/search", params={"q": "night", "include_low_confidence": "1"})
+        assert full_res.status_code == 200
+        full_body = full_res.json()
+        assert len(full_body["results"]) == 3
+        assert full_body["low_confidence_count"] == 0
+
+

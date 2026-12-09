@@ -207,22 +207,21 @@
       <div class="similar-bar hidden" id="similarBar">
         <img id="similarAnchorThumb" src="" alt="参考照片" />
         <div class="similar-text">
-          <span class="similar-title" id="similarTitle" data-i18n="similarBarTitle">正在查找相似画面</span>
-          <span class="similar-sub" id="similarSub" data-i18n="similarBarSub">按构图与色彩相似度由高到低排列</span>
+          <span class="similar-title" id="similarTitle" data-i18n="similarBarTitle">相似画面</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitSimilar" data-i18n="btnExitSimilar">返回全部照片</button>
+        <button type="button" class="btn btn-secondary" id="btnExitSimilar" data-i18n="btnExitSimilar">返回</button>
       </div>
 
       <div class="person-bar hidden" id="personBar">
         <img id="personBarAvatar" src="" alt="人物头像" />
         <div class="person-bar-meta">
           <div class="person-rename-row">
-            <input type="text" id="personRenameInput" class="person-rename-input" maxlength="40" data-i18n-placeholder="personRenamePlaceholder" placeholder="输入人物姓名或备注…" aria-label="人物备注名称" />
-            <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonName" data-i18n="btnSavePersonName">保存名称</button>
+            <input type="text" id="personRenameInput" class="person-rename-input" maxlength="40" data-i18n-placeholder="personRenamePlaceholder" placeholder="姓名或备注…" aria-label="人物备注名称" />
+            <button type="button" class="btn btn-primary btn-sm" id="btnSavePersonName" data-i18n="btnSavePersonName">保存</button>
           </div>
-          <span class="similar-sub" id="personBarSub">共有 0 张包含该人物的照片</span>
+          <span class="similar-sub" id="personBarSub">0 张</span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitPerson" data-i18n="btnExitPerson">返回全部人物</button>
+        <button type="button" class="btn btn-secondary" id="btnExitPerson" data-i18n="btnExitPerson">返回</button>
       </div>
 
       <div class="co-photo-bar hidden" id="coPhotoBar">
@@ -231,10 +230,10 @@
           <img id="coAvatarB" src="" alt="人物 B" />
         </div>
         <div class="similar-text">
-          <span class="similar-title" id="coPhotoTitle" data-i18n="coPhotoTitle">共同合照</span>
-          <span class="similar-sub" id="coPhotoSub" data-i18n="coPhotoSub">同框出现的全部照片</span>
+          <span class="similar-title" id="coPhotoTitle" data-i18n="coPhotoTitle">合照</span>
+          <span class="similar-sub" id="coPhotoSub"></span>
         </div>
-        <button type="button" class="btn btn-secondary" id="btnExitCoPhotos" data-i18n="btnExitCoPhotos">返回关系图谱</button>
+        <button type="button" class="btn btn-secondary" id="btnExitCoPhotos" data-i18n="btnExitCoPhotos">返回</button>
       </div>
     </section>
 
@@ -253,8 +252,7 @@
 
     <section class="similar-people-wrap hidden" id="similarPeopleWrap" aria-label="疑似同一人建议">
       <div class="similar-people-header">
-        <span class="similar-people-title" data-i18n="similarPeopleTitle">疑似同一人，可一键合并</span>
-        <span class="similar-sub" data-i18n="similarPeopleSub">合并后同一人的照片与名称会自动同步，重新整理也不会拆散</span>
+        <span class="similar-people-title" data-i18n="similarPeopleTitle">疑似同一人</span>
       </div>
       <div class="similar-people-list" id="similarPeopleList"></div>
     </section>
@@ -292,9 +290,6 @@
       </div>
       <div class="graph-canvas-box" id="graphCanvasBox">
         <svg id="peopleGraphSvg" class="people-graph-svg" aria-label="人物合照关系图谱"></svg>
-        <div class="graph-floating-hint" id="graphHint" data-i18n="graphHint">
-          拖拽头像移动 · 拖拽空白平移 · 滚轮缩放 · 悬停高亮关系 · 点击连线看合照
-        </div>
       </div>
     </section>
 
@@ -331,13 +326,12 @@
 
     <section class="flaw-bar hidden" id="flawBar" aria-label="瑕疵分类筛选">
       <div class="flaw-pills" id="flawPills">
-        <button type="button" class="flaw-pill active" data-kind="all"><span data-i18n="flawAll">全部疑似异常</span> <span class="album-count" id="flawCntAll">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="blur"><span data-i18n="flawBlur">模糊虚焦</span> <span class="album-count" id="flawCntBlur">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="underexposed"><span data-i18n="flawUnder">画面过暗</span> <span class="album-count" id="flawCntUnder">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="overexposed"><span data-i18n="flawOver">高光过曝</span> <span class="album-count" id="flawCntOver">0</span></button>
-        <button type="button" class="flaw-pill" data-kind="blink"><span data-i18n="flawBlink">疑似闭眼</span> <span class="album-count" id="flawCntBlink">0</span></button>
+        <button type="button" class="flaw-pill active" data-kind="all"><span data-i18n="flawAll">全部</span> <span class="album-count" id="flawCntAll">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blur"><span data-i18n="flawBlur">模糊</span> <span class="album-count" id="flawCntBlur">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="underexposed"><span data-i18n="flawUnder">过暗</span> <span class="album-count" id="flawCntUnder">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="overexposed"><span data-i18n="flawOver">过曝</span> <span class="album-count" id="flawCntOver">0</span></button>
+        <button type="button" class="flaw-pill" data-kind="blink"><span data-i18n="flawBlink">闭眼</span> <span class="album-count" id="flawCntBlink">0</span></button>
       </div>
-      <p class="flaw-hint" data-i18n="flawHint">仅作画质参考，点击“忽略”即可不再提示，绝不会删除本地原片。</p>
     </section>
 
     <section class="controls-bar" id="controlsBar">
@@ -354,32 +348,81 @@
       </div>
 
       <div class="view-controls">
-        <span class="result-stats" id="resultStats">加载照片库中…</span>
+        <span class="result-stats" id="resultStats">…</span>
         <button type="button" class="pill-control hidden" id="btnSaveAsCollection" data-i18n="btnSaveAsCollection">存为收藏集</button>
-        <button type="button" class="pill-control" id="btnToggleFilters" aria-expanded="false" aria-controls="filterBar">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="4" y1="6" x2="20" y2="6" />
-            <line x1="7" y1="12" x2="17" y2="12" />
-            <line x1="10" y1="18" x2="14" y2="18" />
+        <button type="button" class="pill-control pill-icon" id="btnToggleFilters" aria-expanded="false" aria-controls="filterBar" data-i18n-title="btnToggleFilters" title="筛选" aria-label="筛选">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <circle cx="9" cy="7" r="2" fill="var(--bg)" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+            <circle cx="15" cy="17" r="2" fill="var(--bg)" />
           </svg>
-          <span data-i18n="btnToggleFilters">筛选</span>
           <span class="album-count hidden" id="filterActiveCount">0</span>
         </button>
-        <button type="button" class="pill-control" id="btnFilterFavs" aria-pressed="false" title="仅查看收藏照片">
-          <span>★</span>
-          <span data-i18n="btnFilterFavs">收藏</span>
+        <button type="button" class="pill-control pill-icon" id="btnFilterFavs" aria-pressed="false" data-i18n-title="btnFilterFavs" title="收藏" aria-label="收藏">
+          <svg class="icon-star" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2.5 15.1 8.8 22 9.8 17 14.7 18.2 21.5 12 18.3 5.8 21.5 7 14.7 2 9.8 8.9 8.8 12 2.5" />
+          </svg>
           <span class="album-count hidden" id="favFilterCount">0</span>
         </button>
-        <button type="button" class="pill-control" id="btnSelectMode" aria-pressed="false" data-i18n="btnSelectMode">多选</button>
-        <button type="button" class="pill-control" id="btnFoldSimilar" aria-pressed="false" title="搜索与浏览时将高度相似或连拍照片折叠成一张" data-i18n="btnFoldSimilar">折叠相似</button>
-        <button type="button" class="pill-control" id="btnShuffle" title="换一批照片看看" data-i18n="btnShuffle">随机逛逛</button>
+        <button type="button" class="pill-control pill-icon" id="btnSelectMode" aria-pressed="false" data-i18n-title="btnSelectMode" title="多选" aria-label="多选">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3.5" />
+            <path d="m8.5 12.2 2.3 2.3 4.7-4.8" />
+          </svg>
+        </button>
+        <button type="button" class="pill-control pill-with-icon" id="btnFoldSimilar" aria-pressed="false" data-i18n-title="btnFoldSimilar" title="折叠相似">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="12" height="12" rx="2.5" />
+            <path d="M8 20h10a2 2 0 0 0 2-2V8" />
+          </svg>
+          <span data-i18n="btnFoldSimilar">折叠相似</span>
+        </button>
+        <button type="button" class="pill-control pill-icon" id="btnShuffle" data-i18n-title="btnShuffle" title="随机逛逛" aria-label="随机逛逛">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 3 21 3 21 8" />
+            <line x1="4" y1="20" x2="21" y2="3" />
+            <polyline points="21 16 21 21 16 21" />
+            <line x1="15" y1="15" x2="21" y2="21" />
+            <line x1="4" y1="4" x2="9" y2="9" />
+          </svg>
+        </button>
         <div class="segmented" id="aspectGroup" role="group" aria-label="画面比例">
-          <button type="button" class="seg-btn active" data-aspect="natural" id="btnAspectNatural" data-i18n="btnAspectNatural">原图比例</button>
-          <button type="button" class="seg-btn" data-aspect="square" id="btnAspectSquare" data-i18n="btnAspectSquare">方格</button>
+          <button type="button" class="seg-btn seg-icon active" data-aspect="natural" id="btnAspectNatural" data-i18n-title="btnAspectNatural" title="原图比例" aria-label="原图比例">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="8" height="16" rx="1.8" />
+              <rect x="14" y="4" width="7" height="7" rx="1.8" />
+              <rect x="14" y="14" width="7" height="6" rx="1.8" />
+            </svg>
+          </button>
+          <button type="button" class="seg-btn seg-icon" data-aspect="square" id="btnAspectSquare" data-i18n-title="btnAspectSquare" title="方格" aria-label="方格">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="2.5" />
+            </svg>
+          </button>
         </div>
         <div class="segmented" id="densityGroup" role="group" aria-label="排列密度">
-          <button type="button" class="seg-btn active" data-density="comfortable" id="btnDensityComfortable" data-i18n="btnDensityComfortable">大图</button>
-          <button type="button" class="seg-btn" data-density="compact" id="btnDensityCompact" data-i18n="btnDensityCompact">紧凑</button>
+          <button type="button" class="seg-btn seg-icon active" data-density="comfortable" id="btnDensityComfortable" data-i18n-title="btnDensityComfortable" title="大图" aria-label="大图">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+            </svg>
+          </button>
+          <button type="button" class="seg-btn seg-icon" data-density="compact" id="btnDensityCompact" data-i18n-title="btnDensityCompact" title="紧凑" aria-label="紧凑">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="4.5" height="4.5" rx="1" />
+              <rect x="9.75" y="3" width="4.5" height="4.5" rx="1" />
+              <rect x="16.5" y="3" width="4.5" height="4.5" rx="1" />
+              <rect x="3" y="9.75" width="4.5" height="4.5" rx="1" />
+              <rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1" />
+              <rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1" />
+              <rect x="3" y="16.5" width="4.5" height="4.5" rx="1" />
+              <rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1" />
+              <rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1" />
+            </svg>
+          </button>
         </div>
         <button type="button" class="btn btn-warn btn-sm hidden" id="btnCleanRejected"></button>
       </div>
@@ -463,8 +506,24 @@
 
     <section class="collections-grid hidden" id="collectionsGrid" aria-live="polite"></section>
     <section class="people-grid hidden" id="peopleGrid" aria-live="polite"></section>
+    <div class="expand-more-wrap hidden" id="peopleShowMoreWrap">
+      <button type="button" class="expand-more-btn" id="btnPeopleShowMore">
+        <span class="expand-more-label" id="peopleShowMoreLabel">查看更多</span>
+        <svg class="expand-more-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+    </div>
     <section class="similar-groups-list hidden" id="similarGroupsList" aria-live="polite"></section>
     <section class="gallery aspect-natural density-comfortable" id="gallery" aria-live="polite"></section>
+    <div class="expand-more-wrap hidden" id="searchShowMoreWrap">
+      <button type="button" class="expand-more-btn" id="btnSearchShowMore">
+        <span class="expand-more-label" id="searchShowMoreLabel">查看更多</span>
+        <svg class="expand-more-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+    </div>
     <aside class="timeline-rail hidden" id="timelineRail" aria-label="时间轴快速定位"></aside>
 
     <div class="load-more-sentinel hidden" id="loadMoreSentinel">
@@ -547,18 +606,17 @@
           </div>
 
           <div class="lb-cull-block" id="lbCullBlock">
-            <span class="lb-sub-label" data-i18n="lbCullLabel">快速选片</span>
+            <span class="lb-sub-label" data-i18n="lbCullLabel">选片</span>
             <div class="lb-cull-row">
               <div class="cull-stars" id="lbCullStars" role="group" aria-label="照片星级">
-                <button type="button" class="cull-star" data-star="1" title="1 星">★</button>
-                <button type="button" class="cull-star" data-star="2" title="2 星">★</button>
-                <button type="button" class="cull-star" data-star="3" title="3 星">★</button>
-                <button type="button" class="cull-star" data-star="4" title="4 星">★</button>
-                <button type="button" class="cull-star" data-star="5" title="5 星">★</button>
+                <button type="button" class="cull-star" data-star="1" title="1">★</button>
+                <button type="button" class="cull-star" data-star="2" title="2">★</button>
+                <button type="button" class="cull-star" data-star="3" title="3">★</button>
+                <button type="button" class="cull-star" data-star="4" title="4">★</button>
+                <button type="button" class="cull-star" data-star="5" title="5">★</button>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="btnLbReject" data-i18n="btnLbReject">标为废片 (X)</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnLbReject" data-i18n="btnLbReject">废片 · X</button>
             </div>
-            <span class="lb-cull-hint" data-i18n="lbCullHint">快捷键：1-5 打星 · 0 取消 · X 标废 · ←/→ 切图</span>
           </div>
 
           <div class="lb-flaw-box hidden" id="lbFlawBox">
@@ -567,15 +625,75 @@
           </div>
         </div>
         <div class="lightbox-actions">
-          <button type="button" class="btn btn-secondary" id="btnLbFavorite" data-i18n="btnLbFavoriteOff">☆ 收藏照片</button>
-          <button type="button" class="btn btn-secondary" id="btnLbCollection" data-i18n="btnLbCollection">加入收藏集</button>
-          <button type="button" class="btn btn-primary" id="btnLbSimilar" data-i18n="btnLbSimilar">查找相似画面</button>
-          <button type="button" class="btn btn-secondary" id="btnLbCutout" data-i18n="btnLbCutout">抠图</button>
-          <button type="button" class="btn btn-primary hidden" id="btnLbCutoutSave" data-i18n="btnLbCutoutSave">保存透明图</button>
-          <button type="button" class="btn btn-warn hidden" id="btnLbDismissFlaw" data-i18n="btnLbDismissFlaw">忽略此提醒</button>
-          <button type="button" class="btn btn-secondary" id="btnLbReveal" data-i18n="btnLbReveal">打开所在文件夹</button>
-          <button type="button" class="btn btn-secondary" id="btnLbCopyPath" data-i18n="btnLbCopyPath">复制文件路径</button>
-          <button type="button" class="btn btn-warn hidden" id="btnLbTrash" data-i18n="btnLbTrash">移入系统回收站</button>
+          <button type="button" class="btn btn-secondary lb-act" id="btnLbFavorite">
+            <svg class="icon-star" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2.5 15.1 8.8 22 9.8 17 14.7 18.2 21.5 12 18.3 5.8 21.5 7 14.7 2 9.8 8.9 8.8 12 2.5" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbFavoriteOff">收藏</span>
+          </button>
+          <button type="button" class="btn btn-secondary lb-act" id="btnLbCollection">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+              <path d="M17 14v6M14 17h6" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbCollection">收藏集</span>
+          </button>
+          <button type="button" class="btn btn-primary lb-act" id="btnLbSimilar">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="4" width="11" height="11" rx="2" />
+              <path d="M9 20h9a2 2 0 0 0 2-2V9" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbSimilar">找相似</span>
+          </button>
+          <button type="button" class="btn btn-secondary lb-act" id="btnLbCutout">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="6" cy="6" r="2.75" />
+              <circle cx="6" cy="18" r="2.75" />
+              <line x1="20" y1="4" x2="8.2" y2="15.8" />
+              <line x1="14.5" y1="14.5" x2="20" y2="20" />
+              <line x1="8.2" y1="8.2" x2="12" y2="12" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbCutout">抠图</span>
+          </button>
+          <button type="button" class="btn btn-primary lb-act lb-act-full hidden" id="btnLbCutoutSave">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0-4-4m4 4 4-4" />
+              <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbCutoutSave">保存透明图</span>
+          </button>
+          <button type="button" class="btn btn-warn lb-act lb-act-full hidden" id="btnLbDismissFlaw">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.6 10.6a2.5 2.5 0 0 0 3.5 3.5" />
+              <path d="M9.4 5.3A10.7 10.7 0 0 1 12 5c6 0 9.5 7 9.5 7a17.5 17.5 0 0 1-3.3 4.3" />
+              <path d="M6.2 6.2A17.7 17.7 0 0 0 2.5 12s3.5 7 9.5 7c1.4 0 2.7-.3 3.9-.8" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbDismissFlaw">忽略此提醒</span>
+          </button>
+          <button type="button" class="btn btn-secondary lb-act" id="btnLbReveal">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbReveal">定位</span>
+          </button>
+          <button type="button" class="btn btn-secondary lb-act" id="btnLbCopyPath">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="11" height="11" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbCopyPath">复制路径</span>
+          </button>
+          <button type="button" class="btn btn-warn lb-act lb-act-full hidden" id="btnLbTrash">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18" />
+              <path d="M8 6V4a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 4v2" />
+              <path d="M18 6l-.8 13a2 2 0 0 1-2 1.9H8.8a2 2 0 0 1-2-1.9L6 6" />
+            </svg>
+            <span class="lb-action-label" data-i18n="btnLbTrash">移入回收站</span>
+          </button>
         </div>
       </aside>
     </div>
@@ -597,7 +715,6 @@
         </div>
       </div>
       <div class="person-preview-grid" id="personPreviewGrid"></div>
-      <p class="person-preview-hint" data-i18n="personPreviewHint">点击任意照片可放大查看原图细节</p>
     </div>
   </div>
 
@@ -639,8 +756,7 @@
       <div class="settings-content">
         <div class="settings-content-head">
           <div>
-            <h4 id="settingsPaneHeading" data-i18n="packsTitle">本地能力包</h4>
-            <p class="packs-sub" id="settingsPaneDesc" data-i18n="packsDesc">核心模型安装后即可完全离线运行；可选能力包随时按需下载或卸载。</p>
+            <h4 id="settingsPaneHeading" data-i18n="packsTitle">能力包</h4>
           </div>
           <button type="button" class="btn btn-ghost btn-sm" id="btnClosePacks" data-i18n="btnClose">关闭</button>
         </div>
@@ -654,7 +770,6 @@
             <div class="setting-switch-row device-setting-row">
               <div class="autowatch-text">
                 <span class="autowatch-title" data-i18n="deviceSettingTitle">加速设备</span>
-                <span class="autowatch-sub" data-i18n="deviceSettingDesc">自动选择，或手动指定</span>
               </div>
               <div class="device-menu-wrap" id="deviceMenuWrap">
                 <button
@@ -677,28 +792,25 @@
 
             <label class="setting-switch-row" for="toggleAutoWatch">
               <div class="autowatch-text">
-                <span class="autowatch-title" data-i18n="autoWatchTitle">后台自动监听文件夹变化</span>
-                <span class="autowatch-sub" data-i18n="autoWatchDesc">新增或改动照片后自动在后台增量整理，无需每次手动点更新索引。</span>
+                <span class="autowatch-title" data-i18n="autoWatchTitle">自动监听文件夹</span>
               </div>
               <input type="checkbox" id="toggleAutoWatch" class="switch-input" checked />
             </label>
 
             <label class="setting-switch-row" for="toggleLowPower">
               <div class="autowatch-text">
-                <span class="autowatch-title" data-i18n="lowPowerTitle">低占用后台整理（限速防风扇狂转）</span>
-                <span class="autowatch-sub" data-i18n="lowPowerDesc">批量整理大量照片时主动放慢节奏，避免占用过高资源影响日常使用。</span>
+                <span class="autowatch-title" data-i18n="lowPowerTitle">低占用模式</span>
               </div>
               <input type="checkbox" id="toggleLowPower" class="switch-input" />
             </label>
 
             <div class="setting-switch-row benchmark-setting-row">
               <div class="autowatch-text">
-                <span class="autowatch-title" data-i18n="benchmarkSettingTitle">硬件加速性能测试</span>
-                <span class="autowatch-sub" data-i18n="benchmarkSettingDesc">实测当前加速硬件处理照片的速度，用于排查硬件是否生效。</span>
+                <span class="autowatch-title" data-i18n="benchmarkSettingTitle">性能测试</span>
               </div>
               <button type="button" class="btn btn-stress btn-sm" id="btnBenchmark">
                 <span class="btn-progress" id="benchmarkBar"></span>
-                <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">性能压测 10 秒</span>
+                <span class="btn-label" id="benchmarkLabel" data-i18n="btnBenchmarkIdle">压测 10 秒</span>
               </button>
             </div>
           </div>
@@ -727,8 +839,7 @@
 
   <div class="modal-backdrop hidden" id="manualFolderModal" role="dialog" aria-modal="true" aria-labelledby="manualFolderTitle">
     <div class="confirm-dialog folder-picker-dialog">
-      <h3 id="manualFolderTitle" data-i18n="manualFolderTitle">找到你的图片</h3>
-      <p id="manualFolderDesc" data-i18n="manualFolderDesc">为你自动找到照片最多的文件夹，勾选即可一键添加；也可以自己挑一张记得的图片或浏览目录。</p>
+      <h3 id="manualFolderTitle" data-i18n="manualFolderTitle">添加照片文件夹</h3>
 
       <section class="folder-recs" id="folderRecsSection" aria-labelledby="folderRecsTitle">
         <div class="folder-recs-head">
@@ -740,7 +851,7 @@
         </div>
         <div class="folder-recs-list" id="folderRecsList"></div>
         <div class="folder-recs-footer hidden" id="folderRecsFooter">
-          <button type="button" class="btn btn-primary btn-sm" id="btnAddRecommendedFolders" disabled data-i18n="btnAddRecommendedFolders">添加选中文件夹</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnAddRecommendedFolders" disabled data-i18n="btnAddRecommendedFolders">添加选中</button>
         </div>
       </section>
 
@@ -749,9 +860,8 @@
           <button type="button" class="btn btn-secondary" id="btnFindSampleImage" data-i18n="btnFindSampleImage">我记得一张图</button>
           <button type="button" class="btn btn-secondary" id="btnBrowseFolder" data-i18n="btnBrowseFolder">浏览文件夹</button>
         </div>
-        <span class="folder-discovery-note" data-i18n="folderSearchRoots">从图片文件夹开始，可在系统选择窗口中切换到下载、桌面或其他位置。</span>
       </div>
-      <div class="folder-path-divider"><span data-i18n="folderPathDivider">或者直接添加文件夹</span></div>
+      <div class="folder-path-divider"><span data-i18n="folderPathDivider">或粘贴路径</span></div>
       <input type="text" id="manualFolderInput" class="lb-tag-input" style="margin: 10px 0 16px 0; width: 100%;" placeholder="例如：D:\Photos 或 /mnt/nas/photos" aria-label="文件夹绝对路径" />
       <div class="confirm-actions">
         <button type="button" class="btn btn-secondary" id="btnManualFolderCancel" data-i18n="cancel">取消</button>
@@ -764,11 +874,10 @@
     <div class="compare-dialog">
       <div class="compare-head">
         <div>
-          <h3 id="compareTitle" data-i18n="compareTitle">并排选片对比</h3>
-          <span class="compare-sub" id="compareSub" data-i18n="compareSub">开启 100% 细节对比后，拖动任意画面可同步查看各张照片的对焦清晰度。</span>
+          <h3 id="compareTitle" data-i18n="compareTitle">并排对比</h3>
         </div>
         <div class="compare-head-actions">
-          <button type="button" class="btn btn-secondary btn-sm" id="btnCompareZoom" aria-pressed="false" data-i18n="btnCompareZoom">100% 细节对比</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCompareZoom" aria-pressed="false" data-i18n="btnCompareZoom">100%</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btnCloseCompare" data-i18n="btnClose">关闭</button>
         </div>
       </div>
