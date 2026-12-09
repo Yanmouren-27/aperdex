@@ -469,7 +469,15 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     if mm.is_pack_installed("anime"):
         _on_pack_ready("anime")
     if mm.is_core_ready():
-        threading.Thread(target=get_engine, daemon=True).start()
+        def _warm_engine_and_repair() -> None:
+            try:
+                eng = get_engine()
+                if idx.has_corrupt_embeddings():
+                    idx.repair_corrupt_embeddings(eng)
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm_engine_and_repair, daemon=True).start()
     auto_enabled = (idx.get_meta("auto_watch_enabled", "1") or "1") != "0"
     _folder_watcher = FolderWatcher(
         get_folders=lambda: [f["folder"] for f in idx.get_folders()],

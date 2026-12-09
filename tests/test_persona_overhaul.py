@@ -195,3 +195,31 @@ def test_collections_screenshots_person_filter_and_privacy(tmp_path: Path, monke
     assert cleared["total_people"] == 0
     assert not (idx.faces_dir / "101.webp").exists()
     assert idx.total_photos == 3
+
+
+def test_corrupt_nan_embeddings_detected_and_repaired(tmp_path: Path) -> None:
+    idx, (camera_id, ss_id, _receipt_id) = _make_seeded_indexer(tmp_path)
+    assert idx.has_corrupt_embeddings() is False
+
+    # Poison one photo embedding with NaN values to simulate a driver/NPU glitch
+    nan_blob = np.full(16, np.nan, dtype=np.float32).tobytes()
+    with idx._db_lock, idx._connect() as conn:
+        conn.execute("UPDATE photos SET embedding = ? WHERE id = ?", (nan_blob, camera_id))
+        conn.commit()
+    idx.reload_memory_index()
+    assert idx.has_corrupt_embeddings() is True
+
+    # Automatic repair restores finite normalized embeddings from thumbnail/original
+    res = idx.repair_corrupt_embeddings(_StubEngine())
+    assert res["repaired_photos"] == 1
+    assert idx.has_corrupt_embeddings() is False
+
+    # Also verify sync_folders does not skip a row whose embedding is NaN
+    with idx._db_lock, idx._connect() as conn:
+        conn.execute("UPDATE photos SET embedding = ? WHERE id = ?", (nan_blob, ss_id))
+        conn.commit()
+    idx.reload_memory_index()
+    assert idx.has_corrupt_embeddings() is True
+    idx.sync_folders()
+    assert idx.has_corrupt_embeddings() is False
+

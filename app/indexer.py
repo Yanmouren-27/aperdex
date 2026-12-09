@@ -1471,6 +1471,120 @@ class PhotoIndexer:
                 return c
         raise KeyError(collection_id)
 
+    @staticmethod
+    def _is_valid_emb_blob(blob: Any) -> bool:
+        if not blob:
+            return False
+        arr = np.frombuffer(blob, dtype=np.float32)
+        if arr.size == 0 or not bool(np.isfinite(arr).all()):
+            return False
+        return float(np.linalg.norm(arr)) > 1e-6
+
+    def has_corrupt_embeddings(self) -> bool:
+        with self._mem_lock:
+            if self._emb_matrix.size > 0 and not bool(np.isfinite(self._emb_matrix).all()):
+                return True
+            if self._video_emb_matrix.size > 0 and not bool(
+                np.isfinite(self._video_emb_matrix).all()
+            ):
+                return True
+        return False
+
+    def repair_corrupt_embeddings(self, engine: Any = None) -> dict[str, int]:
+        """Re-encode any photos or video frames whose stored embeddings are NaN or zero."""
+        eng = engine or self.engine
+        if eng is None:
+            return {"repaired_photos": 0, "repaired_video_frames": 0}
+        with self._db_lock, self._connect() as conn:
+            photo_rows = conn.execute("SELECT id, path, embedding FROM photos").fetchall()
+            vframe_rows = conn.execute("SELECT id, embedding FROM video_frames").fetchall()
+        bad_photos = [
+            (int(r["id"]), str(r["path"]))
+            for r in photo_rows
+            if not self._is_valid_emb_blob(r["embedding"])
+        ]
+        bad_vframes = [
+            int(r["id"])
+            for r in vframe_rows
+            if not self._is_valid_emb_blob(r["embedding"])
+        ]
+        if not bad_photos and not bad_vframes:
+            return {"repaired_photos": 0, "repaired_video_frames": 0}
+
+        repaired_photos = 0
+        pending_p: list[tuple[bytes, int]] = []
+        for pid, p_str in bad_photos:
+            img = None
+            thumb_p = self.thumbs_dir / f"{pid}.webp"
+            if thumb_p.is_file():
+                try:
+                    with Image.open(thumb_p) as im:
+                        img = im.convert("RGB")
+                except Exception:
+                    img = None
+            if img is None:
+                orig_p = Path(p_str)
+                if orig_p.is_file():
+                    try:
+                        img, _ = load_photo_and_meta(orig_p)
+                    except Exception:
+                        img = None
+            if img is None:
+                continue
+            try:
+                vec, _ = eng.encode_image(img)
+                vec32 = np.asarray(vec, dtype=np.float32).ravel()
+                if not bool(np.isfinite(vec32).all()) or float(np.linalg.norm(vec32)) <= 1e-6:
+                    continue
+                pending_p.append((vec32.tobytes(), pid))
+                repaired_photos += 1
+            except Exception:
+                continue
+            if len(pending_p) >= 64:
+                with self._db_lock, self._connect() as conn:
+                    conn.executemany("UPDATE photos SET embedding = ? WHERE id = ?", pending_p)
+                    conn.commit()
+                pending_p.clear()
+        if pending_p:
+            with self._db_lock, self._connect() as conn:
+                conn.executemany("UPDATE photos SET embedding = ? WHERE id = ?", pending_p)
+                conn.commit()
+
+        repaired_vf = 0
+        pending_vf: list[tuple[bytes, int]] = []
+        for fid in bad_vframes:
+            vthumb = self.video_thumbs_dir / f"{fid}.webp"
+            if not vthumb.is_file():
+                continue
+            try:
+                with Image.open(vthumb) as im:
+                    img = im.convert("RGB")
+                vec, _ = eng.encode_image(img)
+                vec32 = np.asarray(vec, dtype=np.float32).ravel()
+                if not bool(np.isfinite(vec32).all()) or float(np.linalg.norm(vec32)) <= 1e-6:
+                    continue
+                pending_vf.append((vec32.tobytes(), fid))
+                repaired_vf += 1
+            except Exception:
+                continue
+            if len(pending_vf) >= 64:
+                with self._db_lock, self._connect() as conn:
+                    conn.executemany(
+                        "UPDATE video_frames SET embedding = ? WHERE id = ?", pending_vf
+                    )
+                    conn.commit()
+                pending_vf.clear()
+        if pending_vf:
+            with self._db_lock, self._connect() as conn:
+                conn.executemany(
+                    "UPDATE video_frames SET embedding = ? WHERE id = ?", pending_vf
+                )
+                conn.commit()
+
+        if repaired_photos > 0 or repaired_vf > 0:
+            self.reload_memory_index()
+        return {"repaired_photos": repaired_photos, "repaired_video_frames": repaired_vf}
+
     def clear_face_data(self) -> dict[str, int]:
         """Privacy control: remove all local face embeddings and person clusters."""
         with self._db_lock, self._connect() as conn:
@@ -2164,10 +2278,16 @@ class PhotoIndexer:
 
                 with self._db_lock, self._connect() as conn:
                     existing_rows = conn.execute(
-                        "SELECT id, path, folder, mtime_ns, size_bytes FROM photos"
+                        "SELECT id, path, folder, mtime_ns, size_bytes, embedding FROM photos"
                     ).fetchall()
                 existing_map = {
-                    r["path"]: (int(r["id"]), int(r["mtime_ns"]), int(r["size_bytes"]), r["folder"])
+                    r["path"]: (
+                        int(r["id"]),
+                        int(r["mtime_ns"]),
+                        int(r["size_bytes"]),
+                        r["folder"],
+                        self._is_valid_emb_blob(r["embedding"]),
+                    )
                     for r in existing_rows
                 }
 
@@ -2190,6 +2310,7 @@ class PhotoIndexer:
                             and prev[1] == st.st_mtime_ns
                             and prev[2] == st.st_size
                             and prev[3] == folder
+                            and prev[4]
                             and thumb_ok
                         ):
                             continue
@@ -2197,7 +2318,7 @@ class PhotoIndexer:
 
                 deleted_ids: list[int] = []
                 target_set = set(target_folders)
-                for p_str, (pid, _, _, f_str) in existing_map.items():
+                for p_str, (pid, _, _, f_str, _) in existing_map.items():
                     if f_str in target_set and p_str not in seen_in_targets:
                         deleted_ids.append(pid)
 

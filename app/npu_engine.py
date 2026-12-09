@@ -488,6 +488,8 @@ class NpuClipEngine:
         self._query_cache_lock = threading.Lock()
         self._query_cache: dict[str, np.ndarray] = {}
         self._npu_client: _XrtNpuClient | None = None
+        self._cpu_vision_sess: Any = None
+        self._default_vision_path = resolve_model_path("vision_encoder.onnx")
         self._bench_state: dict[str, Any] = {
             "running": False,
             "progress": 0.0,
@@ -704,8 +706,30 @@ class NpuClipEngine:
 
     @staticmethod
     def _l2_normalize(vec: np.ndarray) -> np.ndarray:
-        norm = float(np.linalg.norm(vec))
-        return (vec / norm) if norm > 0 else vec
+        arr = np.asarray(vec, dtype=np.float32)
+        if not np.isfinite(arr).all():
+            return arr
+        norm = float(np.linalg.norm(arr))
+        return (arr / norm) if norm > 1e-8 else arr
+
+    @staticmethod
+    def _is_valid_embedding(vec: np.ndarray) -> bool:
+        arr = np.asarray(vec, dtype=np.float32)
+        return arr.size > 0 and bool(np.isfinite(arr).all()) and float(np.linalg.norm(arr)) > 1e-6
+
+    def _encode_tensor_cpu_fallback(self, tensor: np.ndarray) -> np.ndarray:
+        """Fallback to CPU ONNX session if NPU/DirectML returns non-finite values."""
+        if self._cpu_vision_sess is None:
+            opts = self._ort.SessionOptions()
+            opts.log_severity_level = 3
+            self._cpu_vision_sess = self._ort.InferenceSession(
+                str(self._default_vision_path),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+        inp_name = self._cpu_vision_sess.get_inputs()[0].name
+        out = self._cpu_vision_sess.run(None, {inp_name: tensor})[0]
+        return self._l2_normalize(out[0].astype(np.float32))
 
     def encode_tensor(self, tensor: np.ndarray) -> tuple[np.ndarray, float]:
         t0 = time.perf_counter()
@@ -715,10 +739,13 @@ class NpuClipEngine:
                 vec = self._npu_client.run_vision_head(out[0])
             else:
                 vec = out[0].astype(np.float32)
+            normed = self._l2_normalize(vec)
+            if not self._is_valid_embedding(normed):
+                normed = self._encode_tensor_cpu_fallback(tensor)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self._total_images += 1
         self._total_infer_ms += elapsed_ms
-        return self._l2_normalize(vec), elapsed_ms
+        return normed, elapsed_ms
 
     def encode_tensors_batch(self, tensors: list[np.ndarray]) -> tuple[list[np.ndarray], float]:
         """Encode a batch using double-buffered iGPU/NPU pipelining when active."""
@@ -750,13 +777,19 @@ class NpuClipEngine:
                     )[0]
                     assert in_flight_slot is not None
                     vec = client.recv_vision_async(in_flight_slot)
-                    results.append(self._l2_normalize(vec))
+                    normed = self._l2_normalize(vec)
+                    if not self._is_valid_embedding(normed):
+                        normed = self._encode_tensor_cpu_fallback(tensors[idx - 1])
+                    results.append(normed)
                     client.send_vision_async(next_slot, hidden[0])
                     in_flight_slot = next_slot
             finally:
                 if in_flight_slot is not None:
                     last_vec = client.recv_vision_async(in_flight_slot)
-                    results.append(self._l2_normalize(last_vec))
+                    normed_last = self._l2_normalize(last_vec)
+                    if not self._is_valid_embedding(normed_last):
+                        normed_last = self._encode_tensor_cpu_fallback(tensors[-1])
+                    results.append(normed_last)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self._total_images += len(results)
