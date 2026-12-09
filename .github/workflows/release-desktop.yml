@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v1.5.0)"
+        description: "Release version tag (e.g. v1.6.0)"
         required: true
-        default: "v1.5.0"
+        default: "v1.6.0"
       include_models:
         description: "Bundle ONNX models inside installers (uncheck for slim installer)"
         type: boolean
@@ -47,28 +47,28 @@ jobs:
   build-core-models:
     runs-on: ubuntu-latest
     steps:
-      - name: Reuse the verified Chinese-CLIP pack for this compatible slim release
-        if: inputs.version == 'v1.5.0' && !inputs.include_models
+      - name: Reuse the verified Chinese-CLIP pack for compatible slim releases
+        if: "!inputs.include_models"
         run: |
           mkdir -p dist
           curl --fail --location --retry 3 --output dist/aperdex-core-models.zip \
             https://github.com/Yanmouren-27/aperdex/releases/download/v1.4.0/aperdex-core-models.zip
           echo '5c8cbc7f48aaeb4deb9b8c4d9a81f350c69924f7677d406912fd350d9a183ec4  dist/aperdex-core-models.zip' | sha256sum -c -
       - uses: actions/checkout@v4
-        if: inputs.version != 'v1.5.0' || inputs.include_models
+        if: inputs.include_models
       - uses: actions/setup-python@v5
-        if: inputs.version != 'v1.5.0' || inputs.include_models
+        if: inputs.include_models
         with:
           python-version: "3.12"
       - name: Export core ONNX models for slim installer on-demand download
-        if: inputs.version != 'v1.5.0' || inputs.include_models
+        if: inputs.include_models
         run: |
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu torch
           pip install transformers onnx huggingface_hub pillow pillow-heif tokenizers "numpy<2"
           python scripts/export_model.py
       - name: Package aperdex-core-models.zip
-        if: inputs.version != 'v1.5.0' || inputs.include_models
+        if: inputs.include_models
         shell: python
         run: |
           import zipfile

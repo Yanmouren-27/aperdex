@@ -4,7 +4,7 @@ All notable milestone releases of **Aperdex** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - 2026-12-09
+## [1.6.0] - 2026-12-09
 
 ### Added
 - **Darkroom Editorial UI & customizable topbar**: Reorganized navigation around user intent (`Library`, `People`, `Screenshots & Text`, `Collections`, `Cleanup`) with a `+` topbar menu to pin or hide standalone tabs (`Videos`, `Similar Groups`, `Quality Check`), collapsible filter bar, right-gutter timeline rail, two-column Studio Settings modal, and topbar `Offline` local data panel with one-click face-data clearing.
@@ -12,13 +12,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Cross-folder Collections**: Virtual moodboards/collections with 2×2 mosaic cover cards, one-click `Save as Collection` on search/filter results, batch add/remove, and Lightbox collection toggling without copying files.
 - **Color-swatch search & offline subject cutout**: Perceptual CIE Lab color palette extraction with silent filter swatches and Lightbox color strips, plus an optional offline subject cutout capability pack (`BiRefNet_lite`) to preview and save transparent PNGs locally.
 - **Unified search with person avatar chips & video hit hints**: Pick a person directly inside the search popover to combine with text or color queries, and surface matched video counts inline during photo search.
-- **Side-by-side compare, culling, camera EXIF & folder recommendations**: 100% synced 2–4 photo comparison modal, keyboard star/reject culling (`1–5`, `X`) with one-click rejected trash cleanup, camera/lens/exposure EXIF extraction, and automatic top photo folder discovery recommendations.
-- **Optional Anime & Illustration Search pack** (~379 MB; WD ViT Tagger v3): downloads on demand and tags new and existing images locally, with expanded Chinese aliases and graded semantic scoring.
-- **In-app updates & mirror (`dl.yanmouren.cc`)**: Background update check, SHA-256 verified incremental code packages (`aperdex-app-<version>.zip`), and Cloudflare Worker mirror with automatic GitHub fallback.
-- **10 major camera RAW formats** (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW) with JPEG pairing, **native drag-out** to external apps, **offline EXIF GPS city search**, large-library float16 scaling, RFC 9110 `206` video streaming, optional LAN access, and Winget / Homebrew manifests.
+- **Side-by-side compare, culling, camera EXIF & folder recommendations**: 100% synced 2–4 photo comparison modal, keyboard star/reject culling (`1–5`, `X`) with one-click rejected trash cleanup, camera/lens/exposure EXIF extraction, automatic top photo folder discovery recommendations, and upgraded anime search scoring.
 
 ### Fixed
 - Guarded `NpuClipEngine` against non-finite hardware outputs with automatic CPU fallback, added automatic startup & sync repair for corrupted embeddings, collapsed `Similar Faces` by default, scaled relationship-graph avatars by photo count, and removed the redundant manual person merge bar.
+
+## [1.5.0] - 2026-12-04
+
+### Added
+- **Optional Anime & Illustration Search pack** (~379 MB; WD ViT Tagger v3): downloads on demand and tags new and existing images locally.
+- **In-app updates & mirror (`dl.yanmouren.cc`)**: Background update check, SHA-256 verified incremental code packages (`aperdex-app-<version>.zip`), and Cloudflare Worker mirror with automatic GitHub fallback.
+- **10 major camera RAW formats** (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW) with JPEG pairing, **native drag-out** to external apps, **offline EXIF GPS city search**, large-library float16 scaling, RFC 9110 `206` video streaming, optional LAN access, and Winget / Homebrew manifests.
 
 ## [1.4.0] - 2026-12-02
 
