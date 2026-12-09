@@ -719,6 +719,7 @@ def api_search(
     person_id: Optional[int] = Query(default=None),
     include_videos: bool = Query(default=False),
     include_low_confidence: bool = Query(default=True),
+    only_low_confidence: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -774,7 +775,7 @@ def api_search(
     _require_core_models()
 
     eng = get_engine()
-    if include_low_confidence:
+    if include_low_confidence and not only_low_confidence:
         raw_hits = idx.search_photos(
             query_text,
             eng,
@@ -824,16 +825,16 @@ def api_search(
         )
         high_hits = [r for r in all_hits if r.get("confidence", "high") == "high"]
         low_hits = [r for r in all_hits if r.get("confidence", "high") != "high"]
-        if high_hits:
+        if only_low_confidence:
+            results = low_hits[offset : offset + limit]
+            has_more = (offset + limit) < len(low_hits)
+            low_confidence_count = len(low_hits)
+            total_in_scope = len(low_hits)
+        else:
             results = high_hits[offset : offset + limit]
             has_more = (offset + limit) < len(high_hits)
             low_confidence_count = len(low_hits)
             total_in_scope = len(high_hits)
-        else:
-            results = all_hits[offset : offset + limit]
-            has_more = (offset + limit) < len(all_hits)
-            low_confidence_count = 0
-            total_in_scope = len(all_hits)
     video_matches_count = 0
     if (
         include_videos
@@ -853,7 +854,7 @@ def api_search(
             )
             v_all = v_payload.get("results") or []
             v_hi = [v for v in v_all if v.get("confidence", "high") == "high"]
-            video_matches_count = len(v_hi) if v_hi else len(v_all)
+            video_matches_count = len(v_hi)
         except Exception:
             video_matches_count = 0
     resp: dict[str, Any] = {
@@ -1320,6 +1321,7 @@ def api_person_photos(
     offset: int = Query(default=0, ge=0),
     fold_similar: bool = Query(default=False),
     include_low_confidence: bool = Query(default=True),
+    only_low_confidence: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     person = idx.get_person(person_id)
@@ -1332,7 +1334,7 @@ def api_person_photos(
     if query_text:
         _require_core_models()
     low_confidence_count = 0
-    if query_text and not include_low_confidence:
+    if query_text and (not include_low_confidence or only_low_confidence):
         all_results = idx.person_photos(
             person_id=person_id,
             query_text=query_text,
@@ -1344,15 +1346,16 @@ def api_person_photos(
         )
         hi = [r for r in all_results if r.get("confidence", "high") == "high"]
         lo = [r for r in all_results if r.get("confidence", "high") != "high"]
-        if hi:
+        if only_low_confidence:
+            results = lo[offset : offset + limit]
+            has_more = (offset + limit) < len(lo)
+            total_scope = len(lo)
+            low_confidence_count = len(lo)
+        else:
             results = hi[offset : offset + limit]
             has_more = (offset + limit) < len(hi)
             total_scope = len(hi)
             low_confidence_count = len(lo)
-        else:
-            results = all_results[offset : offset + limit]
-            has_more = (offset + limit) < len(all_results)
-            total_scope = len(all_results)
     else:
         raw_results = idx.person_photos(
             person_id=person_id,
@@ -1412,6 +1415,7 @@ def api_videos_search(
     limit: int = Query(default=60, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     include_low_confidence: bool = Query(default=True),
+    only_low_confidence: bool = Query(default=False),
 ) -> dict[str, Any]:
     idx = get_indexer()
     norm_folder = normalize_dir_path(folder) if folder else None
@@ -1419,7 +1423,7 @@ def api_videos_search(
     query_text = q.strip()
     if query_text:
         _require_core_models()
-    if query_text and not include_low_confidence:
+    if query_text and (not include_low_confidence or only_low_confidence):
         payload = idx.search_videos(
             query_text=query_text,
             engine=get_engine(),
@@ -1430,21 +1434,21 @@ def api_videos_search(
         all_v = payload["results"]
         hi = [v for v in all_v if v.get("confidence", "high") == "high"]
         lo = [v for v in all_v if v.get("confidence", "high") != "high"]
-        if hi:
+        if only_low_confidence:
             return {
                 "query": query_text,
-                "results": hi[offset : offset + limit],
-                "total_in_scope": len(hi),
-                "has_more": (offset + limit) < len(hi),
+                "results": lo[offset : offset + limit],
+                "total_in_scope": len(lo),
+                "has_more": (offset + limit) < len(lo),
                 "low_confidence_count": len(lo),
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
             }
         return {
             "query": query_text,
-            "results": all_v[offset : offset + limit],
-            "total_in_scope": len(all_v),
-            "has_more": (offset + limit) < len(all_v),
-            "low_confidence_count": 0,
+            "results": hi[offset : offset + limit],
+            "total_in_scope": len(hi),
+            "has_more": (offset + limit) < len(hi),
+            "low_confidence_count": len(lo),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
     payload = idx.search_videos(

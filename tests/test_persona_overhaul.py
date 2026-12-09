@@ -281,4 +281,28 @@ def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> No
         assert len(full_body["results"]) == 3
         assert full_body["low_confidence_count"] == 0
 
+        lo_only = client.get(
+            "/api/search",
+            params={"q": "night", "include_low_confidence": "0", "only_low_confidence": "1"},
+        )
+        assert lo_only.status_code == 200
+        lo_body = lo_only.json()
+        assert [r["id"] for r in lo_body["results"]] == [ss_id, receipt_id]
+        assert lo_body["low_confidence_count"] == 2
+
+        # When ALL matches are low-confidence, include_low_confidence=0 returns 0 primary items
+        # and keeps all low-confidence items folded behind low_confidence_count.
+        def _fake_all_low(*_args, **_kwargs):
+            return [
+                {"id": ss_id, "match_pct": 61, "confidence": "low"},
+                {"id": receipt_id, "match_pct": 57, "confidence": "low"},
+            ]
+
+        monkeypatch.setattr(idx, "search_photos", _fake_all_low)
+        zero_hi = client.get("/api/search", params={"q": "building", "include_low_confidence": "0"})
+        assert zero_hi.status_code == 200
+        zero_body = zero_hi.json()
+        assert zero_body["results"] == []
+        assert zero_body["low_confidence_count"] == 2
+
 

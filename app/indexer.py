@@ -3940,7 +3940,6 @@ class PhotoIndexer:
         high_cutoff = _compute_high_confidence_cutoff(
             raw_scores, emb_dim, median, std, min_pool=20
         )
-        top_score = float(raw_scores.max()) if raw_scores.size > 0 else 0.0
         semantic_anime_weights: dict[str, float] = {}
         if self._anime_tags and not anime_query.concept_groups and not anime_query.english:
             semantic_anime_weights = self._match_anime_tags_semantically(q_vec, engine)
@@ -3995,7 +3994,7 @@ class PhotoIndexer:
                     exact_hit
                     or total_lex >= 0.14
                     or not adaptive
-                    or (raw_sim >= high_cutoff and pct >= 65)
+                    or (raw_sim >= high_cutoff and pct >= 70)
                 )
                 results.append(
                     {
@@ -4005,11 +4004,6 @@ class PhotoIndexer:
                         "confidence": "high" if is_high else "low",
                     }
                 )
-            if adaptive and results and not any(r["confidence"] == "high" for r in results):
-                for r in results:
-                    sc = float(r.get("score") or 0.0)
-                    if sc >= top_score - 0.022 and int(r.get("match_pct") or 0) >= 58:
-                        r["confidence"] = "high"
             if fold_similar:
                 results = self._fold_similar_items_locked(results, use_embedding_fallback=True)
             start = max(0, int(offset))
@@ -4403,7 +4397,7 @@ class PhotoIndexer:
                     or lex_boost >= 0.14
                     or not adaptive
                     or frame_scores is None
-                    or (best_sim >= high_cutoff and int(best_match_pct or 0) >= 65)
+                    or (best_sim >= high_cutoff and int(best_match_pct or 0) >= 70)
                 )
                 payload = {
                     **v,

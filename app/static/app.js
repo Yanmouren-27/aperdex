@@ -52,6 +52,11 @@
     showLowConfidencePeople: false,
     showLowConfidenceSearch: false,
     lowConfidenceSearchCount: 0,
+    lowConfidenceItems: [],
+    highConfidenceCount: 0,
+    lowConfidenceVideoMode: false,
+    lowConfidenceEndpoint: "",
+    lowConfidenceLoading: false,
     coPair: null,
     flawKind: "all",
     aspect: localStorage.getItem("photoAspect") || "natural",
@@ -314,6 +319,7 @@
     searchShowMoreWrap: document.getElementById("searchShowMoreWrap"),
     btnSearchShowMore: document.getElementById("btnSearchShowMore"),
     searchShowMoreLabel: document.getElementById("searchShowMoreLabel"),
+    galleryLowConfidence: document.getElementById("galleryLowConfidence"),
     flawBar: document.getElementById("flawBar"),
     flawPills: document.getElementById("flawPills"),
     flawCntAll: document.getElementById("flawCntAll"),
@@ -496,7 +502,12 @@
   }
 
   function applyViewPreferences() {
-    el.gallery.className = `gallery aspect-${state.aspect} density-${state.density}`;
+    const mainHidden = el.gallery.classList.contains("hidden");
+    el.gallery.className = `gallery aspect-${state.aspect} density-${state.density}${mainHidden ? " hidden" : ""}`;
+    if (el.galleryLowConfidence) {
+      const lowHidden = el.galleryLowConfidence.classList.contains("hidden");
+      el.galleryLowConfidence.className = `gallery gallery-low-confidence aspect-${state.aspect} density-${state.density}${lowHidden ? " hidden" : ""}`;
+    }
     el.btnAspectNatural.classList.toggle("active", state.aspect === "natural");
     el.btnAspectSquare.classList.toggle("active", state.aspect === "square");
     el.btnDensityComfortable.classList.toggle("active", state.density === "comfortable");
@@ -655,9 +666,7 @@
 
   function renderSearchPeopleRow() {
     if (!el.searchPeopleRow) return;
-    const allPeople = state.peopleCache || [];
-    const highPeople = allPeople.filter((p) => p.confidence !== "low");
-    const people = highPeople.length > 0 ? highPeople : allPeople;
+    const people = state.peopleCache || [];
     if (!isPhotoSearchableView() || people.length === 0) {
       el.searchPeopleRow.classList.add("hidden");
       el.searchPeopleRow.replaceChildren();
@@ -932,7 +941,7 @@
     }
 
     const selSet = new Set(state.selectedPhotoIds);
-    const containers = [el.gallery, el.similarGroupsList].filter(Boolean);
+    const containers = [el.gallery, el.galleryLowConfidence, el.similarGroupsList].filter(Boolean);
     for (const root of containers) {
       root.querySelectorAll(".photo-card[data-pid]").forEach((card) => {
         const pid = Number(card.dataset.pid || 0);
@@ -1177,6 +1186,8 @@
     }
     if (isColOverview) {
       el.gallery.classList.add("hidden");
+      el.galleryLowConfidence?.classList.add("hidden");
+      el.searchShowMoreWrap?.classList.add("hidden");
     }
 
     if (isVideo) {
@@ -1526,6 +1537,7 @@
     el.emptyState.classList.toggle("hidden", people.length > 0);
     el.peopleGrid.classList.toggle("hidden", people.length === 0);
     el.gallery.classList.add("hidden");
+    el.galleryLowConfidence?.classList.add("hidden");
     el.searchShowMoreWrap?.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.loadMoreSentinel.classList.add("hidden");
@@ -1665,6 +1677,7 @@
     state.graphController = null;
     el.emptyState.classList.add("hidden");
     el.gallery.classList.add("hidden");
+    el.galleryLowConfidence?.classList.add("hidden");
     el.peopleShowMoreWrap?.classList.add("hidden");
     el.searchShowMoreWrap?.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
@@ -2549,10 +2562,16 @@
     el.peopleGraphWrap.classList.add("hidden");
     el.similarGroupsList.classList.add("hidden");
     el.collectionsGrid?.classList.add("hidden");
-    el.emptyState.classList.toggle("hidden", state.items.length > 0);
+    const hasFoldedLow = Boolean(state.query) && state.lowConfidenceSearchCount > 0;
+    el.emptyState.classList.toggle("hidden", state.items.length > 0 || hasFoldedLow);
     el.gallery.classList.toggle("hidden", state.items.length === 0);
 
     if (state.items.length === 0) {
+      if (hasFoldedLow) {
+        el.gallery.replaceChildren();
+        updateSaveAsCollectionBtn();
+        return;
+      }
       el.emptyState.dataset.view = "gallery";
       setEmptyAction("reset", "btnEmptyReset");
       if (isFlawsMode()) {
@@ -2604,6 +2623,7 @@
   function renderCollectionsGrid(collections) {
     if (!el.collectionsGrid) return;
     el.gallery.classList.add("hidden");
+    el.galleryLowConfidence?.classList.add("hidden");
     el.peopleGrid.classList.add("hidden");
     el.peopleShowMoreWrap?.classList.add("hidden");
     el.searchShowMoreWrap?.classList.add("hidden");
@@ -2680,6 +2700,7 @@
       state.similarGroups = [...groups];
     }
     el.gallery.classList.add("hidden");
+    el.galleryLowConfidence?.classList.add("hidden");
     el.peopleGrid.classList.add("hidden");
     el.peopleShowMoreWrap?.classList.add("hidden");
     el.searchShowMoreWrap?.classList.add("hidden");
@@ -2787,26 +2808,101 @@
     }
   }
 
+  function resetLowConfidenceGallery() {
+    state.showLowConfidenceSearch = false;
+    state.lowConfidenceSearchCount = 0;
+    state.lowConfidenceItems = [];
+    state.highConfidenceCount = 0;
+    state.lowConfidenceVideoMode = false;
+    state.lowConfidenceEndpoint = "";
+    state.lowConfidenceLoading = false;
+    el.searchShowMoreWrap?.classList.add("hidden");
+    el.btnSearchShowMore?.classList.remove("is-expanded");
+    if (el.galleryLowConfidence) {
+      el.galleryLowConfidence.classList.add("hidden");
+      el.galleryLowConfidence.replaceChildren();
+    }
+  }
+
   function updateSearchShowMoreUI() {
     if (!el.searchShowMoreWrap || !el.searchShowMoreLabel) return;
-    const inGallerySearch =
+    const isGallerySearchTab =
+      isPhotoSearchableView() ||
+      isVideoMode() ||
+      (state.tab === "people" && Boolean(state.personId));
+    const show =
+      isGallerySearchTab &&
       Boolean(state.query) &&
       !state.similarId &&
       !viewFailure &&
-      state.items.length > 0 &&
-      !el.gallery.classList.contains("hidden");
-    const show =
-      inGallerySearch &&
-      !state.showLowConfidenceSearch &&
       state.lowConfidenceSearchCount > 0 &&
       !state.pagination.hasMore &&
       !state.pagination.loading;
     el.searchShowMoreWrap.classList.toggle("hidden", !show);
-    if (show) {
-      el.searchShowMoreLabel.textContent = i18n.t("showMoreFmt", {
-        n: formatNumber(state.lowConfidenceSearchCount),
-      });
+    if (el.btnSearchShowMore) {
+      el.btnSearchShowMore.classList.toggle("is-expanded", Boolean(state.showLowConfidenceSearch));
+      el.btnSearchShowMore.disabled = Boolean(state.lowConfidenceLoading);
     }
+    if (show) {
+      if (state.lowConfidenceLoading) {
+        el.searchShowMoreLabel.textContent = i18n.t("loadMoreLoading");
+      } else if (state.showLowConfidenceSearch) {
+        el.searchShowMoreLabel.textContent = i18n.t("showLessLabel");
+      } else {
+        el.searchShowMoreLabel.textContent = i18n.t("showMoreFmt", {
+          n: formatNumber(state.lowConfidenceSearchCount),
+        });
+      }
+    }
+  }
+
+  async function toggleSearchLowConfidence() {
+    if (state.lowConfidenceLoading) return;
+    if (state.showLowConfidenceSearch) {
+      state.showLowConfidenceSearch = false;
+      state.items = state.items.slice(0, state.highConfidenceCount);
+      el.galleryLowConfidence?.classList.add("hidden");
+      updateSearchShowMoreUI();
+      updateBatchBarUI();
+      return;
+    }
+
+    if (state.lowConfidenceItems.length === 0 && state.lowConfidenceEndpoint) {
+      const reqToken = activeLoadToken;
+      state.lowConfidenceLoading = true;
+      updateSearchShowMoreUI();
+      try {
+        const data = await apiJson(state.lowConfidenceEndpoint);
+        if (reqToken !== activeLoadToken) return;
+        const isVideos = Boolean(state.lowConfidenceVideoMode);
+        state.lowConfidenceItems = (data.results || []).map((item) => ({
+          ...item,
+          confidence: "low",
+          _kind: isVideos ? "video" : "photo",
+        }));
+      } catch (err) {
+        showToast(err?.message || i18n.t("viewLoadMoreFailed"));
+        return;
+      } finally {
+        state.lowConfidenceLoading = false;
+      }
+    }
+
+    state.highConfidenceCount = state.items.length;
+    const baseIdx = state.highConfidenceCount;
+    const isVideos = Boolean(state.lowConfidenceVideoMode);
+    state.items = [...state.items, ...state.lowConfidenceItems];
+    if (el.galleryLowConfidence) {
+      const frag = document.createDocumentFragment();
+      state.lowConfidenceItems.forEach((p, i) => {
+        frag.appendChild(buildPhotoCard(p, baseIdx + i, { isVideos }));
+      });
+      el.galleryLowConfidence.replaceChildren(frag);
+      el.galleryLowConfidence.classList.remove("hidden");
+    }
+    state.showLowConfidenceSearch = true;
+    updateSearchShowMoreUI();
+    updateBatchBarUI();
   }
 
   function updateSentinelUI() {
@@ -2909,14 +3005,10 @@
     });
   }
 
-  async function refreshView(append = false, opts = {}) {
+  async function refreshView(append = false) {
     const token = append ? activeLoadToken : ++activeLoadToken;
     if (!append) {
-      if (!opts.keepLowConfidence) {
-        state.showLowConfidenceSearch = false;
-      }
-      state.lowConfidenceSearchCount = 0;
-      el.searchShowMoreWrap?.classList.add("hidden");
+      resetLowConfidenceGallery();
       state.pagination.offset = 0;
       state.pagination.hasMore = false;
       state.pagination.loading = false;
@@ -2996,7 +3088,7 @@
         const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
         if (state.query) {
           params.set("q", state.query);
-          params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+          params.set("include_low_confidence", "0");
         }
         if (state.folder) params.set("folder", state.folder);
         if (state.foldSimilar) params.set("fold_similar", "1");
@@ -3012,11 +3104,20 @@
           n: formatNumber(data.total_in_scope),
           name: person.display_name,
         });
+        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
+        if (!append && state.query) {
+          const lowParams = new URLSearchParams(params);
+          lowParams.set("only_low_confidence", "1");
+          lowParams.set("offset", "0");
+          lowParams.set("limit", "120");
+          state.lowConfidenceEndpoint = `/api/people/${state.personId}/photos?${lowParams.toString()}`;
+          state.lowConfidenceVideoMode = false;
+        }
         renderGallery(data.results || [], false, append);
+        state.highConfidenceCount = state.items.length;
         state.pagination.offset = offset + (data.results || []).length;
         state.pagination.hasMore = Boolean(data.has_more);
         state.pagination.totalInScope = Number(data.total_in_scope || 0);
-        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
         updateResultStatsText(data.elapsed_ms);
         return;
       }
@@ -3043,16 +3144,25 @@
           offset: String(offset),
         });
         if (state.query) {
-          params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+          params.set("include_low_confidence", "0");
         }
         if (state.folder) params.set("folder", state.folder);
         const data = await apiJson(`/api/videos/search?${params.toString()}`);
         if (token !== activeLoadToken) return;
+        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
+        if (!append && state.query) {
+          const lowParams = new URLSearchParams(params);
+          lowParams.set("only_low_confidence", "1");
+          lowParams.set("offset", "0");
+          lowParams.set("limit", "120");
+          state.lowConfidenceEndpoint = `/api/videos/search?${lowParams.toString()}`;
+          state.lowConfidenceVideoMode = true;
+        }
         renderGallery(data.results || [], true, append);
+        state.highConfidenceCount = state.items.length;
         state.pagination.offset = offset + (data.results || []).length;
         state.pagination.hasMore = Boolean(data.has_more);
         state.pagination.totalInScope = Number(data.total_in_scope || 0);
-        state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
         updateResultStatsText(data.elapsed_ms);
         return;
       }
@@ -3171,15 +3281,25 @@
         }
       }
       if (state.query) {
-        params.set("include_low_confidence", state.showLowConfidenceSearch ? "1" : "0");
+        params.set("include_low_confidence", "0");
       }
       const data = await apiJson(`/api/search?${params.toString()}`);
       if (token !== activeLoadToken) return;
+      state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
+      if (!append && state.query) {
+        const lowParams = new URLSearchParams(params);
+        lowParams.delete("include_videos");
+        lowParams.set("only_low_confidence", "1");
+        lowParams.set("offset", "0");
+        lowParams.set("limit", "120");
+        state.lowConfidenceEndpoint = `/api/search?${lowParams.toString()}`;
+        state.lowConfidenceVideoMode = false;
+      }
       renderGallery(data.results || [], false, append);
+      state.highConfidenceCount = state.items.length;
       state.pagination.offset = offset + (data.results || []).length;
       state.pagination.hasMore = Boolean(data.has_more);
       state.pagination.totalInScope = Number(data.total_in_scope || 0);
-      state.lowConfidenceSearchCount = Number(data.low_confidence_count || 0);
       if (state.tab === "collections" && state.activeCollectionId && el.collectionBarSub) {
         el.collectionBarSub.textContent = i18n.t("collectionPhotoCount", {
           n: formatNumber(data.total_in_scope || 0),
@@ -3649,7 +3769,7 @@
         starEl.title = i18n.t(nextFav ? "btnLbFavoriteOn" : "btnLbFavoriteOff");
       };
       syncStarEl(btnEl);
-      for (const root of [el.gallery, el.similarGroupsList].filter(Boolean)) {
+      for (const root of [el.gallery, el.galleryLowConfidence, el.similarGroupsList].filter(Boolean)) {
         const cardStar = root.querySelector(`.photo-card[data-pid="${photo.id}"] .card-star-btn`);
         syncStarEl(cardStar);
       }
@@ -5059,8 +5179,7 @@
       renderPeopleGrid(state.peopleCache || []);
     });
     el.btnSearchShowMore?.addEventListener("click", () => {
-      state.showLowConfidenceSearch = true;
-      refreshView(false, { keepLowConfidence: true });
+      void toggleSearchLowConfidence();
     });
 
     el.btnFilterFavs?.addEventListener("click", () => {
