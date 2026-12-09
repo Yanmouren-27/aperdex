@@ -4,16 +4,21 @@ All notable milestone releases of **Aperdex** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - 2026-12-04
+## [1.5.0] - 2026-12-09
 
 ### Added
-- **Optional Anime & Illustration Search pack** (~379 MB; WD ViT Tagger v3): downloads on demand and tags new and existing images locally. Illustration details and some character names improve search ranking without replacing the core model. Windows and macOS use the CPU for this pack.
-- **In-app updates**: the app checks for new releases in the background (toggle in Packs) and shows release notes with an "Update now" button. Everyday updates are a small code-only package (`aperdex-app-<version>.zip`, a few MB) verified by SHA-256, staged outside the install folder and applied on restart with automatic fallback to the bundled code if it fails to start; Windows installed builds can also update the whole installer in place, and other installs get a one-click link to the download page.
-- **Update mirror (`dl.yanmouren.cc`)**: a Cloudflare Worker that forwards GitHub release files and update feeds, tried first with GitHub as automatic fallback.
-- **10 major camera RAW formats** (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW) with JPEG pairing and paired trashing.
-- **Native drag-out** of photos/videos into other apps from the desktop shell.
-- **Offline EXIF GPS city search** with a built-in 110+ city/sight gazetteer and place filter chips.
-- **Large-library memory reduction** (float16 index above 50,000 photos), RFC 9110 `206 Partial Content` video streaming, optional LAN / NAS access (`APERDEX_ALLOW_LAN=1`), manual folder path input (Shift + Add Folder), Winget / Homebrew manifests.
+- **Darkroom Editorial UI & customizable topbar**: Reorganized navigation around user intent (`Library`, `People`, `Screenshots & Text`, `Collections`, `Cleanup`) with a `+` topbar menu to pin or hide standalone tabs (`Videos`, `Similar Groups`, `Quality Check`), collapsible filter bar, right-gutter timeline rail, two-column Studio Settings modal, and topbar `Offline` local data panel with one-click face-data clearing.
+- **Dedicated Screenshots & Text view + Lightbox OCR copy**: Automatically separates screenshots, receipts, and text-heavy captures from life photos, highlights matched text snippets on search cards, and adds selectable full extracted text with one-click copy in the Lightbox.
+- **Cross-folder Collections**: Virtual moodboards/collections with 2×2 mosaic cover cards, one-click `Save as Collection` on search/filter results, batch add/remove, and Lightbox collection toggling without copying files.
+- **Color-swatch search & offline subject cutout**: Perceptual CIE Lab color palette extraction with silent filter swatches and Lightbox color strips, plus an optional offline subject cutout capability pack (`BiRefNet_lite`) to preview and save transparent PNGs locally.
+- **Unified search with person avatar chips & video hit hints**: Pick a person directly inside the search popover to combine with text or color queries, and surface matched video counts inline during photo search.
+- **Side-by-side compare, culling, camera EXIF & folder recommendations**: 100% synced 2–4 photo comparison modal, keyboard star/reject culling (`1–5`, `X`) with one-click rejected trash cleanup, camera/lens/exposure EXIF extraction, and automatic top photo folder discovery recommendations.
+- **Optional Anime & Illustration Search pack** (~379 MB; WD ViT Tagger v3): downloads on demand and tags new and existing images locally, with expanded Chinese aliases and graded semantic scoring.
+- **In-app updates & mirror (`dl.yanmouren.cc`)**: Background update check, SHA-256 verified incremental code packages (`aperdex-app-<version>.zip`), and Cloudflare Worker mirror with automatic GitHub fallback.
+- **10 major camera RAW formats** (ARW, CR2/CR3, NEF, RAF, DNG, ORF, RW2, PEF, SRW) with JPEG pairing, **native drag-out** to external apps, **offline EXIF GPS city search**, large-library float16 scaling, RFC 9110 `206` video streaming, optional LAN access, and Winget / Homebrew manifests.
+
+### Fixed
+- Guarded `NpuClipEngine` against non-finite hardware outputs with automatic CPU fallback, added automatic startup & sync repair for corrupted embeddings, collapsed `Similar Faces` by default, scaled relationship-graph avatars by photo count, and removed the redundant manual person merge bar.
 
 ## [1.4.0] - 2026-12-02
 
