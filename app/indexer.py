@@ -197,6 +197,34 @@ def _compute_high_confidence_cutoff(
     return max(hi_floor, median + 2.2 * std, top_score - 0.032)
 
 
+def _paginate_search_results(
+    results: list[dict[str, Any]],
+    *,
+    offset: int,
+    limit: int,
+    confidence: Optional[str] = None,
+    with_tier_counts: bool = False,
+) -> list[dict[str, Any]] | dict[str, Any]:
+    high_count = sum(1 for item in results if item.get("confidence", "high") == "high")
+    low_count = len(results) - high_count
+    filtered = (
+        [item for item in results if item.get("confidence", "high") == confidence]
+        if confidence in ("high", "low")
+        else results
+    )
+    start = max(0, int(offset))
+    page = filtered[start : start + limit]
+    if not with_tier_counts:
+        return page
+    return {
+        "results": page,
+        "total_in_scope": len(filtered),
+        "has_more": (start + len(page)) < len(filtered),
+        "high_confidence_count": high_count,
+        "low_confidence_count": low_count,
+    }
+
+
 def _calibrated_match_pct(
     score: float,
     median: float,
@@ -3765,7 +3793,9 @@ class PhotoIndexer:
         asset_kind: Optional[str] = None,
         collection_id: Optional[int] = None,
         person_id: Optional[int] = None,
-    ) -> list[dict[str, Any]]:
+        confidence: Optional[str] = None,
+        with_tier_counts: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """Hybrid search using time, person, GPS, lexical boosts, and semantic ranking."""
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_tag = tag.strip() if tag else ""
@@ -3776,7 +3806,13 @@ class PhotoIndexer:
 
         with self._mem_lock:
             if len(self._photos) == 0:
-                return []
+                return _paginate_search_results(
+                    [],
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
 
             tag_ids = self._tag_to_photo_ids.get(clean_tag, set()) if clean_tag else None
             allowed_ids: Optional[set[int]] = (
@@ -3799,7 +3835,13 @@ class PhotoIndexer:
                     else (allowed_ids & matched_person_ids)
                 )
             if allowed_ids is not None and not allowed_ids:
-                return []
+                return _paginate_search_results(
+                    [],
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
 
             base_indices = [
                 i
@@ -3823,7 +3865,13 @@ class PhotoIndexer:
                 and _matches_time(p["taken_at"], parsed, use_season=False)
             ]
             if not base_indices:
-                return []
+                return _paginate_search_results(
+                    [],
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
 
             # Smart offline GPS location narrowing with graceful semantic fallback
             gps_residual_sem = parsed.semantic_text
@@ -3883,8 +3931,13 @@ class PhotoIndexer:
                     results = self._fold_similar_items_locked(
                         results, use_embedding_fallback=True
                     )
-                start = max(0, int(offset))
-                return results[start : start + limit]
+                return _paginate_search_results(
+                    results,
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
 
             if not gps_residual_sem and has_lex:
                 lex_hits: list[tuple[bool, float, str, int]] = []
@@ -3920,12 +3973,23 @@ class PhotoIndexer:
                         results = self._fold_similar_items_locked(
                             results, use_embedding_fallback=True
                         )
-                    start = max(0, int(offset))
-                    return results[start : start + limit]
+                    return _paginate_search_results(
+                        results,
+                        offset=offset,
+                        limit=limit,
+                        confidence=confidence,
+                        with_tier_counts=with_tier_counts,
+                    )
 
             sem_query = gps_residual_sem or parsed.semantic_text or parsed.raw
             if self._emb_matrix.size == 0:
-                return []
+                return _paginate_search_results(
+                    [],
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
             emb_dim = int(self._emb_matrix.shape[1]) if self._emb_matrix.ndim == 2 else 0
             idx_arr = np.asarray(candidate_indices, dtype=np.int64)
             cand_photo_ids = [self._photos[i]["id"] for i in candidate_indices]
@@ -4006,8 +4070,13 @@ class PhotoIndexer:
                 )
             if fold_similar:
                 results = self._fold_similar_items_locked(results, use_embedding_fallback=True)
-            start = max(0, int(offset))
-            return results[start : start + limit]
+            return _paginate_search_results(
+                results,
+                offset=offset,
+                limit=limit,
+                confidence=confidence,
+                with_tier_counts=with_tier_counts,
+            )
 
     def similar_photos(
         self,
@@ -4103,14 +4172,28 @@ class PhotoIndexer:
         engine: Any = None,
         offset: int = 0,
         fold_similar: bool = False,
-    ) -> list[dict[str, Any]]:
+        confidence: Optional[str] = None,
+        with_tier_counts: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         with self._mem_lock:
             if person_id not in self._person_by_id:
-                return []
+                return _paginate_search_results(
+                    [],
+                    offset=offset,
+                    limit=limit,
+                    confidence=confidence,
+                    with_tier_counts=with_tier_counts,
+                )
             target_ids = set(self._person_to_photo_ids.get(person_id, ()))
 
         if not target_ids:
-            return []
+            return _paginate_search_results(
+                [],
+                offset=offset,
+                limit=limit,
+                confidence=confidence,
+                with_tier_counts=with_tier_counts,
+            )
 
         if query_text.strip() and engine is not None:
             return self.search_photos(
@@ -4121,6 +4204,8 @@ class PhotoIndexer:
                 person_id_whitelist=target_ids,
                 offset=offset,
                 fold_similar=fold_similar,
+                confidence=confidence,
+                with_tier_counts=with_tier_counts,
             )
 
         if query_vec is not None:
@@ -4219,6 +4304,8 @@ class PhotoIndexer:
         query_text: str = "",
         engine: Any = None,
         offset: int = 0,
+        confidence: Optional[str] = None,
+        with_tier_counts: bool = False,
     ) -> dict[str, Any]:
         norm_folder = normalize_dir_path(folder) if folder else None
         clean_text = query_text.strip()
@@ -4250,7 +4337,17 @@ class PhotoIndexer:
 
         with self._mem_lock:
             if not self._videos:
-                return {"results": [], "total_in_scope": 0}
+                empty: dict[str, Any] = {
+                    "results": [],
+                    "total_in_scope": 0,
+                    "has_more": False,
+                }
+                if with_tier_counts:
+                    empty.update(
+                        high_confidence_count=0,
+                        low_confidence_count=0,
+                    )
+                return empty
 
             frame_scores = (
                 _matmul_embeddings_chunked(self._video_emb_matrix, q)
@@ -4424,12 +4521,24 @@ class PhotoIndexer:
             else:
                 ranked.sort(key=lambda x: x[1], reverse=True)
 
+            high_count = sum(1 for item in ranked if item[2].get("confidence", "high") == "high")
+            low_count = len(ranked) - high_count
+            if confidence in ("high", "low"):
+                ranked = [
+                    item
+                    for item in ranked
+                    if item[2].get("confidence", "high") == confidence
+                ]
             start = max(0, int(offset))
-            return {
+            page = {
                 "results": [r[2] for r in ranked[start : start + limit]],
                 "total_in_scope": len(ranked) if q is not None or clean_text else scope_total,
                 "has_more": (start + limit) < len(ranked),
             }
+            if with_tier_counts:
+                page["high_confidence_count"] = high_count
+                page["low_confidence_count"] = low_count
+            return page
 
     @staticmethod
     def _parse_ts(taken_at: str) -> Optional[float]:

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import app.server as srv
-from app.indexer import PhotoIndexer
+from app.indexer import PhotoIndexer, _paginate_search_results
 
 
 class _StubEngine:
@@ -260,12 +260,19 @@ def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> No
         assert by_id[103]["confidence"] == "low"
 
         # Mock search_photos returning mixed high + low confidence results
-        def _fake_search(*_args, **_kwargs):
-            return [
+        def _fake_search(*_args, **kwargs):
+            hits = [
                 {"id": camera_id, "match_pct": 88, "confidence": "high"},
                 {"id": ss_id, "match_pct": 52, "confidence": "low"},
                 {"id": receipt_id, "match_pct": 48, "confidence": "low"},
             ]
+            return _paginate_search_results(
+                hits,
+                offset=kwargs.get("offset", 0),
+                limit=kwargs.get("limit", len(hits)),
+                confidence=kwargs.get("confidence"),
+                with_tier_counts=kwargs.get("with_tier_counts", False),
+            )
 
         monkeypatch.setattr(idx, "search_photos", _fake_search)
 
@@ -292,11 +299,18 @@ def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> No
 
         # When ALL matches are low-confidence, include_low_confidence=0 returns 0 primary items
         # and keeps all low-confidence items folded behind low_confidence_count.
-        def _fake_all_low(*_args, **_kwargs):
-            return [
+        def _fake_all_low(*_args, **kwargs):
+            hits = [
                 {"id": ss_id, "match_pct": 61, "confidence": "low"},
                 {"id": receipt_id, "match_pct": 57, "confidence": "low"},
             ]
+            return _paginate_search_results(
+                hits,
+                offset=kwargs.get("offset", 0),
+                limit=kwargs.get("limit", len(hits)),
+                confidence=kwargs.get("confidence"),
+                with_tier_counts=kwargs.get("with_tier_counts", False),
+            )
 
         monkeypatch.setattr(idx, "search_photos", _fake_all_low)
         zero_hi = client.get("/api/search", params={"q": "building", "include_low_confidence": "0"})
@@ -304,5 +318,126 @@ def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> No
         zero_body = zero_hi.json()
         assert zero_body["results"] == []
         assert zero_body["low_confidence_count"] == 2
+
+
+def test_search_confidence_pagination_keeps_all_tiered_results(
+    tmp_path: Path, monkeypatch
+) -> None:
+    idx, _photo_ids = _make_seeded_indexer(tmp_path)
+    stub = _StubEngine()
+    monkeypatch.setattr(srv, "get_indexer", lambda: idx)
+    monkeypatch.setattr(srv, "get_engine", lambda: stub)
+    monkeypatch.setattr(srv, "_require_core_models", lambda: None)
+
+    ranked = [
+        {"id": photo_id, "confidence": "low" if photo_id % 2 else "high"}
+        for photo_id in range(1, 301)
+    ]
+
+    def _fake_search(*_args, **kwargs):
+        return _paginate_search_results(
+            ranked,
+            offset=kwargs["offset"],
+            limit=kwargs["limit"],
+            confidence=kwargs["confidence"],
+            with_tier_counts=kwargs["with_tier_counts"],
+        )
+
+    monkeypatch.setattr(idx, "search_photos", _fake_search)
+
+    with TestClient(srv.app) as client:
+        high = client.get(
+            "/api/search",
+            params={"q": "night", "include_low_confidence": "0", "limit": 60},
+        )
+        assert high.status_code == 200
+        assert high.json()["low_confidence_count"] == 150
+        assert high.json()["total_in_scope"] == 150
+
+        first = client.get(
+            "/api/search",
+            params={
+                "q": "night",
+                "include_low_confidence": "0",
+                "only_low_confidence": "1",
+                "limit": 120,
+                "offset": 0,
+            },
+        )
+        second = client.get(
+            "/api/search",
+            params={
+                "q": "night",
+                "include_low_confidence": "0",
+                "only_low_confidence": "1",
+                "limit": 120,
+                "offset": 120,
+            },
+        )
+
+    first_body = first.json()
+    second_body = second.json()
+    assert first.status_code == second.status_code == 200
+    assert len(first_body["results"]) == 120
+    assert first_body["has_more"] is True
+    assert first_body["total_in_scope"] == first_body["low_confidence_count"] == 150
+    assert len(second_body["results"]) == 30
+    assert second_body["has_more"] is False
+    all_ids = [item["id"] for item in first_body["results"] + second_body["results"]]
+    assert all_ids == list(range(1, 301, 2))
+
+    def _fake_videos(*_args, **kwargs):
+        return _paginate_search_results(
+            ranked,
+            offset=kwargs["offset"],
+            limit=kwargs["limit"],
+            confidence=kwargs["confidence"],
+            with_tier_counts=kwargs["with_tier_counts"],
+        )
+
+    monkeypatch.setattr(idx, "search_videos", _fake_videos)
+    with TestClient(srv.app) as client:
+        video_page = client.get(
+            "/api/videos/search",
+            params={
+                "q": "night",
+                "include_low_confidence": "0",
+                "only_low_confidence": "1",
+                "limit": 120,
+                "offset": 120,
+            },
+        )
+    video_body = video_page.json()
+    assert video_page.status_code == 200
+    assert len(video_body["results"]) == 30
+    assert video_body["total_in_scope"] == video_body["low_confidence_count"] == 150
+    assert video_body["has_more"] is False
+
+    def _fake_person_photos(*_args, **kwargs):
+        return _paginate_search_results(
+            ranked,
+            offset=kwargs["offset"],
+            limit=kwargs["limit"],
+            confidence=kwargs["confidence"],
+            with_tier_counts=kwargs["with_tier_counts"],
+        )
+
+    monkeypatch.setattr(idx, "person_photos", _fake_person_photos)
+    with TestClient(srv.app) as client:
+        person_page = client.get(
+            "/api/people/1/photos",
+            params={
+                "q": "night",
+                "include_low_confidence": "0",
+                "only_low_confidence": "1",
+                "limit": 120,
+                "offset": 120,
+            },
+        )
+    person_body = person_page.json()
+    assert person_page.status_code == 200
+    assert len(person_body["results"]) == 30
+    assert person_body["total_in_scope"] == person_body["low_confidence_count"] == 150
+    assert person_body["has_more"] is False
 
 

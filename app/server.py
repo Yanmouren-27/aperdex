@@ -802,12 +802,13 @@ def api_search(
         low_confidence_count = 0
         total_in_scope = offset + len(results) + (1 if has_more else 0)
     else:
-        all_hits = idx.search_photos(
+        tier = "low" if only_low_confidence else "high"
+        tier_page = idx.search_photos(
             query_text,
             eng,
             folder=norm_folder,
-            limit=max(offset + limit + 1, 240),
-            offset=0,
+            limit=limit,
+            offset=offset,
             fold_similar=fold_similar,
             favorites_only=favorites_only,
             tag=tag,
@@ -822,19 +823,13 @@ def api_search(
             asset_kind=asset_kind,
             collection_id=collection_id,
             person_id=person_id,
+            confidence=tier,
+            with_tier_counts=True,
         )
-        high_hits = [r for r in all_hits if r.get("confidence", "high") == "high"]
-        low_hits = [r for r in all_hits if r.get("confidence", "high") != "high"]
-        if only_low_confidence:
-            results = low_hits[offset : offset + limit]
-            has_more = (offset + limit) < len(low_hits)
-            low_confidence_count = len(low_hits)
-            total_in_scope = len(low_hits)
-        else:
-            results = high_hits[offset : offset + limit]
-            has_more = (offset + limit) < len(high_hits)
-            low_confidence_count = len(low_hits)
-            total_in_scope = len(high_hits)
+        results = tier_page["results"]
+        has_more = bool(tier_page["has_more"])
+        total_in_scope = int(tier_page["total_in_scope"])
+        low_confidence_count = int(tier_page["low_confidence_count"])
     video_matches_count = 0
     if (
         include_videos
@@ -1335,27 +1330,22 @@ def api_person_photos(
         _require_core_models()
     low_confidence_count = 0
     if query_text and (not include_low_confidence or only_low_confidence):
-        all_results = idx.person_photos(
+        tier = "low" if only_low_confidence else "high"
+        tier_page = idx.person_photos(
             person_id=person_id,
             query_text=query_text,
             engine=get_engine(),
             folder=norm_folder,
-            limit=max(offset + limit + 1, 200),
-            offset=0,
+            limit=limit,
+            offset=offset,
             fold_similar=fold_similar,
+            confidence=tier,
+            with_tier_counts=True,
         )
-        hi = [r for r in all_results if r.get("confidence", "high") == "high"]
-        lo = [r for r in all_results if r.get("confidence", "high") != "high"]
-        if only_low_confidence:
-            results = lo[offset : offset + limit]
-            has_more = (offset + limit) < len(lo)
-            total_scope = len(lo)
-            low_confidence_count = len(lo)
-        else:
-            results = hi[offset : offset + limit]
-            has_more = (offset + limit) < len(hi)
-            total_scope = len(hi)
-            low_confidence_count = len(lo)
+        results = tier_page["results"]
+        has_more = bool(tier_page["has_more"])
+        total_scope = int(tier_page["total_in_scope"])
+        low_confidence_count = int(tier_page["low_confidence_count"])
     else:
         raw_results = idx.person_photos(
             person_id=person_id,
@@ -1424,31 +1414,22 @@ def api_videos_search(
     if query_text:
         _require_core_models()
     if query_text and (not include_low_confidence or only_low_confidence):
+        tier = "low" if only_low_confidence else "high"
         payload = idx.search_videos(
             query_text=query_text,
             engine=get_engine(),
             folder=norm_folder,
-            limit=max(offset + limit + 1, 120),
-            offset=0,
+            limit=limit,
+            offset=offset,
+            confidence=tier,
+            with_tier_counts=True,
         )
-        all_v = payload["results"]
-        hi = [v for v in all_v if v.get("confidence", "high") == "high"]
-        lo = [v for v in all_v if v.get("confidence", "high") != "high"]
-        if only_low_confidence:
-            return {
-                "query": query_text,
-                "results": lo[offset : offset + limit],
-                "total_in_scope": len(lo),
-                "has_more": (offset + limit) < len(lo),
-                "low_confidence_count": len(lo),
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
-            }
         return {
             "query": query_text,
-            "results": hi[offset : offset + limit],
-            "total_in_scope": len(hi),
-            "has_more": (offset + limit) < len(hi),
-            "low_confidence_count": len(lo),
+            "results": payload["results"],
+            "total_in_scope": payload["total_in_scope"],
+            "has_more": payload["has_more"],
+            "low_confidence_count": payload.get("low_confidence_count", 0),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
     payload = idx.search_videos(

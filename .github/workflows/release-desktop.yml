@@ -170,6 +170,74 @@ jobs:
             npm run dist:mac
           fi
 
+      - name: Smoke test packaged Windows app startup
+        if: matrix.platform == 'win'
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $appExe = Join-Path $PWD "desktop/dist/win-unpacked/Aperdex.exe"
+          if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
+            throw "Packaged Windows app was not found at $appExe"
+          }
+
+          $smokeData = Join-Path $env:RUNNER_TEMP "aperdex-packaged-smoke-data"
+          New-Item -ItemType Directory -Path $smokeData -Force | Out-Null
+          $env:APERDEX_DATA_DIR = $smokeData
+          $expectedVersion = $env:EXPECTED_VERSION -replace '^v', ''
+          $appProcess = Start-Process -FilePath $appExe `
+            -WorkingDirectory (Split-Path -Parent $appExe) `
+            -WindowStyle Hidden -PassThru
+
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            $readyPort = $null
+            while ([DateTime]::UtcNow -lt $deadline) {
+              if ($appProcess.HasExited) {
+                throw "Packaged app exited before its local backend became ready with code $($appProcess.ExitCode)"
+              }
+
+              foreach ($port in 18765..18865) {
+                try {
+                  $status = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/status" -TimeoutSec 2
+                  if ($status.PSObject.Properties.Name -contains "npu_ready") {
+                    $readyPort = $port
+                    break
+                  }
+                } catch {
+                  # Keep probing the app's local port range until its backend is ready.
+                }
+              }
+              if ($null -ne $readyPort) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if ($null -eq $readyPort) {
+              throw "Packaged app did not expose a healthy local backend within 60 seconds"
+            }
+
+            $update = Invoke-RestMethod -Uri "http://127.0.0.1:$readyPort/api/update/status" -TimeoutSec 5
+            if ($update.shell_version -ne $expectedVersion) {
+              throw "Updater status returned shell version '$($update.shell_version)', expected '$expectedVersion'"
+            }
+            if ($update.shell_kind -ne "nsis") {
+              throw "Updater status returned shell kind '$($update.shell_kind)', expected 'nsis'"
+            }
+            $page = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$readyPort/" -TimeoutSec 5
+            if ($page.StatusCode -ne 200) {
+              throw "Packaged app UI returned HTTP $($page.StatusCode)"
+            }
+
+            Write-Host "Packaged app startup, backend health, updater status, and UI checks passed on port $readyPort"
+          } finally {
+            if (-not $appProcess.HasExited) {
+              $null = $appProcess.CloseMainWindow()
+              if (-not $appProcess.WaitForExit(8000)) {
+                & taskkill.exe /PID $appProcess.Id /T /F | Out-Null
+              }
+            }
+          }
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:

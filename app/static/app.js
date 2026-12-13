@@ -53,6 +53,9 @@
     showLowConfidenceSearch: false,
     lowConfidenceSearchCount: 0,
     lowConfidenceItems: [],
+    lowConfidenceOffset: 0,
+    lowConfidenceHasMore: false,
+    lowConfidenceError: false,
     highConfidenceCount: 0,
     lowConfidenceVideoMode: false,
     lowConfidenceEndpoint: "",
@@ -2812,6 +2815,9 @@
     state.showLowConfidenceSearch = false;
     state.lowConfidenceSearchCount = 0;
     state.lowConfidenceItems = [];
+    state.lowConfidenceOffset = 0;
+    state.lowConfidenceHasMore = false;
+    state.lowConfidenceError = false;
     state.highConfidenceCount = 0;
     state.lowConfidenceVideoMode = false;
     state.lowConfidenceEndpoint = "";
@@ -2846,6 +2852,8 @@
     if (show) {
       if (state.lowConfidenceLoading) {
         el.searchShowMoreLabel.textContent = i18n.t("loadMoreLoading");
+      } else if (state.lowConfidenceError) {
+        el.searchShowMoreLabel.textContent = i18n.t("btnRetryView");
       } else if (state.showLowConfidenceSearch) {
         el.searchShowMoreLabel.textContent = i18n.t("showLessLabel");
       } else {
@@ -2856,53 +2864,116 @@
     }
   }
 
+  function renderLowConfidenceGallery(append = false, newItems = []) {
+    if (!el.galleryLowConfidence) return;
+    const isVideos = Boolean(state.lowConfidenceVideoMode);
+    const baseIdx =
+      state.highConfidenceCount +
+      (append ? state.lowConfidenceItems.length - newItems.length : 0);
+    const items = append ? newItems : state.lowConfidenceItems;
+    const frag = document.createDocumentFragment();
+    items.forEach((p, i) => {
+      frag.appendChild(buildPhotoCard(p, baseIdx + i, { isVideos }));
+    });
+    if (append) {
+      el.galleryLowConfidence.appendChild(frag);
+    } else {
+      el.galleryLowConfidence.replaceChildren(frag);
+    }
+    el.galleryLowConfidence.classList.remove("hidden");
+  }
+
+  async function loadLowConfidencePage() {
+    if (
+      state.lowConfidenceLoading ||
+      !state.lowConfidenceEndpoint ||
+      (state.lowConfidenceOffset > 0 && !state.lowConfidenceHasMore)
+    ) {
+      return;
+    }
+
+    const reqToken = activeLoadToken;
+    state.lowConfidenceLoading = true;
+    state.lowConfidenceError = false;
+    updateSearchShowMoreUI();
+    updateSentinelUI();
+
+    const url = new URL(state.lowConfidenceEndpoint, window.location.href);
+    url.searchParams.set("offset", String(state.lowConfidenceOffset));
+    url.searchParams.set("limit", "120");
+    try {
+      const data = await apiJson(`${url.pathname}${url.search}`);
+      if (reqToken !== activeLoadToken) return;
+      const isVideos = Boolean(state.lowConfidenceVideoMode);
+      const newItems = (data.results || []).map((item) => ({
+        ...item,
+        confidence: "low",
+        _kind: isVideos ? "video" : "photo",
+      }));
+      state.lowConfidenceItems.push(...newItems);
+      state.lowConfidenceOffset += newItems.length;
+      state.lowConfidenceHasMore = Boolean(data.has_more);
+      state.lowConfidenceSearchCount = Number(
+        data.total_in_scope ?? state.lowConfidenceSearchCount,
+      );
+      state.items = [...state.items, ...newItems];
+      renderLowConfidenceGallery(true, newItems);
+      updateResultStatsText();
+      updateSearchShowMoreUI();
+      updateBatchBarUI();
+    } catch (err) {
+      if (reqToken === activeLoadToken) {
+        state.lowConfidenceError = true;
+        showToast(err?.message || i18n.t("viewLoadMoreFailed"));
+      }
+    } finally {
+      if (reqToken === activeLoadToken) {
+        state.lowConfidenceLoading = false;
+        updateSearchShowMoreUI();
+        updateSentinelUI();
+      }
+    }
+  }
+
   async function toggleSearchLowConfidence() {
     if (state.lowConfidenceLoading) return;
     if (state.showLowConfidenceSearch) {
+      if (state.lowConfidenceError) {
+        await loadLowConfidencePage();
+        return;
+      }
       state.showLowConfidenceSearch = false;
       state.items = state.items.slice(0, state.highConfidenceCount);
       el.galleryLowConfidence?.classList.add("hidden");
+      updateResultStatsText();
       updateSearchShowMoreUI();
+      updateSentinelUI();
       updateBatchBarUI();
       return;
     }
 
-    if (state.lowConfidenceItems.length === 0 && state.lowConfidenceEndpoint) {
-      const reqToken = activeLoadToken;
-      state.lowConfidenceLoading = true;
+    if (!state.lowConfidenceEndpoint) return;
+    state.highConfidenceCount = state.items.length;
+    state.showLowConfidenceSearch = true;
+    if (state.lowConfidenceItems.length > 0) {
+      state.items = [
+        ...state.items.slice(0, state.highConfidenceCount),
+        ...state.lowConfidenceItems,
+      ];
+      renderLowConfidenceGallery();
+      updateResultStatsText();
       updateSearchShowMoreUI();
-      try {
-        const data = await apiJson(state.lowConfidenceEndpoint);
-        if (reqToken !== activeLoadToken) return;
-        const isVideos = Boolean(state.lowConfidenceVideoMode);
-        state.lowConfidenceItems = (data.results || []).map((item) => ({
-          ...item,
-          confidence: "low",
-          _kind: isVideos ? "video" : "photo",
-        }));
-      } catch (err) {
-        showToast(err?.message || i18n.t("viewLoadMoreFailed"));
-        return;
-      } finally {
-        state.lowConfidenceLoading = false;
-      }
+      updateSentinelUI();
+      updateBatchBarUI();
+      return;
     }
 
-    state.highConfidenceCount = state.items.length;
-    const baseIdx = state.highConfidenceCount;
-    const isVideos = Boolean(state.lowConfidenceVideoMode);
-    state.items = [...state.items, ...state.lowConfidenceItems];
-    if (el.galleryLowConfidence) {
-      const frag = document.createDocumentFragment();
-      state.lowConfidenceItems.forEach((p, i) => {
-        frag.appendChild(buildPhotoCard(p, baseIdx + i, { isVideos }));
-      });
-      el.galleryLowConfidence.replaceChildren(frag);
-      el.galleryLowConfidence.classList.remove("hidden");
-    }
-    state.showLowConfidenceSearch = true;
+    state.lowConfidenceOffset = 0;
+    state.lowConfidenceHasMore = true;
+    el.galleryLowConfidence?.replaceChildren();
+    el.galleryLowConfidence?.classList.remove("hidden");
     updateSearchShowMoreUI();
-    updateBatchBarUI();
+    await loadLowConfidencePage();
   }
 
   function updateSentinelUI() {
@@ -2915,6 +2986,21 @@
 
     if (!supportsScroll || viewFailure) {
       el.loadMoreSentinel.classList.add("hidden");
+      return;
+    }
+
+    if (state.showLowConfidenceSearch) {
+      if (state.lowConfidenceLoading) {
+        el.loadMoreSentinel.classList.remove("hidden");
+        el.loadMoreText.textContent = i18n.t("loadMoreLoading");
+      } else if (state.lowConfidenceHasMore && !state.lowConfidenceError) {
+        el.loadMoreSentinel.classList.remove("hidden");
+        el.loadMoreText.textContent = i18n.t("loadMoreScroll");
+      } else {
+        const doneTxt = i18n.t("loadMoreDone");
+        el.loadMoreText.textContent = doneTxt;
+        el.loadMoreSentinel.classList.toggle("hidden", !doneTxt);
+      }
       return;
     }
 
@@ -4709,7 +4795,15 @@
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          if (!viewFailure && state.pagination.hasMore && !state.pagination.loading) {
+          if (
+            !viewFailure &&
+            state.showLowConfidenceSearch &&
+            state.lowConfidenceHasMore &&
+            !state.lowConfidenceLoading &&
+            !state.lowConfidenceError
+          ) {
+            loadLowConfidencePage();
+          } else if (!viewFailure && state.pagination.hasMore && !state.pagination.loading) {
             refreshView(true);
           }
         }
