@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v1.6.0)"
+        description: "Release version tag (e.g. v1.6.1)"
         required: true
-        default: "v1.6.0"
+        default: "v1.6.1"
       include_models:
         description: "Bundle ONNX models inside installers (uncheck for slim installer)"
         type: boolean
