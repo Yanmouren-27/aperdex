@@ -193,27 +193,32 @@ jobs:
           try {
             $deadline = [DateTime]::UtcNow.AddSeconds(60)
             $readyPort = $null
+            $lastProbe = "Waiting for the bundled Python process"
             while ([DateTime]::UtcNow -lt $deadline) {
               if ($appProcess.HasExited) {
                 throw "Packaged app exited before its local backend became ready with code $($appProcess.ExitCode)"
               }
 
-              foreach ($port in 18765..18865) {
+              # The backend may start listening after the first probe. Retry its actual port
+              # instead of spending the whole deadline waiting on unused ports.
+              $backend = Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($appProcess.Id) AND Name = 'python.exe'"
+              if ($backend.CommandLine -match '--port\s+(\d+)\b') {
+                $port = [int]$Matches[1]
                 try {
                   $status = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/status" -TimeoutSec 2
                   if ($status.PSObject.Properties.Name -contains "npu_ready") {
                     $readyPort = $port
                     break
                   }
+                  $lastProbe = "Unexpected status response on port $port"
                 } catch {
-                  # Keep probing the app's local port range until its backend is ready.
+                  $lastProbe = "Port $port returned $($_.Exception.Message)"
                 }
               }
-              if ($null -ne $readyPort) { break }
               Start-Sleep -Milliseconds 500
             }
             if ($null -eq $readyPort) {
-              throw "Packaged app did not expose a healthy local backend within 60 seconds"
+              throw "Packaged app did not expose a healthy local backend within 60 seconds. $lastProbe"
             }
 
             $update = Invoke-RestMethod -Uri "http://127.0.0.1:$readyPort/api/update/status" -TimeoutSec 5

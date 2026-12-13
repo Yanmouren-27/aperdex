@@ -247,7 +247,7 @@ def test_people_and_search_confidence_tiering(tmp_path: Path, monkeypatch) -> No
     idx.reload_memory_index()
 
     monkeypatch.setattr(srv, "get_indexer", lambda: idx)
-    monkeypatch.setattr(srv, "get_engine", lambda: _StubEngine())
+    monkeypatch.setattr(srv, "_engine", idx.engine)
     with TestClient(srv.app) as client:
         res = client.get("/api/people")
         assert res.status_code == 200
