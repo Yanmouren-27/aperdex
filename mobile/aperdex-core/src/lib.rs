@@ -10,8 +10,9 @@ pub mod types;
 
 pub use engine::MobileLibrary;
 pub use types::{
-    AccelBackend, BackendOption, CullUpdate, DeviceState, IndexStats, LibraryStatus,
-    MobilePackSpec, PersonSummary, PhotoRecord, ScanProgress, SearchParams, SearchResponse,
+    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, IndexStats,
+    LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoAssetPage,
+    PhotoPermissionStatus, PhotoRecord, PhotoSource, ScanProgress, SearchParams, SearchResponse,
     SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 
@@ -33,7 +34,10 @@ mod tests {
     use crate::inference::{evaluate_throttle, ThrottleDecision};
     use crate::preprocess::{compute_sharpness, preprocess_clip_tensor};
     use crate::tokenizer::WordPieceTokenizer;
-    use crate::types::{CullUpdate, DeviceState, SearchParams, ThermalState, MAX_TEXT_LEN, VISION_EDGE};
+    use crate::types::{
+        AssetIndexOutcome, CullUpdate, DeviceState, ExifMeta, PhotoAsset, PhotoAssetPage,
+        PhotoPermissionStatus, PhotoSource, SearchParams, ThermalState, MAX_TEXT_LEN, VISION_EDGE,
+    };
 
     fn make_solid_photo(path: &Path, r: u8, g: u8, b: u8, w: u32, h: u32, striped: bool) {
         let mut img = RgbImage::new(w, h);
@@ -54,6 +58,314 @@ mod tests {
         DynamicImage::ImageRgb8(img).save(path).unwrap();
     }
 
+    struct MemoryPhotoSource {
+        asset: PhotoAsset,
+        bytes: Vec<u8>,
+        visible: bool,
+        reads: std::sync::atomic::AtomicUsize,
+        permission: std::sync::Mutex<PhotoPermissionStatus>,
+        enumeration_error: bool,
+    }
+
+    impl PhotoSource for MemoryPhotoSource {
+        fn source_kind(&self) -> &'static str {
+            "test_photos"
+        }
+        fn authorization_status(&self) -> Result<PhotoPermissionStatus, String> {
+            Ok(*self.permission.lock().unwrap())
+        }
+        fn request_authorization(&self) -> Result<PhotoPermissionStatus, String> {
+            Ok(PhotoPermissionStatus::Authorized)
+        }
+        fn list_assets(
+            &self,
+            cursor: Option<&str>,
+            _limit: usize,
+        ) -> Result<PhotoAssetPage, String> {
+            if self.enumeration_error {
+                return Err("MediaStore offline".into());
+            }
+            if cursor.is_some() {
+                return Ok(PhotoAssetPage {
+                    assets: vec![],
+                    next_cursor: None,
+                });
+            }
+            if !self.visible {
+                return Ok(PhotoAssetPage {
+                    assets: vec![],
+                    next_cursor: None,
+                });
+            }
+            Ok(PhotoAssetPage {
+                assets: vec![self.asset.clone()],
+                next_cursor: None,
+            })
+        }
+        fn read_analysis_image(&self, asset_key: &str, _max_edge: u32) -> Result<Vec<u8>, String> {
+            if asset_key != self.asset.asset_key {
+                return Err("unknown test asset".into());
+            }
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(self.bytes.clone())
+        }
+        fn read_thumbnail(&self, asset_key: &str, _max_edge: u32) -> Result<Vec<u8>, String> {
+            self.read_analysis_image(asset_key, _max_edge)
+        }
+        fn read_full_image(&self, asset_key: &str) -> Result<Vec<u8>, String> {
+            self.read_analysis_image(asset_key, 0)
+        }
+        fn delete_asset(&self, _asset_key: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn make_memory_photo_source(tmp: &Path) -> MemoryPhotoSource {
+        let photo_path = tmp.join("provider-sunset.jpg");
+        make_solid_photo(&photo_path, 225, 110, 45, 160, 100, false);
+        MemoryPhotoSource {
+            asset: PhotoAsset {
+                asset_key: "library-id-42".into(),
+                display_name: "provider-sunset.jpg".into(),
+                album_name: "Camera".into(),
+                ext: "jpg".into(),
+                modified_at_ns: 1_780_000_000_000_000_000,
+                content_revision: "rev-1".into(),
+                size_bytes: std::fs::metadata(&photo_path).unwrap().len() as i64,
+                width: 4032,
+                height: 3024,
+                orientation: 1,
+                captured_at: Some("2026-06-20 12:30:00".into()),
+                metadata: ExifMeta {
+                    camera: "Phone Camera".into(),
+                    lens: "Main lens".into(),
+                    lat: Some(31.2),
+                    lon: Some(121.5),
+                    ..Default::default()
+                },
+            },
+            bytes: std::fs::read(photo_path).unwrap(),
+            visible: true,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            permission: std::sync::Mutex::new(PhotoPermissionStatus::Authorized),
+            enumeration_error: false,
+        }
+    }
+
+    #[test]
+    fn native_rescan_skips_decoding_and_preserves_favorites_after_edit() {
+        let dir = tempdir().unwrap();
+        let mut source = make_memory_photo_source(dir.path());
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        lib.index_source(&source, |_| {}).unwrap();
+        let id = lib.search(&SearchParams::default()).unwrap().results[0].id;
+        lib.update_cull(
+            id,
+            &CullUpdate {
+                rating: None,
+                rejected: None,
+                favorite: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(lib.index_source(&source, |_| {}).unwrap().skipped, 1);
+        assert_eq!(source.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+        source.asset.content_revision = "edited".into();
+        source.asset.display_name = "renamed.jpg".into();
+        assert_eq!(lib.index_source(&source, |_| {}).unwrap().indexed, 1);
+        assert_eq!(source.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let result = lib
+            .search(&SearchParams {
+                q: "renamed".into(),
+                favorites_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(result.results[0].id, id);
+        assert_eq!(
+            lib.get_asset_key(id).unwrap().unwrap().1,
+            source.asset.asset_key
+        );
+    }
+
+    #[test]
+    fn interrupted_or_revoked_snapshot_never_prunes_the_previous_index() {
+        let dir = tempdir().unwrap();
+        let mut source = make_memory_photo_source(dir.path());
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        lib.index_source(&source, |_| {}).unwrap();
+        let id = lib.search(&SearchParams::default()).unwrap().results[0].id;
+        source.visible = false;
+        source.enumeration_error = true;
+        assert!(lib.index_source(&source, |_| {}).is_err());
+        assert_eq!(lib.scan_progress().phase, "failed");
+        assert_eq!(
+            lib.scan_progress().last_error.as_deref(),
+            Some("MediaStore offline")
+        );
+        assert!(!lib.scan_progress().running);
+        source.enumeration_error = false;
+        assert!(lib
+            .index_source(&source, |_| {
+                *source.permission.lock().unwrap() = PhotoPermissionStatus::Denied;
+            })
+            .is_err());
+        assert_eq!(lib.status().unwrap().total_photos, 1);
+        assert!(lib.thumbnail_path(id).is_file());
+        assert!(lib.index_source(&source, |_| {}).is_err());
+        *source.permission.lock().unwrap() = PhotoPermissionStatus::Limited;
+        lib.index_source(&source, |_| {}).unwrap();
+        assert_eq!(lib.status().unwrap().total_photos, 0);
+        assert!(!lib.thumbnail_path(id).exists());
+    }
+
+    #[test]
+    fn gallery_pages_preserve_order_tags_and_totals_without_loading_features() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("aperdex_mobile.db");
+        let lib = MobileLibrary::open(dir.path(), None).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE photos_n(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM photos_n WHERE n<241)
+             INSERT INTO photos (path, filename, mtime_ns, taken_at, embedding)
+             SELECT 'album/' || n, n || '.jpg', n, '2026-01-01', zeroblob(2048) FROM photos_n;
+             INSERT INTO photo_tags VALUES (121, 'tag, b'), (121, 'tag a');"
+        ).unwrap();
+        let page = |offset| {
+            lib.search(&SearchParams {
+                limit: 120,
+                offset,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let first = page(0);
+        let second = page(120);
+        let last = page(240);
+        assert_eq!(first.total_in_scope, 241);
+        assert!(first.has_more && second.has_more && !last.has_more);
+        assert_eq!(
+            (
+                first.results.len(),
+                second.results.len(),
+                last.results.len()
+            ),
+            (120, 120, 1)
+        );
+        assert_eq!(first.results.last().unwrap().id, 122);
+        assert_eq!(second.results[0].id, 121);
+        assert_eq!(second.results[0].tags, ["tag a", "tag, b"]);
+        assert_eq!(last.results[0].id, 1);
+        let beyond = page(usize::MAX);
+        assert_eq!(beyond.total_in_scope, 241);
+        assert!(beyond.results.is_empty() && !beyond.has_more);
+        let db = crate::db::MobileDb::open(&path).unwrap();
+        assert!(db
+            .search_candidates()
+            .unwrap()
+            .iter()
+            .all(|row| row.embedding.is_empty()));
+        assert_eq!(db.load_all_photos().unwrap()[0].embedding.len(), 512);
+    }
+
+    #[test]
+    fn status_without_access_exposes_settings_but_no_library_metadata() {
+        let dir = tempdir().unwrap();
+        let source = make_memory_photo_source(dir.path());
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        lib.index_source(&source, |_| {}).unwrap();
+        let id = lib.search(&SearchParams::default()).unwrap().results[0].id;
+        lib.update_cull(
+            id,
+            &CullUpdate {
+                rating: None,
+                rejected: Some(true),
+                favorite: Some(true),
+            },
+        )
+        .unwrap();
+        let before = lib.status().unwrap();
+        assert_eq!(before.total_favorites, 1);
+        assert_eq!(before.rejected_summary.photo_ids, vec![id]);
+        assert!(!before.albums.is_empty());
+        assert_eq!(before.scan_progress.current_file, source.asset.display_name);
+        let hidden = lib.status_for_access(false).unwrap();
+        assert_eq!(hidden.version, before.version);
+        assert_eq!(hidden.packs.len(), before.packs.len());
+        assert_eq!(
+            (
+                hidden.total_photos,
+                hidden.total_favorites,
+                hidden.total_people
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (
+                hidden.similar_groups_count,
+                hidden.reclaimable_duplicate_bytes
+            ),
+            (0, 0)
+        );
+        assert_eq!(
+            (
+                hidden.rejected_summary.count,
+                hidden.rejected_summary.total_bytes
+            ),
+            (0, 0)
+        );
+        assert!(hidden.rejected_summary.photo_ids.is_empty());
+        assert!(hidden.albums.is_empty());
+        assert_eq!(hidden.scan_progress.phase, "idle");
+        assert!(hidden.scan_progress.current_file.is_empty());
+        lib.reset_gallery_progress();
+        let restored = lib.status_for_access(true).unwrap();
+        assert_eq!(restored.total_favorites, 1);
+        assert!(restored.scan_progress.current_file.is_empty());
+    }
+
+    #[test]
+    fn provider_assets_index_by_stable_id_and_merge_library_metadata() {
+        let dir = tempdir().unwrap();
+        let mut source = make_memory_photo_source(dir.path());
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        let stats = lib.index_source(&source, |_| {}).unwrap();
+        assert_eq!(stats.indexed, 1);
+
+        let photos = lib.search(&SearchParams::default()).unwrap();
+        assert_eq!(photos.results.len(), 1);
+        let photo = &photos.results[0];
+        assert_eq!(photo.path, "asset://test_photos/library-id-42");
+        assert_eq!(photo.filename, "provider-sunset.jpg");
+        assert_eq!((photo.width, photo.height), (4032, 3024));
+        assert_eq!(photo.taken_at, "2026-06-20 12:30:00");
+        assert_eq!(photo.camera, "Phone Camera");
+        assert_eq!(photo.lens, "Main lens");
+        assert!(lib.delete_photos(&[photo.id], true).is_err());
+        assert_eq!(lib.status().unwrap().total_photos, 1);
+
+        let outcome = lib
+            .index_asset("test_photos", &source.asset, &source.bytes)
+            .unwrap();
+        assert!(matches!(outcome, AssetIndexOutcome::Unchanged { .. }));
+        drop(lib);
+
+        // Reopening exercises the idempotent SQLite migration used on app upgrades.
+        let reopened = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        assert_eq!(reopened.status().unwrap().total_photos, 1);
+        source.visible = false;
+        let stopped = reopened
+            .index_source(&source, |_| reopened.request_scan_stop())
+            .unwrap();
+        assert_eq!(stopped.indexed, 0);
+        assert_eq!(reopened.status().unwrap().total_photos, 1);
+
+        let reconciled = reopened.index_source(&source, |_| {}).unwrap();
+        assert_eq!(reconciled.indexed, 0);
+        assert_eq!(reopened.status().unwrap().total_photos, 0);
+    }
+
     #[test]
     fn color_palette_and_lab_matching_works() {
         let mut img = RgbImage::new(64, 64);
@@ -65,8 +377,14 @@ mod tests {
         assert!(!swatches.is_empty());
         let warm_score = color_match_score("#da5c30", &swatches);
         let blue_score = color_match_score("#1d4ed8", &swatches);
-        assert!(warm_score > 0.75, "expected high warm score, got {warm_score}");
-        assert!(blue_score < 0.05, "expected near-zero blue score, got {blue_score}");
+        assert!(
+            warm_score > 0.75,
+            "expected high warm score, got {warm_score}"
+        );
+        assert!(
+            blue_score < 0.05,
+            "expected near-zero blue score, got {blue_score}"
+        );
     }
 
     #[test]
@@ -122,7 +440,10 @@ mod tests {
             thermal: ThermalState::Serious,
             ..Default::default()
         };
-        assert!(matches!(evaluate_throttle(&hot), ThrottleDecision::Pause { .. }));
+        assert!(matches!(
+            evaluate_throttle(&hot),
+            ThrottleDecision::Pause { .. }
+        ));
 
         let bg_unplugged = DeviceState {
             charging: false,
@@ -146,9 +467,33 @@ mod tests {
         let photos_dir = dir.path().join("photos").join("KyotoTrip");
         std::fs::create_dir_all(&photos_dir).unwrap();
 
-        make_solid_photo(&photos_dir.join("sunset_a.jpg"), 225, 110, 45, 160, 100, false);
-        make_solid_photo(&photos_dir.join("sunset_b.jpg"), 226, 111, 46, 160, 100, true);
-        make_solid_photo(&photos_dir.join("ocean_portrait.jpg"), 30, 110, 210, 100, 160, true);
+        make_solid_photo(
+            &photos_dir.join("sunset_a.jpg"),
+            225,
+            110,
+            45,
+            160,
+            100,
+            false,
+        );
+        make_solid_photo(
+            &photos_dir.join("sunset_b.jpg"),
+            226,
+            111,
+            46,
+            160,
+            100,
+            true,
+        );
+        make_solid_photo(
+            &photos_dir.join("ocean_portrait.jpg"),
+            30,
+            110,
+            210,
+            100,
+            160,
+            true,
+        );
 
         let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
         let stats = lib.index_directory(&dir.path().join("photos")).unwrap();
@@ -249,9 +594,20 @@ mod tests {
         std::fs::create_dir_all(&photos_dir).unwrap();
 
         // 1 valid blue photo + 1 corrupt truncated JPEG
-        make_solid_photo(&photos_dir.join("ocean_trip.jpg"), 32, 110, 214, 160, 120, true);
-        std::fs::write(photos_dir.join("corrupt_broken.jpg"), b"\xff\xd8\xff\xe0broken-data")
-            .unwrap();
+        make_solid_photo(
+            &photos_dir.join("ocean_trip.jpg"),
+            32,
+            110,
+            214,
+            160,
+            120,
+            true,
+        );
+        std::fs::write(
+            photos_dir.join("corrupt_broken.jpg"),
+            b"\xff\xd8\xff\xe0broken-data",
+        )
+        .unwrap();
 
         let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
         let first = lib.index_directory(&photos_dir).unwrap();

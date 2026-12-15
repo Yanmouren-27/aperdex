@@ -34,8 +34,8 @@ const PACK_CATALOG: &[PackCatalogEntry] = &[
         id: "mobile_core",
         name_zh: "移动核心搜图词库",
         name_en: "Mobile Search Tokenizer",
-        desc_zh: "完整中英文双语分词词库，显著提升离线文字搜图与相机检索匹配度",
-        desc_en: "Full bilingual vocabulary for sharper offline text and camera search",
+        desc_zh: "中文分词资源，可辅助轻量关键词匹配；不包含图文语义模型",
+        desc_en: "Chinese tokenizer for lightweight keyword matching; no image-text model included",
         size_mb: 1,
         required: true,
         quantization: "INT8 / FP16",
@@ -172,12 +172,11 @@ impl PackManager {
         };
 
         {
-            let mut guard = self.progress.lock().map_err(|_| "progress mutex poisoned")?;
-            if guard
-                .get(pack_id)
-                .map(|p| p.downloading)
-                .unwrap_or(false)
-            {
+            let mut guard = self
+                .progress
+                .lock()
+                .map_err(|_| "progress mutex poisoned")?;
+            if guard.get(pack_id).map(|p| p.downloading).unwrap_or(false) {
                 drop(guard);
                 return self
                     .list_packs()
@@ -318,11 +317,10 @@ fn download_pack_files(
                                 } else {
                                     0.5
                                 };
-                                let overall_pct = (((idx as f32 + file_frac) / total_files as f32)
-                                    * 99.0)
-                                    .round()
-                                    .clamp(1.0, 99.0)
-                                    as u8;
+                                let overall_pct =
+                                    (((idx as f32 + file_frac) / total_files as f32) * 99.0)
+                                        .round()
+                                        .clamp(1.0, 99.0) as u8;
                                 if let Ok(mut guard) = progress.lock() {
                                     if let Some(st) = guard.get_mut(pack_id) {
                                         st.progress_pct = overall_pct;

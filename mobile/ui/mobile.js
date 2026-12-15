@@ -3,7 +3,7 @@
 
   const state = {
     lang: "zh",
-    theme: "dark",
+    theme: "light",
     activeTab: "tabPhotos",
     filters: {
       q: "",
@@ -17,6 +17,14 @@
     },
     draftFilters: null,
     photos: [],
+    photosLoading: true,
+    hasMore: false,
+    loadingMore: false,
+    photoRequest: 0,
+    accessRevision: 0,
+    access: null,
+    checkingAccess: false,
+    photoLoadError: "",
     totalInScope: 0,
     people: [],
     similarGroups: [],
@@ -25,6 +33,8 @@
     scanProgress: null,
     lastIndexedRefreshCount: 0,
     viewerIndex: -1,
+    viewerGroup: null,
+    refreshAfterViewer: false,
     renamePersonId: null,
   };
 
@@ -33,18 +43,23 @@
       people_title: "人物",
       cleanup_title: "清理",
       cleanup_sub: "连拍择优与废片整理",
-      reclaim_label: "预计可释放空间",
+      reclaim_label: "已标记的废片",
+      cleanup_note: "仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。",
+      remove_note: "系统相册原图会保留，收藏和评分将一并移除。重新扫描后照片可能再次出现。",
+      cancel: "取消",
+      remove_confirm: "移除索引",
       burst_title: "相似连拍",
       settings_title: "设置",
-      accel_title: "当前加速引擎",
+      accel_title: "检索引擎",
       update_title: "应用版本与更新",
       power_title: "省电与温控整理",
       packs_title: "离线能力包",
+      packs_caption: "索引保存在本机 · 更新与资源下载需联网",
       nav_photos: "照片",
       nav_people: "人物",
       nav_cleanup: "清理",
       nav_settings: "设置",
-      search_placeholder: "搜场景、物品、相机或日期…",
+      search_placeholder: "搜文件名、相册、色调或日期…",
       theme_light: "浅色",
       theme_dark: "暗房",
     },
@@ -52,18 +67,23 @@
       people_title: "People",
       cleanup_title: "Cleanup",
       cleanup_sub: "Burst picks & rejected shots",
-      reclaim_label: "Reclaimable space",
+      reclaim_label: "Rejected photos",
+      cleanup_note: "Only index entries are removed. Originals stay in your gallery and can reappear after a scan.",
+      remove_note: "Originals stay in your gallery. Favorites and ratings are removed. Photos can reappear after a scan.",
+      cancel: "Cancel",
+      remove_confirm: "Remove from index",
       burst_title: "Similar Bursts",
       settings_title: "Settings",
-      accel_title: "Active Accelerator",
+      accel_title: "Search engine",
       update_title: "App Version & Updates",
       power_title: "Battery & Thermal Guard",
       packs_title: "Offline Packs",
+      packs_caption: "Indexes stay on this device · updates and downloads need internet",
       nav_photos: "Photos",
       nav_people: "People",
       nav_cleanup: "Cleanup",
       nav_settings: "Settings",
-      search_placeholder: "Search scenes, gear, or dates…",
+      search_placeholder: "Search filenames, albums, colors, or dates…",
       theme_light: "Light",
       theme_dark: "Darkroom",
     },
@@ -87,6 +107,9 @@
   }
 
   const isAndroid = /Android/i.test(navigator.userAgent || "");
+  const nativeGallery = isTauri && isAndroid;
+  const canRead = () => !nativeGallery || ["authorized", "limited"].includes(state.access);
+  const errorText = (err) => String((err && err.message) || err || "请稍后重试");
 
   function thumbUrl(id) {
     if (isTauri) {
@@ -108,6 +131,7 @@
 
   function attachFallback(imgEl, photoId, full) {
     if (!isTauri || !imgEl) return;
+    imgEl.dataset.photoId = String(photoId);
     imgEl.onerror = async () => {
       if (imgEl.dataset.fallbackDone) return;
       imgEl.dataset.fallbackDone = "1";
@@ -116,8 +140,10 @@
           photo_id: photoId,
           full: Boolean(full),
         });
-        if (dataUrl) imgEl.src = dataUrl;
-      } catch (_) {}
+        if (dataUrl && imgEl.dataset.photoId === String(photoId) && canRead()) imgEl.src = dataUrl;
+      } catch (err) {
+        if (full && imgEl.dataset.photoId === String(photoId)) showToast(errorText(err));
+      }
     };
   }
 
@@ -138,7 +164,7 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
   }
 
-  function buildSearchUrl() {
+  function buildSearchUrl(offset) {
     const p = new URLSearchParams();
     if (state.filters.q) p.set("q", state.filters.q);
     if (state.filters.favorites_only) p.set("favorites", "1");
@@ -148,11 +174,15 @@
     if (state.filters.ym) p.set("ym", state.filters.ym);
     if (state.filters.person_id) p.set("person_id", String(state.filters.person_id));
     p.set("limit", "120");
+    p.set("offset", String(offset));
     return `/api/search?${p.toString()}`;
   }
 
   async function refreshStatus() {
-    state.status = await bridgeCall("get_status", "GET", "/api/status");
+    const revision = state.accessRevision;
+    const status = await bridgeCall("get_status", "GET", "/api/status");
+    if (revision !== state.accessRevision) return;
+    state.status = status;
     if (state.status && state.status.scan_progress) {
       applyScanProgress(state.status.scan_progress, false);
     }
@@ -160,7 +190,25 @@
     renderCleanupHeader();
   }
 
-  async function refreshPhotos() {
+  async function refreshPhotos(append = false) {
+    if (append && (!state.hasMore || state.loadingMore || state.photosLoading)) return;
+    const requestId = ++state.photoRequest;
+    const offset = append ? state.photos.length : 0;
+    let appendedFrom = 0;
+    if (!canRead()) {
+      state.photos = [];
+      state.hasMore = state.loadingMore = state.photosLoading = false;
+      state.totalInScope = 0;
+      renderPhotoGrid();
+      return;
+    }
+    state.loadingMore = append;
+    state.photosLoading = !state.photos.length;
+    state.photoLoadError = "";
+    const more = document.getElementById("loadMorePhotos");
+    more.disabled = append;
+    if (append) more.textContent = "加载中…";
+    if (state.photosLoading) renderPhotoGrid();
     const payload = {
       params: {
         q: state.filters.q,
@@ -171,35 +219,78 @@
         ym: state.filters.ym || null,
         person_id: state.filters.person_id,
         limit: 120,
-        offset: 0,
+        offset,
       },
     };
-    const res = await bridgeCall("search_photos", "GET", buildSearchUrl(), payload);
-    state.photos = res.results || [];
-    state.totalInScope = res.total_in_scope || state.photos.length;
-    document.getElementById("photoCountText").textContent =
-      state.lang === "zh" ? `共 ${state.totalInScope} 张照片` : `${state.totalInScope} photos`;
-    document.getElementById("searchLatencyText").textContent =
-      res.elapsed_ms !== undefined ? `${res.elapsed_ms.toFixed(1)} ms` : "";
-    renderQuickStrip();
-    renderPhotoGrid();
+    try {
+      const res = await bridgeCall("search_photos", "GET", buildSearchUrl(offset), payload);
+      if (requestId !== state.photoRequest || !canRead()) return;
+      const currentId = !state.viewerGroup && (state.photos[state.viewerIndex] || {}).id;
+      const page = res.results || [];
+      state.photos = append ? state.photos.concat(page) : page;
+      if (append) appendedFrom = offset;
+      state.hasMore = Boolean(res.has_more && page.length);
+      state.totalInScope = res.total_in_scope == null ? state.photos.length : res.total_in_scope;
+      if (currentId) {
+        const idx = state.photos.findIndex(photo => photo.id === currentId);
+        if (idx === -1) closeViewer();
+        else {
+          state.viewerIndex = idx;
+          renderViewer();
+        }
+      }
+      document.getElementById("photoCountText").textContent =
+        state.lang === "zh" ? `共 ${state.totalInScope} 张照片` : `${state.totalInScope} photos`;
+      document.getElementById("searchLatencyText").textContent =
+        res.elapsed_ms !== undefined ? `${res.elapsed_ms.toFixed(1)} ms` : "";
+    } catch (err) {
+      if (requestId !== state.photoRequest) return;
+      if (append) {
+        showToast(errorText(err));
+        return;
+      }
+      state.photos = [];
+      state.hasMore = false;
+      state.totalInScope = 0;
+      state.photoLoadError = errorText(err);
+      document.getElementById("photoCountText").textContent =
+        state.lang === "zh" ? "照片暂时无法加载" : "Photos are unavailable";
+      document.getElementById("searchLatencyText").textContent = "";
+    } finally {
+      if (requestId === state.photoRequest) {
+        state.photosLoading = state.loadingMore = false;
+        more.disabled = false;
+        renderQuickStrip();
+        renderPhotoGrid(appendedFrom);
+        renderGalleryAccess();
+      }
+    }
   }
 
   async function refreshPeople() {
-    state.people = await bridgeCall("list_people", "GET", "/api/people");
+    const revision = state.accessRevision;
+    const people = canRead() ? await bridgeCall("list_people", "GET", "/api/people") : [];
+    if (revision !== state.accessRevision) return;
+    state.people = people;
     renderPeople();
   }
 
   async function refreshCleanup() {
-    state.similarGroups = await bridgeCall("get_similar_groups", "GET", "/api/similar?threshold=0.93", {
+    const revision = state.accessRevision;
+    const groups = canRead() ? await bridgeCall("get_similar_groups", "GET", "/api/similar?threshold=0.93", {
       threshold: 0.93,
-    });
+    }) : [];
+    if (revision !== state.accessRevision) return;
+    state.similarGroups = groups;
     renderCleanupHeader();
     renderSimilarGroups();
   }
 
   async function refreshTimeline() {
-    state.timeline = await bridgeCall("get_timeline", "GET", "/api/timeline");
+    const revision = state.accessRevision;
+    const timeline = canRead() ? await bridgeCall("get_timeline", "GET", "/api/timeline") : [];
+    if (revision !== state.accessRevision) return;
+    state.timeline = timeline;
     renderTimelinePills();
   }
 
@@ -261,17 +352,48 @@
     }
   }
 
-  function renderPhotoGrid() {
+  function renderPhotoGrid(appendedFrom = 0) {
     const grid = document.getElementById("photoGrid");
     const empty = document.getElementById("photoEmpty");
-    grid.innerHTML = "";
+    if (grid.querySelectorAll(".photo-column").length !== 2) appendedFrom = 0;
+    if (!appendedFrom) grid.innerHTML = "";
+    const more = document.getElementById("loadMorePhotos");
+    more.classList.toggle("hidden", !state.hasMore);
+    more.textContent = `加载更多（${state.photos.length} / ${state.totalInScope}）`;
+    const hasFilters = Boolean(
+      state.filters.q || state.filters.favorites_only || state.filters.cull ||
+      state.filters.orientation || state.filters.color || state.filters.ym || state.filters.person_id
+    );
+    const showPlaceholders = !state.photos.length && (state.photosLoading || !hasFilters || !canRead());
+    document.getElementById("app").classList.toggle("is-empty-gallery", showPlaceholders);
+    if (showPlaceholders) {
+      if (state.photosLoading || nativeGallery) {
+        empty.classList.add("hidden");
+      } else {
+        empty.classList.remove("hidden");
+        document.getElementById("photoEmptyTitle").textContent = "还没有导入手机照片";
+        document.getElementById("photoEmptySub").textContent = state.photoLoadError
+          ? "请检查手机相册权限，稍后重试。"
+          : "从手机相册导入后，照片会显示在这里。";
+        document.getElementById("resetFiltersBtn").classList.add("hidden");
+        document.getElementById("scanGalleryBtn").classList.remove("hidden");
+      }
+      [76, 148, 126, 208, 144, 174, 124, 194, 112, 162].forEach((height) => {
+        const tile = document.createElement("div");
+        tile.className = "photo-tile photo-skeleton";
+        tile.style.setProperty("--skeleton-height", `${height}px`);
+        tile.setAttribute("aria-hidden", "true");
+        grid.appendChild(tile);
+      });
+      return;
+    }
+    document.getElementById("app").classList.remove("is-empty-gallery");
     if (!state.photos.length) {
-      const hasFilters = Boolean(
-        state.filters.q || state.filters.favorites_only || state.filters.cull ||
-        state.filters.orientation || state.filters.color || state.filters.ym || state.filters.person_id
-      );
       const emptySub = document.getElementById("photoEmptySub");
-      if (state.filters.q) {
+      if (state.photoLoadError) {
+        document.getElementById("photoEmptyTitle").textContent = "照片暂时无法加载";
+        emptySub.textContent = "请检查手机相册权限，稍后重试。";
+      } else if (state.filters.q) {
         document.getElementById("photoEmptyTitle").textContent = `没有找到匹配「${state.filters.q}」的照片`;
         emptySub.textContent = "当前可按文件名、拍摄日期、相机镜头、色调（如蓝/日落/夜景）或构图搜索";
       } else if (hasFilters) {
@@ -288,11 +410,23 @@
     }
     empty.classList.add("hidden");
 
-    const frag = document.createDocumentFragment();
-    state.photos.forEach((p, idx) => {
+    const columns = appendedFrom ? Array.from(grid.children)
+      : [document.createElement("div"), document.createElement("div")];
+    const heights = columns.map(column => Number(column.dataset.height) || 0);
+    columns.forEach(column => {
+      column.className = "photo-column";
+      column.setAttribute("role", "presentation");
+    });
+    state.photos.slice(appendedFrom).forEach((p, pageIndex) => {
+      const idx = appendedFrom + pageIndex;
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = `photo-tile${p.rejected ? " rejected" : ""}`;
+      const ratio = p.width && p.height ? Math.max(0.58, Math.min(1.8, p.width / p.height)) : 1;
+      tile.style.aspectRatio = String(ratio);
+      tile.style.setProperty("--photo-height", (100 / ratio) + "%");
+      tile.setAttribute("aria-posinset", String(idx + 1));
+      tile.setAttribute("aria-setsize", String(state.totalInScope));
       tile.setAttribute("role", "listitem");
 
       const badges = [];
@@ -306,9 +440,12 @@
       `;
       attachFallback(tile.querySelector("img"), p.id, false);
       tile.onclick = () => openViewer(idx);
-      frag.appendChild(tile);
+      const side = heights[0] <= heights[1] ? 0 : 1;
+      heights[side] += 1 / ratio + 0.055;
+      columns[side].appendChild(tile);
     });
-    grid.appendChild(frag);
+    columns.forEach((column, i) => { column.dataset.height = String(heights[i]); });
+    if (!appendedFrom) grid.append(...columns);
   }
 
   function renderPeople() {
@@ -360,17 +497,47 @@
   }
 
   function renderCleanupHeader() {
-    const st = state.status;
+    const st = canRead() ? state.status : null;
     const rejCount = st ? st.rejected_summary.count : 0;
-    const rejBytes = st ? st.rejected_summary.total_bytes : 0;
-    const dupBytes = state.similarGroups.reduce((acc, g) => acc + (g.reclaimable_bytes || 0), 0);
-    const totalBytes = rejBytes + dupBytes;
-
-    document.getElementById("reclaimTotalVal").textContent = fmtBytes(totalBytes);
+    document.getElementById("reclaimTotalVal").textContent = state.lang === "zh" ? `${rejCount} 张` : String(rejCount);
     const purgeBtn = document.getElementById("purgeRejectedBtn");
     purgeBtn.textContent =
-      state.lang === "zh" ? `清空废片 (${rejCount})` : `Clear Rejected (${rejCount})`;
+      state.lang === "zh" ? "从索引移除废片" : "Remove rejected photos from index";
     purgeBtn.disabled = rejCount === 0;
+  }
+
+  let removalIds = [];
+
+  function confirmRemoval(ids) {
+    if (!canRead() || !ids.length) return;
+    removalIds = ids.slice();
+    document.getElementById("removeTitle").textContent = state.lang === "zh"
+      ? `从 Aperdex 索引移除 ${ids.length} 张照片？`
+      : `Remove ${ids.length} from the Aperdex index?`;
+    document.getElementById("removeModal").classList.remove("hidden");
+    document.getElementById("removeCancelBtn").focus();
+  }
+
+  function closeRemoval() {
+    removalIds = [];
+    document.getElementById("removeModal").classList.add("hidden");
+  }
+
+  async function removeFromIndex() {
+    if (!canRead() || !removalIds.length) return;
+    const ids = removalIds;
+    const revision = state.accessRevision;
+    closeRemoval();
+    try {
+      const result = await bridgeCall("delete_photos", "POST", "/api/photos/delete", {
+        ids, remove_files: false,
+      });
+      if (revision !== state.accessRevision) return;
+      showToast(state.lang === "zh" ? `已移除 ${result.deleted} 张照片的索引，原图已保留` : `Removed ${result.deleted} from index. Originals kept.`);
+      await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos(), refreshTimeline(), refreshPeople()]);
+    } catch (err) {
+      showToast(errorText(err));
+    }
   }
 
   function renderSimilarGroups() {
@@ -380,6 +547,7 @@
     list.innerHTML = "";
 
     if (!state.similarGroups.length) {
+      empty.querySelector("p").textContent = canRead() ? "尚未发现相似连拍" : "请先在照片页授权访问相册";
       empty.classList.remove("hidden");
       return;
     }
@@ -393,10 +561,10 @@
       card.innerHTML = `
         <div class="sim-card-head">
           <div>
-            <div class="sim-title">${g.count} 张连拍 · 省 ${fmtBytes(g.reclaimable_bytes)}</div>
+            <div class="sim-title">${g.count} 张相似照片</div>
             <div class="muted mono" style="font-size:11.5px">${escapeHtml(g.taken_at || "")}</div>
           </div>
-          <button class="btn-outline sm keep-best-btn" type="button">只留最清晰</button>
+          <button class="btn-outline sm keep-best-btn" type="button">只保留推荐项</button>
         </div>
         <div class="sim-strip">
           ${g.photos
@@ -405,7 +573,7 @@
               return `
                 <button class="sim-thumb${isBest ? " best" : ""}" data-pid="${p.id}" type="button">
                   <img src="${thumbUrl(p.id)}" alt="${escapeHtml(p.filename)}" loading="lazy" />
-                  ${isBest ? '<span class="best-tag">最清晰</span>' : ""}
+                  ${isBest ? '<span class="best-tag">推荐保留</span>' : ""}
                 </button>
               `;
             })
@@ -413,19 +581,12 @@
         </div>
       `;
 
-      card.querySelectorAll(".sim-thumb").forEach((btn) => {
+      card.querySelectorAll(".sim-thumb").forEach((btn, index) => {
         attachFallback(btn.querySelector("img"), Number(btn.dataset.pid), false);
+        btn.onclick = () => openViewer(index, g.photos);
       });
 
-      card.querySelector(".keep-best-btn").onclick = async () => {
-        if (!extras.length) return;
-        await bridgeCall("delete_photos", "POST", "/api/photos/delete", {
-          ids: extras,
-          remove_files: false,
-        });
-        showToast(`已清理 ${extras.length} 张多余连拍`);
-        await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos()]);
-      };
+      card.querySelector(".keep-best-btn").onclick = () => confirmRemoval(extras);
 
       list.appendChild(card);
     });
@@ -433,8 +594,121 @@
 
   let scanPollTimer = null;
 
+  function renderGalleryAccess() {
+    if (!nativeGallery) return;
+    const limited = state.access === "limited";
+    const denied = state.access === "denied";
+    const needAccess = !canRead();
+    const running = Boolean(canRead() && state.scanProgress && state.scanProgress.running);
+    const action = document.getElementById("galleryAccessBtn");
+    const notice = document.getElementById("galleryNotice");
+    const manage = document.getElementById("manageGalleryBtn");
+    const scanFailed = state.scanProgress && state.scanProgress.phase === "failed";
+    const empty = !(state.status && state.status.total_photos) && !state.photos.length;
+    const message = denied ? "未获得照片权限。可以重试，或前往设置管理权限。"
+      : needAccess ? "选择要查看的照片，索引仅保存在这台设备上。"
+      : limited ? "仅显示已授权的照片，可随时更改选择。"
+      : "已允许访问全部照片，索引仅保存在这台设备上。";
+    document.getElementById("gallerySettings").classList.remove("hidden");
+    document.getElementById("gallerySettingsText").textContent = message;
+    action.textContent = denied ? "重新授权" : needAccess ? "选择照片" : limited ? "管理照片" : "重新扫描";
+    action.classList.toggle("hidden", running || !(empty || limited || needAccess || scanFailed));
+    action.disabled = manage.disabled = state.checkingAccess || running;
+    manage.textContent = limited ? "更改选择" : "选择照片";
+    manage.classList.toggle("hidden", !limited && !needAccess);
+    notice.textContent = needAccess ? message
+      : scanFailed ? state.scanProgress.last_error || "未能完成扫描，请重试。"
+      : state.photoLoadError || (limited ? message : empty && !running ? "没有找到可查看的照片。" : "");
+    notice.classList.toggle("hidden", !notice.textContent);
+    document.getElementById("openSearchBtn").disabled = needAccess;
+  }
+
+  async function startIndex() {
+    if ((state.scanProgress && state.scanProgress.running) || !canRead()) return;
+    const revision = state.accessRevision;
+    state.lastIndexedRefreshCount = 0;
+    const progress = await bridgeCall("scan_device_gallery", "POST", "/api/scan/start");
+    if (revision === state.accessRevision) applyScanProgress(progress, false);
+  }
+
+  function clearGalleryView() {
+    ++state.accessRevision;
+    ++state.photoRequest;
+    stopScanPolling();
+    state.refreshAfterViewer = false;
+    closeViewer();
+    closeRemoval();
+    closeFilterSheet();
+    document.getElementById("renameModal").classList.add("hidden");
+    document.getElementById("renameInput").value = "";
+    state.renamePersonId = null;
+    state.status = null;
+    state.photos = [];
+    state.people = [];
+    state.similarGroups = [];
+    state.timeline = [];
+    state.scanProgress = null;
+    state.totalInScope = state.lastIndexedRefreshCount = 0;
+    state.hasMore = state.loadingMore = state.photosLoading = false;
+    state.photoLoadError = "";
+    state.draftFilters = null;
+    state.filters.ym = state.filters.person_name = "";
+    state.filters.person_id = null;
+    if (!canRead()) document.getElementById("closeSearchBtn").click();
+    for (const id of ["photoCountText", "searchLatencyText", "scanBannerFile", "settingsScanFile",
+      "settingsScanLine", "viewerFileName", "viewerGear", "viewerExposure", "viewerPalette"]) {
+      document.getElementById(id).textContent = "";
+    }
+    renderPhotoGrid();
+    renderQuickStrip();
+    renderPeople();
+    renderCleanupHeader();
+    renderSimilarGroups();
+    renderTimelinePills();
+    renderScanProgressUI();
+  }
+
+  async function syncGallery(ask = false) {
+    if (!nativeGallery || state.checkingAccess) return;
+    state.checkingAccess = true;
+    const root = document.documentElement;
+    const previous = state.access;
+    if (canRead()) root.classList.add("access-checking");
+    let checked = false;
+    try {
+      state.access = await window.__TAURI__.core.invoke("gallery_access", { ask });
+      checked = true;
+      if (!canRead() || previous !== state.access || state.access === "limited") {
+        clearGalleryView();
+      }
+      if (!document.hidden) root.classList.remove("access-checking");
+      if (!canRead()) {
+        if (ask && state.access === "denied" && previous === "denied") {
+          await window.__TAURI__.core.invoke("open_gallery_settings");
+        }
+        await refreshStatus();
+        return;
+      }
+      await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(),
+        state.activeTab === "tabCleanup" && refreshCleanup()]);
+      if (ask || !previous || previous !== state.access || state.access === "limited") {
+        await startIndex();
+      }
+    } catch (err) {
+      if (!checked) {
+        state.access = "denied";
+        clearGalleryView();
+      }
+      showToast(errorText(err));
+    } finally {
+      state.checkingAccess = false;
+      if (!document.hidden) root.classList.remove("access-checking");
+      renderGalleryAccess();
+    }
+  }
+
   function renderScanProgressUI() {
-    const p = state.scanProgress;
+    const p = canRead() ? state.scanProgress : null;
     const banner = document.getElementById("scanBanner");
     const statsBox = document.getElementById("settingsScanStats");
     const scanBtn = document.getElementById("settingsScanBtn");
@@ -442,7 +716,7 @@
     if (!p || (p.phase === "idle" && !p.running && p.total_files === 0)) {
       banner.classList.add("hidden");
       statsBox.classList.add("hidden");
-      scanBtn.textContent = state.lang === "zh" ? "扫描相册" : "Scan";
+      scanBtn.textContent = !canRead() ? "选择照片" : state.lang === "zh" ? "扫描相册" : "Scan";
       return;
     }
 
@@ -467,7 +741,7 @@
     statsBox.classList.remove("hidden");
     const line = p.running
       ? `整理进度：${processed} / ${total}（新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}）`
-      : `${p.phase === "paused" ? "已暂停" : "扫描完成"}：共 ${total} 张 · 新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}`;
+      : `${({paused: "已暂停", stopped: "已停止", failed: "扫描失败"})[p.phase] || "扫描完成"}：共 ${total} 张 · 新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}`;
     document.getElementById("settingsScanLine").textContent = line;
     document.getElementById("settingsScanFile").textContent = p.running
       ? (p.current_file || "")
@@ -478,12 +752,13 @@
   }
 
   function applyScanProgress(prog, isCompleteEvent) {
+    if (!canRead()) return;
     const prevRunning = Boolean(state.scanProgress && state.scanProgress.running);
     state.scanProgress = prog;
     renderScanProgressUI();
-
+    renderGalleryAccess();
     if (prog && prog.running) {
-      if (prog.indexed > state.lastIndexedRefreshCount && (prog.indexed - state.lastIndexedRefreshCount >= 20 || state.photos.length === 0)) {
+      if (prog.indexed > state.lastIndexedRefreshCount && (prog.indexed - state.lastIndexedRefreshCount >= 100 || state.photos.length === 0)) {
         state.lastIndexedRefreshCount = prog.indexed;
         refreshPhotos();
       }
@@ -492,10 +767,14 @@
       stopScanPolling();
       if (prevRunning || isCompleteEvent) {
         state.lastIndexedRefreshCount = 0;
-        Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshCleanup()]).catch(() => {});
-        if (prog && prog.phase === "done") {
-          showToast(prog.indexed > 0 ? `整理完成，新增 ${prog.indexed} 张照片` : "相册已是最新");
-        } else if (prog && prog.phase === "paused") {
+        Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), state.activeTab === "tabCleanup" && refreshCleanup()])
+          .catch(err => showToast(errorText(err)));
+        if (prog && prog.phase === "failed") {
+          showToast(prog.last_error || "扫描失败，请重试");
+        } else if (prog && ["done", "complete"].includes(prog.phase)) {
+          if (prog.failed) showToast(`整理完成，${prog.failed} 张照片未能读取`);
+          else if (prog.indexed > 0) showToast(`整理完成，新增 ${prog.indexed} 张照片`);
+        } else if (prog && ["paused", "stopped"].includes(prog.phase)) {
           showToast(prog.last_error || "已暂停扫描，可随时继续");
         }
       }
@@ -506,8 +785,9 @@
     if (scanPollTimer) return;
     scanPollTimer = setInterval(async () => {
       try {
+        const revision = state.accessRevision;
         const prog = await bridgeCall("get_scan_progress", "GET", "/api/scan/progress");
-        applyScanProgress(prog, false);
+        if (revision === state.accessRevision) applyScanProgress(prog, false);
       } catch (_) {}
     }, 900);
   }
@@ -522,12 +802,12 @@
   let packPollTimer = null;
 
   function schedulePackPollingIfNeeded() {
-    const anyDownloading = (state.status?.packs || []).some((p) => p.downloading);
+    const anyDownloading = ((state.status && state.status.packs) || []).some((p) => p.downloading);
     if (anyDownloading && !packPollTimer) {
       packPollTimer = setInterval(async () => {
         try {
           await refreshStatus();
-          if (!(state.status?.packs || []).some((p) => p.downloading)) {
+          if (!((state.status && state.status.packs) || []).some((p) => p.downloading)) {
             clearInterval(packPollTimer);
             packPollTimer = null;
           }
@@ -548,7 +828,9 @@
     const accel = st.accel;
     const label = state.lang === "zh" ? accel.label_zh : accel.label_en;
     const runtimeMode = state.lang === "zh" ? accel.runtime_mode_zh : accel.runtime_mode_en;
-    document.getElementById("accelEngineName").textContent = label || "多核低功耗加速";
+    document.getElementById("accelEngineName").textContent = nativeGallery
+      ? (state.lang === "zh" ? "本机轻量检索" : "Local search")
+      : label || "多核低功耗加速";
     document.getElementById("accelRuntimeMode").textContent = accel.fallback_reason || runtimeMode || "";
     document.getElementById("accelArchLine").textContent = accel.device_arch
       ? `${state.lang === "zh" ? "设备规格" : "Hardware"}：${accel.device_arch}`
@@ -576,8 +858,8 @@
           await refreshStatus();
           showToast(
             state.lang === "zh"
-              ? `已切换引擎：${state.status?.accel?.label_zh || opt.label_zh}`
-              : `Switched to ${state.status?.accel?.label_en || opt.label_en}`
+              ? `已切换引擎：${state.status.accel.label_zh || opt.label_zh}`
+              : `Switched to ${state.status.accel.label_en || opt.label_en}`
           );
         } catch (err) {
           showToast(`切换失败：${err.message}`);
@@ -604,7 +886,7 @@
 
     const packsEl = document.getElementById("packsList");
     packsEl.innerHTML = "";
-    (st.packs || []).forEach((pk) => {
+    (st.packs || []).filter(pk => !nativeGallery || pk.id === "mobile_core" || pk.installed).forEach((pk) => {
       const name = state.lang === "zh" ? pk.name_zh : pk.name_en;
       const desc = state.lang === "zh" ? pk.desc_zh : pk.desc_en;
 
@@ -730,8 +1012,13 @@
     });
   }
 
-  function openViewer(index) {
-    if (index < 0 || index >= state.photos.length) return;
+  function viewerPhotos() {
+    return state.viewerGroup || state.photos;
+  }
+
+  function openViewer(index, group = null) {
+    if (index < 0 || index >= (group || state.photos).length) return;
+    state.viewerGroup = group;
     state.viewerIndex = index;
     document.getElementById("viewerModal").classList.remove("hidden");
     renderViewer();
@@ -739,18 +1026,50 @@
 
   function closeViewer() {
     document.getElementById("viewerModal").classList.add("hidden");
+    const img = document.getElementById("viewerImg");
+    img.onerror = null;
+    delete img.dataset.photoId;
+    img.removeAttribute("src");
+    document.getElementById("viewerInfoDrawer").classList.add("hidden");
     state.viewerIndex = -1;
+    state.viewerGroup = null;
+    if (state.refreshAfterViewer) {
+      state.refreshAfterViewer = false;
+      refreshPhotos();
+    }
+  }
+
+  async function moveViewer(direction) {
+    const index = state.viewerIndex;
+    const photos = viewerPhotos();
+    if (index < 0 || !photos[index]) return;
+    if (direction > 0 && index === photos.length - 1 && !state.viewerGroup && state.hasMore) {
+      if (state.loadingMore) return;
+      await refreshPhotos(true);
+      if (state.viewerIndex !== index || viewerPhotos()[index] !== photos[index]) return;
+    }
+    const next = index + direction;
+    if (next < 0 || next >= viewerPhotos().length) return;
+    state.viewerIndex = next;
+    renderViewer();
   }
 
   function renderViewer() {
-    const p = state.photos[state.viewerIndex];
+    const photos = viewerPhotos();
+    const p = photos[state.viewerIndex];
     if (!p) return;
 
-    document.getElementById("viewerCounter").textContent = `${state.viewerIndex + 1} / ${state.photos.length}`;
+    const total = state.viewerGroup ? photos.length : state.totalInScope;
+    document.getElementById("viewerCounter").textContent = `${state.viewerIndex + 1} / ${total}`;
+    document.getElementById("viewerPrevBtn").classList.toggle("hidden", state.viewerIndex === 0);
+    document.getElementById("viewerNextBtn").classList.toggle("hidden", state.viewerIndex + 1 >= total);
     const viewerImg = document.getElementById("viewerImg");
-    delete viewerImg.dataset.fallbackDone;
-    viewerImg.src = fullUrl(p.id);
-    attachFallback(viewerImg, p.id, true);
+    if (viewerImg.dataset.photoId !== String(p.id)) {
+      delete viewerImg.dataset.fallbackDone;
+      viewerImg.dataset.photoId = String(p.id);
+      attachFallback(viewerImg, p.id, true);
+      viewerImg.src = fullUrl(p.id);
+    }
     const favBtn = document.getElementById("viewerFavBtn");
     favBtn.textContent = p.is_favorite ? "♥" : "♡";
     favBtn.classList.toggle("active", p.is_favorite);
@@ -765,6 +1084,7 @@
       btn.setAttribute("aria-label", hex);
       btn.onclick = () => {
         closeViewer();
+        if (state.activeTab !== "tabPhotos") switchTab("tabPhotos");
         state.filters.color = hex;
         refreshPhotos();
       };
@@ -787,22 +1107,42 @@
   }
 
   async function mutateCurrentPhoto(patch) {
-    const p = state.photos[state.viewerIndex];
+    const p = viewerPhotos()[state.viewerIndex];
     if (!p) return;
-    await bridgeCall("update_cull", "POST", `/api/cull/${p.id}`, {
-      photo_id: p.id,
-      ...patch,
-    });
-    if (patch.rating !== undefined) p.rating = patch.rating;
-    if (patch.rejected !== undefined) p.rejected = patch.rejected;
-    if (patch.favorite !== undefined) p.is_favorite = patch.favorite;
+    const revision = state.accessRevision;
+    try {
+      await bridgeCall("update_cull", "POST", `/api/cull/${p.id}`, {
+        photo_id: p.id,
+        ...patch,
+      });
+    } catch (err) {
+      showToast(errorText(err));
+      return;
+    }
+    if (revision !== state.accessRevision) return;
+    const tile = state.photos.find(photo => photo.id === p.id);
+    for (const photo of new Set([p, tile])) {
+      if (!photo) continue;
+      if (patch.rating !== undefined) photo.rating = patch.rating;
+      if (patch.rejected !== undefined) photo.rejected = patch.rejected;
+      if (patch.favorite !== undefined) photo.is_favorite = patch.favorite;
+    }
     renderViewer();
     renderPhotoGrid();
-    refreshStatus();
+    if (state.filters.favorites_only || state.filters.cull) {
+      if (state.viewerIndex < 0) refreshPhotos();
+      else state.refreshAfterViewer = true;
+    }
+    refreshStatus().catch(err => showToast(errorText(err)));
+    if (state.activeTab === "tabCleanup") refreshCleanup().catch(err => showToast(errorText(err)));
   }
 
   function switchTab(tabId) {
+    if (tabId !== "tabPhotos") {
+      document.getElementById("app").classList.remove("search-mode", "has-search-query");
+    }
     state.activeTab = tabId;
+    window.scrollTo(0, 0);
     document.querySelectorAll(".tab-panel").forEach((el) => {
       el.classList.toggle("active", el.id === tabId);
     });
@@ -832,6 +1172,7 @@
     document.getElementById("langToggleBtn").textContent = state.lang === "zh" ? "EN" : "中";
     document.getElementById("themeToggleBtn").textContent =
       state.theme === "dark" ? dict.theme_light : dict.theme_dark;
+    renderCleanupHeader();
     renderSettings();
   }
 
@@ -851,9 +1192,43 @@
     let searchTimer = null;
     const searchInput = document.getElementById("searchInput");
     const clearBtn = document.getElementById("clearSearchBtn");
+    const appShell = document.getElementById("app");
+    const syncSearchMode = () => {
+      appShell.classList.toggle("has-search-query", Boolean(searchInput.value.trim()));
+    };
+    document.getElementById("openSearchBtn").onclick = () => {
+      switchTab("tabPhotos");
+      appShell.classList.add("search-mode");
+      syncSearchMode();
+      window.setTimeout(() => searchInput.focus(), 0);
+    };
+    document.getElementById("closeSearchBtn").onclick = () => {
+      clearTimeout(searchTimer);
+      appShell.classList.remove("search-mode", "has-search-query");
+      searchInput.blur();
+      searchInput.value = "";
+      clearBtn.classList.add("hidden");
+      if (state.filters.q) {
+        state.filters.q = "";
+        refreshPhotos();
+      }
+      window.scrollTo(0, 0);
+    };
+
+    document.querySelectorAll("#searchDiscover [data-query]").forEach((button) => {
+      button.onclick = () => {
+        searchInput.value = button.dataset.query || "";
+        clearBtn.classList.toggle("hidden", !searchInput.value);
+        syncSearchMode();
+        state.filters.q = searchInput.value.trim();
+        refreshPhotos();
+      };
+    });
+
     searchInput.addEventListener("input", () => {
       const val = searchInput.value.trim();
       clearBtn.classList.toggle("hidden", !val);
+      syncSearchMode();
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         state.filters.q = val;
@@ -861,11 +1236,24 @@
       }, 180);
     });
     clearBtn.onclick = () => {
+      clearTimeout(searchTimer);
       searchInput.value = "";
       clearBtn.classList.add("hidden");
+      syncSearchMode();
       state.filters.q = "";
       refreshPhotos();
     };
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        clearTimeout(searchTimer);
+        state.filters.q = searchInput.value.trim();
+        refreshPhotos();
+        searchInput.blur();
+      } else if (event.key === "Escape") {
+        if (searchInput.value) clearBtn.click();
+        else document.getElementById("closeSearchBtn").click();
+      }
+    });
 
     document.querySelectorAll("#quickStrip .chip[data-quick]").forEach((btn) => {
       btn.onclick = () => {
@@ -890,7 +1278,9 @@
     });
 
     document.getElementById("resetFiltersBtn").onclick = () => {
+      clearTimeout(searchTimer);
       searchInput.value = "";
+      syncSearchMode();
       clearBtn.classList.add("hidden");
       state.filters = {
         q: "",
@@ -948,32 +1338,22 @@
     };
 
     document.getElementById("viewerCloseBtn").onclick = closeViewer;
-    document.getElementById("viewerPrevBtn").onclick = () => {
-      if (state.viewerIndex > 0) {
-        state.viewerIndex -= 1;
-        renderViewer();
-      }
-    };
-    document.getElementById("viewerNextBtn").onclick = () => {
-      if (state.viewerIndex < state.photos.length - 1) {
-        state.viewerIndex += 1;
-        renderViewer();
-      }
-    };
+    document.getElementById("viewerPrevBtn").onclick = () => moveViewer(-1);
+    document.getElementById("viewerNextBtn").onclick = () => moveViewer(1);
     document.getElementById("viewerFavBtn").onclick = () => {
-      const p = state.photos[state.viewerIndex];
+      const p = viewerPhotos()[state.viewerIndex];
       if (p) mutateCurrentPhoto({ favorite: !p.is_favorite });
     };
     document.querySelectorAll("#viewerStars .star-btn").forEach((b) => {
       b.onclick = () => {
         const s = Number(b.dataset.star);
-        const p = state.photos[state.viewerIndex];
+        const p = viewerPhotos()[state.viewerIndex];
         if (!p) return;
         mutateCurrentPhoto({ rating: p.rating === s ? 0 : s });
       };
     });
     document.getElementById("viewerRejectBtn").onclick = () => {
-      const p = state.photos[state.viewerIndex];
+      const p = viewerPhotos()[state.viewerIndex];
       if (p) mutateCurrentPhoto({ rejected: !p.rejected });
     };
     document.getElementById("viewerInfoBtn").onclick = () => {
@@ -987,27 +1367,21 @@
     }, { passive: true });
     stage.addEventListener("touchend", (e) => {
       const dx = e.changedTouches[0].clientX - touchX;
-      if (dx < -45 && state.viewerIndex < state.photos.length - 1) {
-        state.viewerIndex += 1;
-        renderViewer();
-      } else if (dx > 45 && state.viewerIndex > 0) {
-        state.viewerIndex -= 1;
-        renderViewer();
-      }
+      if (Math.abs(dx) > 45) moveViewer(dx < 0 ? 1 : -1);
     }, { passive: true });
 
-    document.getElementById("purgeRejectedBtn").onclick = async () => {
-      const ids = state.status?.rejected_summary?.photo_ids || [];
-      if (!ids.length) return;
-      await bridgeCall("delete_photos", "POST", "/api/photos/delete", {
-        ids,
-        remove_files: false,
-      });
-      showToast(`已移除 ${ids.length} 张废片`);
-      await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos()]);
+    document.getElementById("purgeRejectedBtn").onclick = () => {
+      const ids = (state.status && state.status.rejected_summary && state.status.rejected_summary.photo_ids) || [];
+      confirmRemoval(ids);
+    };
+    document.getElementById("removeCancelBtn").onclick = closeRemoval;
+    document.getElementById("removeConfirmBtn").onclick = removeFromIndex;
+    document.getElementById("removeModal").onclick = ev => {
+      if (ev.target.id === "removeModal") closeRemoval();
     };
 
     async function runGalleryScan() {
+      if (!canRead()) return syncGallery(true);
       if (state.scanProgress && state.scanProgress.running) {
         try {
           const prog = await bridgeCall("stop_scan", "POST", "/api/scan/stop");
@@ -1019,16 +1393,19 @@
         return;
       }
       try {
-        state.lastIndexedRefreshCount = 0;
-        const prog = await bridgeCall("scan_device_gallery", "POST", "/api/scan/start");
-        applyScanProgress(prog, false);
-        showToast("已开始后台整理相册");
+        await startIndex();
       } catch (err) {
-        showToast(`启动扫描失败：${err.message}`);
+        showToast(`启动扫描失败：${errorText(err)}`);
       }
     }
 
     document.getElementById("scanGalleryBtn").onclick = runGalleryScan;
+    document.getElementById("galleryAccessBtn").onclick = () =>
+      state.access === "authorized" ? runGalleryScan() : syncGallery(true);
+    document.getElementById("manageGalleryBtn").onclick = () => syncGallery(true);
+    document.getElementById("systemSettingsBtn").onclick = () =>
+      window.__TAURI__.core.invoke("open_gallery_settings").catch(err => showToast(errorText(err)));
+    document.getElementById("loadMorePhotos").onclick = () => refreshPhotos(true);
     document.getElementById("settingsScanBtn").onclick = runGalleryScan;
     document.getElementById("stopScanBtn").onclick = async () => {
       try {
@@ -1084,7 +1461,7 @@
     };
 
     async function pushDevicePatch(patch) {
-      const next = { ...(state.status?.device || {}), ...patch };
+      const next = { ...((state.status && state.status.device) || {}), ...patch };
       await bridgeCall("set_device_state", "POST", "/api/device", next);
       await refreshStatus();
     }
@@ -1124,16 +1501,61 @@
     };
   }
 
+  function bindAndroidBack() {
+    const app = window.__TAURI__.app;
+    if (!app || !app.onBackButtonPress) return;
+    const shell = document.getElementById("app");
+    const viewer = document.getElementById("viewerModal");
+    const filter = document.getElementById("filterBackdrop");
+    const rename = document.getElementById("renameModal");
+    const remove = document.getElementById("removeModal");
+    const visible = node => !node.classList.contains("hidden");
+    let listener = null;
+    function goBack() {
+      if (visible(remove)) closeRemoval();
+      else if (visible(rename)) document.getElementById("renameCancelBtn").click();
+      else if (visible(viewer)) closeViewer();
+      else if (visible(filter)) closeFilterSheet();
+      else if (shell.classList.contains("search-mode")) document.getElementById("closeSearchBtn").click();
+      else switchTab("tabPhotos");
+    }
+    const update = () => {
+      const required = visible(viewer) || visible(filter) || visible(rename) || visible(remove) ||
+        shell.classList.contains("search-mode") || state.activeTab !== "tabPhotos";
+      if (required && !listener) {
+        listener = app.onBackButtonPress(goBack).catch(() => null);
+      } else if (!required && listener) {
+        listener.then(handle => handle && handle.unregister()).catch(() => {});
+        listener = null;
+      }
+    };
+    const observer = new MutationObserver(update);
+    [shell, viewer, filter, rename, remove, document.getElementById("tabPhotos")].forEach(node =>
+      observer.observe(node, { attributes: true, attributeFilter: ["class"] }));
+  }
+
   async function init() {
     bindEvents();
     applyLanguage();
     if (isTauri && window.__TAURI__.event && window.__TAURI__.event.listen) {
-      window.__TAURI__.event.listen("aperdex://scan-progress", (ev) => {
+      await window.__TAURI__.event.listen("aperdex://scan-progress", (ev) => {
         if (ev && ev.payload) applyScanProgress(ev.payload, false);
       });
-      window.__TAURI__.event.listen("aperdex://scan-complete", (ev) => {
+      await window.__TAURI__.event.listen("aperdex://scan-complete", (ev) => {
         if (ev && ev.payload) applyScanProgress(ev.payload, true);
       });
+    }
+    if (nativeGallery) {
+      // The Android preview uses the built-in CPU runner and foreground scans.
+      document.querySelector(".engine-switch-wrap").classList.add("hidden");
+      document.getElementById("chargingOnlyToggle").closest("article").classList.add("hidden");
+      bindAndroidBack();
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) document.documentElement.classList.add("access-checking");
+        else syncGallery();
+      });
+      await syncGallery();
+      return;
     }
     await Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), refreshCleanup()]);
     if (isTauri && state.status && state.status.total_photos === 0 && !(state.scanProgress && state.scanProgress.running)) {
@@ -1146,6 +1568,6 @@
 
   init().catch((err) => {
     console.error("Aperdex Mobile init error:", err);
-    showToast(`初始化失败：${err.message}`);
+    showToast(`初始化失败：${errorText(err)}`);
   });
 })();

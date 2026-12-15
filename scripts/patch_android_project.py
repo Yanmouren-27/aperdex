@@ -1,104 +1,82 @@
-"""Patch generated Tauri 2 Android project with photo permissions and runtime prompt."""
+"""Install the MediaStore plugin and its read-only permissions in a Tauri Android project."""
 
 from __future__ import annotations
 
+import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PERMISSIONS_BLOCK = """    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
-"""
-
-MAIN_ACTIVITY_KT = """package {package_name}
-
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-
-class MainActivity : TauriActivity() {{
-  override fun onCreate(savedInstanceState: Bundle?) {{
-    super.onCreate(savedInstanceState)
-    requestGalleryPermissionIfNeeded()
-  }}
-
-  private fun requestGalleryPermissionIfNeeded() {{
-    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
-      Manifest.permission.READ_MEDIA_IMAGES
-    }} else {{
-      Manifest.permission.READ_EXTERNAL_STORAGE
-    }}
-    if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {{
-      ActivityCompat.requestPermissions(this, arrayOf(perm), 1001)
-    }}
-  }}
-}}
-"""
+TAURI_DIR = Path(__file__).resolve().parents[1] / "mobile" / "src-tauri"
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ANDROID = "{" + ANDROID_NS + "}"
+ET.register_namespace("android", ANDROID_NS)
 
 
-def patch_android_manifest(manifest_path: Path) -> bool:
-    text = manifest_path.read_text(encoding="utf-8")
-    changed = False
-
-    if "android.permission.READ_MEDIA_IMAGES" not in text:
-        anchor = "<application"
-        if anchor not in text:
-            raise RuntimeError(f"Could not locate {anchor} in {manifest_path}")
-        text = text.replace(anchor, f"{PERMISSIONS_BLOCK}\n    {anchor}", 1)
-        changed = True
-
-    if 'android:requestLegacyExternalStorage="true"' not in text:
-        text = text.replace(
-            "<application",
-            '<application android:requestLegacyExternalStorage="true"',
-            1,
-        )
-        changed = True
-
-    if changed:
-        manifest_path.write_text(text, encoding="utf-8")
-    return changed
-
-
-def patch_main_activity(android_root: Path) -> bool:
-    candidates = list(android_root.rglob("MainActivity.kt"))
-    if not candidates:
+def write_if_changed(path: Path, content: str) -> bool:
+    if path.exists() and path.read_text(encoding="utf-8") == content:
         return False
-    kt_path = candidates[0]
-    original = kt_path.read_text(encoding="utf-8")
-    if "requestGalleryPermissionIfNeeded" in original:
-        return False
-
-    pkg_line = next(
-        (line.strip() for line in original.splitlines() if line.strip().startswith("package ")),
-        "package cc.yanmouren.aperdex.mobile",
-    )
-    package_name = pkg_line.removeprefix("package ").strip()
-    kt_path.write_text(MAIN_ACTIVITY_KT.format(package_name=package_name), encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
     return True
 
 
+def patch_android_manifest(manifest_path: Path) -> bool:
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+    manifest = ET.parse(manifest_path, parser=parser).getroot()
+    app = manifest.find("application")
+    if app is None:
+        raise RuntimeError(f"Missing application in {manifest_path}")
+    # Never include the local index and thumbnails in Android cloud backup.
+    app.set(ANDROID + "allowBackup", "false")
+    app.set(ANDROID + "icon", "@drawable/aperdex_launcher")
+    app.attrib.pop(ANDROID + "requestLegacyExternalStorage", None)
+    permissions = ET.parse(TAURI_DIR / "permissions" / "AndroidManifest.permissions.xml")
+    entries = permissions.findall("uses-permission")
+    replace = {p.get(ANDROID + "name") for p in entries}
+    replace.add("android.permission.ACCESS_MEDIA_LOCATION")  # legacy patch
+    for node in manifest.findall("uses-permission"):
+        if node.get(ANDROID + "name") in replace:
+            manifest.remove(node)
+    for i, node in enumerate(entries):
+        manifest.insert(i, node)
+    ET.indent(manifest, space="    ")
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        + ET.tostring(manifest, encoding="unicode")
+        + "\n"
+    )
+    return write_if_changed(manifest_path, xml)
+
+
 def patch_android_project(android_root: Path) -> dict[str, bool]:
-    manifest = android_root / "app" / "src" / "main" / "AndroidManifest.xml"
-    if not manifest.is_file():
-        raise FileNotFoundError(f"AndroidManifest.xml not found at {manifest}")
+    main = android_root / "app" / "src" / "main"
+    manifest = main / "AndroidManifest.xml"
+    activity = next((main / "java").rglob("MainActivity.kt"), None)
+    if activity is None:
+        raise FileNotFoundError(f"Missing MainActivity.kt under {main}")
+    content = activity.read_text(encoding="utf-8")
+    package = re.search(r"^package ([\w.]+)", content, re.MULTILINE)
+    if not package or package[1] != "cc.yanmouren.aperdex.mobile":
+        raise ValueError("Unexpected app package. Check the Rust gallery plugin registration.")
+    # Remove the old automatic permission request only from projects patched by this script.
+    updated = content.replace("    requestGalleryPermissionIfNeeded()\n", "")
+    plugin = (TAURI_DIR / "android" / "GalleryPlugin.kt").read_text(encoding="utf-8")
+    icon = main / "res" / "drawable-nodpi" / "aperdex_launcher.png"
+    icon.parent.mkdir(parents=True, exist_ok=True)
+    png = (TAURI_DIR / "icons" / "128x128@2x.png").read_bytes()
+    if not icon.exists() or icon.read_bytes() != png:
+        icon.write_bytes(png)
     return {
         "manifest_patched": patch_android_manifest(manifest),
-        "activity_patched": patch_main_activity(android_root),
+        "activity_patched": write_if_changed(activity, updated),
+        "gallery_installed": write_if_changed(activity.with_name("GalleryPlugin.kt"), plugin),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    root = Path(args[0]) if args else Path("mobile/src-tauri/gen/android")
-    res = patch_android_project(root)
-    print(f"Patched Android project at {root}: {res}")
+    root = Path(args[0]) if args else TAURI_DIR / "gen" / "android"
+    print(f"Patched Android project at {root}: {patch_android_project(root)}")
     return 0
 
 

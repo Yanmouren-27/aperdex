@@ -17,6 +17,9 @@ desktop/dist/
 desktop/bundle/
 mobile/target/
 mobile/src-tauri/target/
+mobile/src-tauri/gen/android/
+mobile/src-tauri/gen/schemas/android-schema.json
+mobile/src-tauri/gen/schemas/mobile-schema.json
 mobile/node_modules/
 mobile/.preview-data/
 mobile/models/

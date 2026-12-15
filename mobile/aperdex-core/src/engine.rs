@@ -13,11 +13,14 @@ use crate::inference::{
     LightweightVisionTextRunner, ThrottleDecision, VisionTextRunner,
 };
 use crate::packs::{check_mobile_update, PackManager};
-use crate::preprocess::{decode_photo, is_supported_photo, write_thumbnail};
+use crate::preprocess::{
+    decode_photo, decode_photo_bytes_with_orientation, is_supported_photo, write_thumbnail,
+};
 use crate::types::{
-    AccelBackend, CullUpdate, DeviceState, IndexStats, LibraryStatus, MobilePackSpec,
-    PersonSummary, PhotoRecord, RejectedSummary, ScanProgress, SearchParams, SearchResponse,
-    SelfCheckReport, SimilarGroup, TimelineMonth, UpdateCheckInfo,
+    AccelBackend, AssetIndexOutcome, CullUpdate, DeviceState, IndexStats, LibraryStatus,
+    MobilePackSpec, PersonSummary, PhotoAsset, PhotoPermissionStatus, PhotoRecord, PhotoSource,
+    RejectedSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
+    TimelineMonth, UpdateCheckInfo,
 };
 
 pub const MOBILE_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -78,8 +81,11 @@ impl MobileLibrary {
             chosen_backend,
             tokenizer_opt,
         ));
-        let report =
-            run_startup_self_check(runner.as_ref(), &saved_pref, packs.is_installed("mobile_core"));
+        let report = run_startup_self_check(
+            runner.as_ref(),
+            &saved_pref,
+            packs.is_installed("mobile_core"),
+        );
 
         if let Ok(json) = serde_json::to_string(&report) {
             let _ = db.set_meta("last_self_check", &json);
@@ -138,6 +144,26 @@ impl MobileLibrary {
     pub fn get_photo_path(&self, photo_id: i64) -> Result<Option<String>, String> {
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
         db.get_photo_path(photo_id)
+    }
+
+    pub fn get_asset_key(&self, photo_id: i64) -> Result<Option<(String, String)>, String> {
+        self.db
+            .lock()
+            .map_err(|_| "db mutex poisoned")?
+            .get_asset_key(photo_id)
+    }
+
+    /// Call only with a complete snapshot of the assets the OS still exposes.
+    pub fn reconcile_assets(&self, kind: &str, visible: &HashSet<String>) -> Result<(), String> {
+        let missing = self
+            .db
+            .lock()
+            .map_err(|_| "db mutex poisoned")?
+            .prune_missing_assets(kind, visible)?;
+        for id in missing {
+            let _ = fs::remove_file(self.thumbnail_path(id));
+        }
+        Ok(())
     }
 
     pub fn run_self_check(&self) -> Result<SelfCheckReport, String> {
@@ -222,6 +248,19 @@ impl MobileLibrary {
         self.scan_cancel.store(true, Ordering::Relaxed);
     }
 
+    /// Drop names and counts from a previous permission scope. Call after the
+    /// old provider scan has stopped and before exposing the new selection.
+    pub fn reset_gallery_progress(&self) {
+        if let Ok(mut progress) = self.scan_progress.lock() {
+            if !progress.running {
+                *progress = ScanProgress::default();
+            }
+        }
+        if let Ok(mut summary) = self.cached_dup_summary.lock() {
+            *summary = (0, 0);
+        }
+    }
+
     /// Atomically claim the background scan slot; returns `false` if a scan is already running.
     pub fn try_begin_scan(&self) -> bool {
         let Ok(mut guard) = self.scan_progress.lock() else {
@@ -252,6 +291,250 @@ impl MobileLibrary {
         }
         self.scan_cancel.store(false, Ordering::Relaxed);
         self.index_directories_with_callback(&[root.to_path_buf()], |_| {})
+    }
+
+    fn unchanged_asset(&self, kind: &str, asset: &PhotoAsset) -> Result<Option<i64>, String> {
+        let Some((id, revision)) = self
+            .db
+            .lock()
+            .map_err(|_| "db mutex poisoned")?
+            .asset_revision(kind, &asset.asset_key)?
+        else {
+            return Ok(None);
+        };
+        let same = if asset.content_revision.is_empty() {
+            revision == asset.modified_at_ns.to_string()
+        } else {
+            revision == asset.content_revision
+        };
+        Ok((same && self.thumbnail_path(id).is_file()).then_some(id))
+    }
+
+    /// Ingest one item from a native photo-library provider. The provider owns
+    /// authorization and asset reads. Core indexing only receives stable identity,
+    /// metadata, and bytes, so MediaStore content URIs and PHAsset IDs never become
+    /// fake filesystem paths in the search engine.
+    pub fn index_asset(
+        &self,
+        source_kind: &str,
+        asset: &PhotoAsset,
+        bytes: &[u8],
+    ) -> Result<AssetIndexOutcome, String> {
+        if source_kind.trim().is_empty() || asset.asset_key.trim().is_empty() {
+            return Err("photo source and stable asset key are required".to_string());
+        }
+        if let Some(photo_id) = self.unchanged_asset(source_kind, asset)? {
+            return Ok(AssetIndexOutcome::Unchanged { photo_id });
+        }
+
+        let mut decoded =
+            decode_photo_bytes_with_orientation(&asset.display_name, bytes, asset.orientation)?;
+        // The system library is authoritative when exported image bytes omit EXIF.
+        if decoded.exif.camera.is_empty() {
+            decoded.exif.camera = asset.metadata.camera.clone();
+        }
+        if decoded.exif.lens.is_empty() {
+            decoded.exif.lens = asset.metadata.lens.clone();
+        }
+        if decoded.exif.exposure.is_empty() {
+            decoded.exif.exposure = asset.metadata.exposure.clone();
+        }
+        if decoded.exif.taken_at.is_empty() {
+            decoded.exif.taken_at = asset
+                .captured_at
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    (!asset.metadata.taken_at.is_empty()).then(|| asset.metadata.taken_at.clone())
+                })
+                .unwrap_or_default();
+        }
+        if decoded.exif.lat.is_none() {
+            decoded.exif.lat = asset.metadata.lat;
+        }
+        if decoded.exif.lon.is_none() {
+            decoded.exif.lon = asset.metadata.lon;
+        }
+
+        let runner = self.current_runner();
+        let embedding = runner.encode_image(&decoded.image)?;
+        let palette_json = serialize_palette(&extract_palette(&decoded.image, 5));
+        let taken_at = if !decoded.exif.taken_at.is_empty() {
+            decoded.exif.taken_at.clone()
+        } else {
+            format_unix_date(asset.modified_at_ns / 1_000_000_000)
+        };
+        let width = if asset.width > 0 {
+            asset.width
+        } else {
+            decoded.width
+        };
+        let height = if asset.height > 0 {
+            asset.height
+        } else {
+            decoded.height
+        };
+        let photo_id = self
+            .db
+            .lock()
+            .map_err(|_| "db mutex poisoned")?
+            .upsert_asset(
+                source_kind,
+                asset,
+                width,
+                height,
+                &taken_at,
+                decoded.sharpness,
+                &embedding,
+                &palette_json,
+                &decoded.exif,
+            )?;
+        write_thumbnail(&decoded.image, &self.thumbnail_path(photo_id))?;
+        Ok(AssetIndexOutcome::Indexed { photo_id })
+    }
+
+    /// Enumerate a native source in bounded pages and feed it through the same
+    /// indexing pipeline as file-backed preview/test photos.
+    pub fn index_source<F>(
+        &self,
+        source: &dyn PhotoSource,
+        mut on_progress: F,
+    ) -> Result<IndexStats, String>
+    where
+        F: FnMut(&ScanProgress),
+    {
+        let permission = source.authorization_status()?;
+        if permission != PhotoPermissionStatus::Authorized
+            && permission != PhotoPermissionStatus::Limited
+        {
+            return Err("photo library access is not authorized".to_string());
+        }
+        if !self.try_begin_scan() {
+            return Err("photo library scan is already running".to_string());
+        }
+
+        let started = Instant::now();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        let mut seen_assets = HashSet::new();
+        let mut processed = 0usize;
+        let mut indexed = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut paused = false;
+        let mut progress = ScanProgress {
+            running: true,
+            phase: "discovering".into(),
+            ..Default::default()
+        };
+        self.update_scan_progress(progress.clone());
+        on_progress(&progress);
+
+        let mut result = (|| -> Result<(), String> {
+            loop {
+                if self.scan_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let page = source.list_assets(cursor.as_deref(), 200)?;
+                progress.phase = "indexing".into();
+                progress.total_files = progress.total_files.saturating_add(page.assets.len());
+                for asset in page.assets {
+                    if self.scan_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    seen_assets.insert(asset.asset_key.clone());
+                    match evaluate_throttle(&self.device_state()) {
+                        ThrottleDecision::Pause { .. } => {
+                            paused = true;
+                            break;
+                        }
+                        ThrottleDecision::RunThrottled { sleep_ms } => {
+                            thread::sleep(Duration::from_millis(sleep_ms.min(20)))
+                        }
+                        ThrottleDecision::RunFast => {}
+                    }
+                    progress.current_file = asset.display_name.clone();
+                    // Check the provider revision before asking Android to decode a bitmap.
+                    let outcome =
+                        self.unchanged_asset(source.source_kind(), &asset)
+                            .and_then(|id| {
+                                if let Some(photo_id) = id {
+                                    return Ok(AssetIndexOutcome::Unchanged { photo_id });
+                                }
+                                let bytes = source.read_analysis_image(&asset.asset_key, 1024)?;
+                                self.index_asset(source.source_kind(), &asset, &bytes)
+                            });
+                    match outcome {
+                        Ok(AssetIndexOutcome::Indexed { .. }) => indexed += 1,
+                        Ok(AssetIndexOutcome::Unchanged { .. }) => skipped += 1,
+                        Err(reason) => {
+                            failed += 1;
+                            progress.last_error = Some(format!("{}: {reason}", asset.display_name));
+                        }
+                    }
+                    processed += 1;
+                    progress.processed = processed;
+                    progress.indexed = indexed;
+                    progress.skipped = skipped;
+                    progress.failed = failed;
+                    progress.elapsed_ms = (started.elapsed().as_secs_f32() * 1000.0).round();
+                    self.update_scan_progress(progress.clone());
+                    on_progress(&progress);
+                    if paused {
+                        break;
+                    }
+                }
+                if paused || self.scan_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                match page.next_cursor {
+                    Some(next) => {
+                        if !seen_cursors.insert(next.clone()) {
+                            return Err("photo provider repeated a pagination cursor".into());
+                        }
+                        cursor = Some(next);
+                    }
+                    None => break,
+                }
+            }
+            Ok(())
+        })();
+
+        // Only reconcile after a complete visible-library snapshot. A stopped or
+        // failed enumeration must never make indexed photos disappear.
+        if result.is_ok() && !paused && !self.scan_cancel.load(Ordering::Relaxed) {
+            result = source.authorization_status().and_then(|current| {
+                if current != permission {
+                    return Err("相册权限已更改，请重新扫描".into());
+                }
+                self.reconcile_assets(source.source_kind(), &seen_assets)
+            });
+        }
+
+        progress.running = false;
+        if let Err(reason) = &result {
+            progress.last_error = Some(reason.clone());
+        }
+        progress.phase = if paused {
+            "paused".into()
+        } else if self.scan_cancel.load(Ordering::Relaxed) {
+            "stopped".into()
+        } else if result.is_err() {
+            "failed".into()
+        } else {
+            "complete".into()
+        };
+        progress.elapsed_ms = (started.elapsed().as_secs_f32() * 1000.0).round();
+        self.update_scan_progress(progress.clone());
+        on_progress(&progress);
+        result?;
+        Ok(IndexStats {
+            indexed,
+            skipped,
+            failed,
+            paused_for_thermal_or_battery: paused,
+            elapsed_ms: progress.elapsed_ms,
+        })
     }
 
     /// Index multiple root directories newest-first with persistent skip/resume cursor,
@@ -496,9 +779,37 @@ impl MobileLibrary {
 
     pub fn search(&self, params: &SearchParams) -> Result<SearchResponse, String> {
         let started = Instant::now();
+        let limit = if params.limit == 0 {
+            60
+        } else {
+            params.limit.min(300)
+        };
+        let query = params.q.trim().to_string();
+        let target_color = params.color.as_deref().and_then(normalize_hex);
+        if query.is_empty()
+            && target_color.is_none()
+            && !params.favorites_only
+            && params.person_id.is_none()
+            && [&params.album, &params.orientation, &params.ym, &params.cull]
+                .iter()
+                .all(|value| value.as_deref().unwrap_or_default().is_empty())
+        {
+            let (total_in_scope, results) = self
+                .db
+                .lock()
+                .map_err(|_| "db mutex poisoned")?
+                .browse_page(params.offset, limit)?;
+            return Ok(SearchResponse {
+                query,
+                results,
+                total_in_scope,
+                has_more: params.offset.saturating_add(limit) < total_in_scope,
+                elapsed_ms: (started.elapsed().as_secs_f32() * 1000.0 * 10.0).round() / 10.0,
+            });
+        }
         let (rows, person_filter): (Vec<StoredPhotoRow>, Option<HashSet<i64>>) = {
             let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-            let rows = db.load_all_photos()?;
+            let rows = db.search_candidates()?;
             let pf = match params.person_id {
                 Some(pid) => Some(db.person_photo_ids(pid)?),
                 None => None,
@@ -506,9 +817,7 @@ impl MobileLibrary {
             (rows, pf)
         };
 
-        let query = params.q.trim().to_string();
         let query_lower = query.to_lowercase();
-        let target_color = params.color.as_deref().and_then(normalize_hex);
         let query_color_hint = if target_color.is_none() && !query_lower.is_empty() {
             infer_query_color_hint(&query_lower)
         } else {
@@ -518,12 +827,6 @@ impl MobileLibrary {
             infer_query_orientation_hint(&query_lower)
         } else {
             None
-        };
-
-        let limit = if params.limit == 0 {
-            60
-        } else {
-            params.limit.min(300)
         };
 
         let mut scored: Vec<(f32, PhotoRecord)> = Vec::new();
@@ -605,7 +908,7 @@ impl MobileLibrary {
         }
 
         let total_in_scope = scored.len();
-        let has_more = params.offset + limit < total_in_scope;
+        let has_more = params.offset.saturating_add(limit) < total_in_scope;
         let results: Vec<PhotoRecord> = scored
             .into_iter()
             .skip(params.offset)
@@ -670,8 +973,10 @@ impl MobileLibrary {
             if indices.len() < 2 {
                 continue;
             }
-            let mut photos: Vec<PhotoRecord> =
-                indices.iter().map(|&idx| rows[idx].record.clone()).collect();
+            let mut photos: Vec<PhotoRecord> = indices
+                .iter()
+                .map(|&idx| rows[idx].record.clone())
+                .collect();
             photos.sort_by(|a, b| {
                 b.rating
                     .cmp(&a.rating)
@@ -725,8 +1030,13 @@ impl MobileLibrary {
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
         if remove_files {
             for &id in ids {
-                if let Ok(Some(path)) = db.get_photo_path(id) {
-                    let _ = fs::remove_file(path);
+                if let Some((source_kind, _asset_key)) = db.get_asset_key(id)? {
+                    if source_kind != "file" {
+                        return Err("removing originals from a system photo library requires its native provider".into());
+                    }
+                }
+                if let Some(path) = db.get_photo_path(id)? {
+                    fs::remove_file(path).map_err(|e| format!("remove photo {id}: {e}"))?;
                 }
             }
         }
@@ -763,16 +1073,28 @@ impl MobileLibrary {
 
     /// Fast O(1) library status query (never loads embeddings or runs O(N^2) scans).
     pub fn status(&self) -> Result<LibraryStatus, String> {
-        let ((total_photos, total_favorites, total_people, rejected_ids, rejected_bytes), albums) = {
-            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-            (db.quick_counts()?, db.albums()?)
-        };
+        self.status_for_access(true)
+    }
 
-        let (similar_groups_count, reclaimable_duplicate_bytes) = self
-            .cached_dup_summary
-            .lock()
-            .map(|g| *g)
-            .unwrap_or((0, 0));
+    /// Settings and pack management must work even when access is denied. In
+    /// that state do not query the index or expose the last scan's filenames.
+    pub fn status_for_access(&self, can_read: bool) -> Result<LibraryStatus, String> {
+        let ((total_photos, total_favorites, total_people, rejected_ids, rejected_bytes), albums) =
+            if can_read {
+                let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+                (db.quick_counts()?, db.albums()?)
+            } else {
+                Default::default()
+            };
+
+        let (similar_groups_count, reclaimable_duplicate_bytes) = if can_read {
+            self.cached_dup_summary
+                .lock()
+                .map(|g| *g)
+                .unwrap_or_default()
+        } else {
+            (0, 0)
+        };
 
         let core_ready = self.packs.is_installed("mobile_core");
         let mut accel = self
@@ -784,14 +1106,14 @@ impl MobileLibrary {
                 run_startup_self_check(runner.as_ref(), "auto", core_ready)
             });
         accel.runtime_mode_zh = if core_ready {
-            "完整双语词库已就绪 · 离线运行中".to_string()
+            "中文分词资源已就绪 · 当前使用轻量图文特征".to_string()
         } else {
-            "轻量离线引擎运行中（可下载核心词库增强搜图）".to_string()
+            "本地轻量检索已就绪 · 真实语义模型尚未接入".to_string()
         };
         accel.runtime_mode_en = if core_ready {
-            "Full bilingual search ready · Offline".to_string()
+            "Tokenizer installed · lightweight image-text features active".to_string()
         } else {
-            "Lightweight offline engine active".to_string()
+            "Local lightweight search ready · semantic model not integrated".to_string()
         };
 
         Ok(LibraryStatus {
@@ -810,7 +1132,11 @@ impl MobileLibrary {
             accel,
             device: self.device_state(),
             packs: self.mobile_packs(),
-            scan_progress: self.scan_progress(),
+            scan_progress: if can_read {
+                self.scan_progress()
+            } else {
+                ScanProgress::default()
+            },
         })
     }
 }
@@ -897,12 +1223,17 @@ fn matches_orientation(orient: &str, w: u32, h: u32) -> bool {
 }
 
 fn infer_query_color_hint(q: &str) -> Option<&'static str> {
-    if ["红", "赤", "朱", "red", "crimson"].iter().any(|k| q.contains(k)) {
-        return Some("#d64545");
-    }
-    if ["橙", "橘", "暖色", "日落", "夕阳", "黄昏", "sunset", "orange", "amber"]
+    if ["红", "赤", "朱", "red", "crimson"]
         .iter()
         .any(|k| q.contains(k))
+    {
+        return Some("#d64545");
+    }
+    if [
+        "橙", "橘", "暖色", "日落", "夕阳", "黄昏", "sunset", "orange", "amber",
+    ]
+    .iter()
+    .any(|k| q.contains(k))
     {
         return Some("#e07a3f");
     }
@@ -927,7 +1258,10 @@ fn infer_query_color_hint(q: &str) -> Option<&'static str> {
     if ["紫", "purple", "violet"].iter().any(|k| q.contains(k)) {
         return Some("#7c56c8");
     }
-    if ["粉", "樱花", "pink", "sakura"].iter().any(|k| q.contains(k)) {
+    if ["粉", "樱花", "pink", "sakura"]
+        .iter()
+        .any(|k| q.contains(k))
+    {
         return Some("#d46b9a");
     }
     if ["白", "雪", "white", "snow"].iter().any(|k| q.contains(k)) {
@@ -943,7 +1277,10 @@ fn infer_query_color_hint(q: &str) -> Option<&'static str> {
 }
 
 fn infer_query_orientation_hint(q: &str) -> Option<&'static str> {
-    if ["横图", "横屏", "风景", "landscape"].iter().any(|k| q.contains(k)) {
+    if ["横图", "横屏", "风景", "landscape"]
+        .iter()
+        .any(|k| q.contains(k))
+    {
         return Some("landscape");
     }
     if ["竖图", "竖屏", "portrait"].iter().any(|k| q.contains(k)) {

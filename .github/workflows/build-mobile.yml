@@ -7,6 +7,7 @@ on:
       - "mobile/**"
       - "scripts/export_mobile_models.py"
       - "scripts/patch_android_project.py"
+      - "scripts/build_mobile_apk.ps1"
       - "tests/test_mobile_port.py"
       - ".github/workflows/build-mobile.yml"
   pull_request:
@@ -14,16 +15,17 @@ on:
       - "mobile/**"
       - "scripts/export_mobile_models.py"
       - "scripts/patch_android_project.py"
+      - "scripts/build_mobile_apk.ps1"
       - "tests/test_mobile_port.py"
       - ".github/workflows/build-mobile.yml"
   workflow_dispatch:
     inputs:
       version:
-        description: "Mobile release version tag (e.g. mobile-v1.6.0-beta.3)"
+        description: "Mobile tag matching the version in mobile/src-tauri/tauri.conf.json"
         required: true
-        default: "mobile-v1.6.0-beta.3"
+        default: "mobile-v1.6.0-beta.4"
       publish_release:
-        description: "Create/update a GitHub Pre-release with the signed Android APK"
+        description: "Create a new GitHub Pre-release with the signed Android APK"
         type: boolean
         required: false
         default: true
@@ -88,7 +90,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -101,13 +103,13 @@ jobs:
       - name: Resolve version & Android SDK/NDK environment
         id: meta
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.version }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="mobile-v1.6.0-beta.3"
+          TAG="mobile-v$(node -p 'require("./mobile/src-tauri/tauri.conf.json").version')"
+          if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "$TAG" ]]; then
+            echo "Expected tag $TAG for this checkout."
+            exit 1
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -122,7 +124,7 @@ jobs:
           echo "Using SDK=${SDK_ROOT}, NDK=${NDK_ROOT}, TAG=${TAG}"
       - name: Install Tauri CLI v2 in mobile/
         working-directory: mobile
-        run: npm install
+        run: npm ci
       - name: Initialize Tauri Android project & inject gallery permissions
         shell: bash
         run: |
@@ -154,7 +156,7 @@ jobs:
           ALIGNED_APK="mobile-dist/android-apk/aligned.apk"
           OUT_APK="mobile-dist/android-apk/Aperdex-${{ steps.meta.outputs.tag }}-android-arm64.apk"
 
-          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/zipalign" -f -P 16 4 "$RAW_APK" "$ALIGNED_APK"
 
           KEYSTORE_PATH="$RUNNER_TEMP/aperdex-android.jks"
           if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
@@ -180,9 +182,11 @@ jobs:
             --ks-pass "pass:$KS_PASS" \
             --ks-key-alias "$KEY_ALIAS" \
             --key-pass "pass:$KEY_PASS" \
+            --v4-signing-enabled false \
             --out "$OUT_APK" \
             "$ALIGNED_APK"
           "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$OUT_APK"
           rm -f "$ALIGNED_APK" "$KEYSTORE_PATH"
           ls -lh "$OUT_APK"
       - uses: actions/upload-artifact@v4
@@ -228,51 +232,39 @@ jobs:
           name: aperdex-core-android-arm64
           path: native-lib
       - name: Package native core archive & SHA256SUMS
-        id: rel
+        env:
+          TAG: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.version }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           tar -czf "release-assets/aperdex-core-${TAG}-android-arm64.tar.gz" -C native-lib .
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets
-      - name: Create or update GitHub Pre-release
+      - name: Create GitHub Pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ steps.rel.outputs.tag }}"
-          python3 - <<'PY'
-          from pathlib import Path
-          notes = """## Aperdex Mobile (Android 预览版)
-
-          基于零 Python 的原生 Rust 核心引擎与手机端暗房界面打造，全离线运行在安卓手机本地，照片不会上传到任何服务器。
-
-          ### 主要功能
-          - **离线搜图与按色找图**：支持关键词检索、无文字干扰色卡筛选、构图方向与月份筛选
-          - **全屏看图与选片**：左右滑动切图、底部 5 色主色圆点一键找同色照片、相机与镜头参数查看、1–5 星标与废片标记
-          - **相似连拍清理**：自动聚合连拍并标出「最清晰」推荐保留的一张，估算可释放空间，一键清理多余连拍与废片
-          - **硬件加速自检与省电温控**：开机 1 秒自检硬件加速并自动回退，支持仅充电息屏整理与过热自动暂停
-
-          ### 安装说明
-          1. 在安卓手机（64 位 ARM64，Android 10 及以上）下载本页的 `Aperdex-*-android-arm64.apk` 直接安装。
-          2. 首次打开时允许相册读取权限，点击「扫描本机相册」即可开始离线整理。
-          """
-          Path("release-notes.md").write_text("\n".join(line.removeprefix("          ") for line in notes.splitlines()).strip() + "\n", encoding="utf-8")
-          PY
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --notes-file release-notes.md --prerelease
-          else
-            gh release create "$TAG" release-assets/* \
-              --title "Aperdex Mobile $TAG (Android Preview)" \
-              --notes-file release-notes.md \
-              --prerelease
+          if git ls-remote --exit-code origin "refs/tags/$TAG"; then
+            echo "Tag $TAG already exists. Use a new version for a new build."
+            exit 1
           fi
+          cat > release-notes.md <<'NOTES'
+          ## Aperdex Mobile · Android 预览版
+
+          在 Android 10 及以上的 ARM64 设备上安装本页 APK，点击「选择照片」授权后，保持应用打开以完成本机索引。Android 14 及以上支持只授权部分照片。
+
+          - 浅色双列图库支持搜索、按颜色和日期筛选、查看大图、收藏与评分。
+          - 清理只移除本地索引和缩略图，系统相册原件会保留，重新扫描可再次收录。
+          - 照片和索引保留在设备上。检查更新和主动下载资源需要联网。
+          - 本版使用轻量检索，暂不支持完整语义模型、自动人脸识别和系统后台建库。
+
+          如果旧预览版与此包的签名不同，Android 会阻止覆盖安装。卸载会清除应用内索引、收藏和评分，请先确认可以接受数据丢失。
+          NOTES
+          gh release create "$TAG" release-assets/* \
+            --target "$GITHUB_SHA" \
+            --title "Aperdex Mobile $TAG (Android Preview)" \
+            --notes-file release-notes.md \
+            --prerelease

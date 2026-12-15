@@ -4,7 +4,9 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::color::{parse_palette, ColorSwatch};
-use crate::types::{AlbumCount, ExifMeta, PersonSummary, PhotoRecord, TimelineMonth, EMBED_DIM};
+use crate::types::{
+    AlbumCount, ExifMeta, PersonSummary, PhotoAsset, PhotoRecord, TimelineMonth, EMBED_DIM,
+};
 
 pub struct StoredPhotoRow {
     pub record: PhotoRecord,
@@ -52,6 +54,10 @@ impl MobileDb {
                     embedding BLOB NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_photos_taken ON photos(taken_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_photos_browse ON photos(
+                    CASE WHEN taken_at <> '' THEN taken_at ELSE '0000' END DESC,
+                    mtime_ns DESC, id DESC
+                );
                 CREATE INDEX IF NOT EXISTS idx_photos_album ON photos(album_name);
 
                 CREATE TABLE IF NOT EXISTS photo_colors (
@@ -107,7 +113,40 @@ impl MobileDb {
                     reason TEXT NOT NULL DEFAULT ''
                 );",
             )
-            .map_err(|e| format!("init schema: {e}"))
+            .map_err(|e| format!("init schema: {e}"))?;
+
+        // A legacy path is retained for desktop/test photos. New platform-library
+        // assets are identified by a stable provider key, never by an OS path.
+        for (column, declaration) in [
+            ("source_kind", "TEXT NOT NULL DEFAULT 'file'"),
+            ("asset_key", "TEXT NOT NULL DEFAULT ''"),
+            ("content_revision", "TEXT NOT NULL DEFAULT ''"),
+        ] {
+            let present: bool = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM pragma_table_info('photos') WHERE name=?1",
+                    params![column],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("inspect {column} migration: {e}"))?;
+            if !present {
+                self.conn
+                    .execute_batch(&format!(
+                        "ALTER TABLE photos ADD COLUMN {column} {declaration}"
+                    ))
+                    .map_err(|e| format!("add {column} migration: {e}"))?;
+            }
+        }
+        self.conn
+            .execute_batch(
+                "UPDATE photos SET asset_key=path WHERE asset_key='';
+             UPDATE photos SET content_revision=CAST(mtime_ns AS TEXT) WHERE content_revision='';
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_source_asset
+                ON photos(source_kind, asset_key)
+                WHERE asset_key <> '';",
+            )
+            .map_err(|e| format!("migrate asset identity: {e}"))
     }
 
     pub fn existing_photo_mtime(&self, path: &str) -> Result<Option<(i64, i64)>, String> {
@@ -135,7 +174,11 @@ impl MobileDb {
                 .map_err(|e| format!("prepare cursor photos: {e}"))?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
                 })
                 .map_err(|e| format!("query cursor photos: {e}"))?;
             for row in rows.flatten() {
@@ -228,7 +271,13 @@ impl MobileDb {
                 rej_bytes += row.1;
             }
         }
-        Ok((total_photos, total_favorites, total_people, rej_ids, rej_bytes))
+        Ok((
+            total_photos,
+            total_favorites,
+            total_people,
+            rej_ids,
+            rej_bytes,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -251,8 +300,8 @@ impl MobileDb {
         let blob = encode_f32_blob(embedding);
         self.conn
             .execute(
-                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, source_kind, asset_key, content_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'file', ?12, ?13)
                  ON CONFLICT(path) DO UPDATE SET
                    album_name = excluded.album_name,
                    filename = excluded.filename,
@@ -263,7 +312,10 @@ impl MobileDb {
                    height = excluded.height,
                    taken_at = excluded.taken_at,
                    sharpness = excluded.sharpness,
-                   embedding = excluded.embedding",
+                   embedding = excluded.embedding,
+                   source_kind = excluded.source_kind,
+                   asset_key = excluded.asset_key,
+                   content_revision = excluded.content_revision",
                 params![
                     path,
                     album_name,
@@ -275,16 +327,20 @@ impl MobileDb {
                     height as i64,
                     taken_at,
                     sharpness as f64,
-                    blob
+                    blob,
+                    path,
+                    mtime_ns.to_string()
                 ],
             )
             .map_err(|e| format!("upsert photo: {e}"))?;
 
         let photo_id: i64 = self
             .conn
-            .query_row("SELECT id FROM photos WHERE path = ?1", params![path], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT id FROM photos WHERE path = ?1",
+                params![path],
+                |r| r.get(0),
+            )
             .map_err(|e| format!("fetch photo id: {e}"))?;
 
         self.conn
@@ -319,41 +375,191 @@ impl MobileDb {
         Ok(photo_id)
     }
 
-    pub fn load_all_photos(&self) -> Result<Vec<StoredPhotoRow>, String> {
-        let mut tags_map: HashMap<i64, Vec<String>> = HashMap::new();
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT photo_id, tag FROM photo_tags ORDER BY tag ASC")
-                .map_err(|e| format!("prepare tags: {e}"))?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| format!("query tags: {e}"))?;
-            for row in rows.flatten() {
-                tags_map.entry(row.0).or_default().push(row.1);
-            }
-        }
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_asset(
+        &self,
+        source_kind: &str,
+        asset: &PhotoAsset,
+        width: u32,
+        height: u32,
+        taken_at: &str,
+        sharpness: f32,
+        embedding: &[f32; EMBED_DIM],
+        palette_json: &str,
+        exif: &ExifMeta,
+    ) -> Result<i64, String> {
+        let blob = encode_f32_blob(embedding);
+        let content_revision = if asset.content_revision.is_empty() {
+            asset.modified_at_ns.to_string()
+        } else {
+            asset.content_revision.clone()
+        };
+        self.conn.execute(
+            "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, source_kind, asset_key, content_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(source_kind, asset_key) WHERE asset_key <> '' DO UPDATE SET
+               path=excluded.path, album_name=excluded.album_name, filename=excluded.filename,
+               ext=excluded.ext, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
+               width=excluded.width, height=excluded.height, taken_at=excluded.taken_at,
+               sharpness=excluded.sharpness, embedding=excluded.embedding,
+               content_revision=excluded.content_revision",
+            params![
+                format!("asset://{source_kind}/{}", asset.asset_key), asset.album_name, asset.display_name,
+                asset.ext, asset.modified_at_ns, asset.size_bytes, width as i64, height as i64,
+                taken_at, sharpness as f64, blob, source_kind, asset.asset_key, content_revision
+            ],
+        ).map_err(|e| format!("upsert library asset: {e}"))?;
 
+        let photo_id: i64 = self
+            .conn
+            .query_row(
+                "SELECT id FROM photos WHERE source_kind=?1 AND asset_key=?2",
+                params![source_kind, asset.asset_key],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("fetch asset id: {e}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO photo_colors (photo_id, palette_json) VALUES (?1, ?2)
+             ON CONFLICT(photo_id) DO UPDATE SET palette_json=excluded.palette_json",
+                params![photo_id, palette_json],
+            )
+            .map_err(|e| format!("upsert asset color: {e}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO photo_exif (photo_id, camera, lens, exposure, lat, lon)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(photo_id) DO UPDATE SET camera=excluded.camera, lens=excluded.lens,
+               exposure=excluded.exposure, lat=excluded.lat, lon=excluded.lon",
+                params![
+                    photo_id,
+                    exif.camera,
+                    exif.lens,
+                    exif.exposure,
+                    exif.lat,
+                    exif.lon
+                ],
+            )
+            .map_err(|e| format!("upsert asset exif: {e}"))?;
+        Ok(photo_id)
+    }
+
+    pub fn asset_revision(
+        &self,
+        source_kind: &str,
+        asset_key: &str,
+    ) -> Result<Option<(i64, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, content_revision FROM photos WHERE source_kind=?1 AND asset_key=?2",
+                params![source_kind, asset_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("read asset revision: {e}"))
+    }
+
+    pub fn get_asset_key(&self, photo_id: i64) -> Result<Option<(String, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT source_kind, asset_key FROM photos WHERE id=?1",
+                params![photo_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("get photo asset identity: {e}"))
+    }
+
+    /// Remove indexed assets absent from a completed provider snapshot and return
+    /// their IDs so the caller can remove cached thumbnails too.
+    pub fn prune_missing_assets(
+        &self,
+        source_kind: &str,
+        seen_asset_keys: &HashSet<String>,
+    ) -> Result<Vec<i64>, String> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare("SELECT id, asset_key FROM photos WHERE source_kind=?1 AND asset_key<>''")
+            .map_err(|e| format!("prepare source reconciliation: {e}"))?;
+        let rows = stmt
+            .query_map(params![source_kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("query source reconciliation: {e}"))?;
+        let mut missing = Vec::new();
+        for row in rows {
+            let (id, key) = row.map_err(|e| format!("read source reconciliation row: {e}"))?;
+            if !seen_asset_keys.contains(&key) {
+                missing.push(id);
+            }
+        }
+        drop(stmt);
+        for id in &missing {
+            self.conn
+                .execute("DELETE FROM photos WHERE id=?1", params![id])
+                .map_err(|e| format!("prune missing asset {id}: {e}"))?;
+        }
+        Ok(missing)
+    }
+
+    pub fn load_all_photos(&self) -> Result<Vec<StoredPhotoRow>, String> {
+        self.load_rows(true, -1, 0)
+    }
+
+    pub fn search_candidates(&self) -> Result<Vec<StoredPhotoRow>, String> {
+        self.load_rows(false, -1, 0)
+    }
+
+    /// Fetch only the visible page for the unfiltered gallery. The database
+    /// mutex held by the caller keeps the count and page in the same scan state.
+    pub fn browse_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<PhotoRecord>), String> {
+        let total = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get::<_, usize>(0))
+            .map_err(|e| format!("count gallery: {e}"))?;
+        if offset >= total {
+            return Ok((total, Vec::new()));
+        }
+        let rows = self.load_rows(false, limit.min(total) as i64, offset as i64)?;
+        Ok((total, rows.into_iter().map(|row| row.record).collect()))
+    }
+
+    fn load_rows(
+        &self,
+        with_features: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<StoredPhotoRow>, String> {
+        // Only similarity grouping needs the image feature vectors. Resolve tags
+        // by photo ID so a page of 120 never loads tags for the entire library.
+        let features = if with_features { "p.embedding" } else { "X''" };
+        let sql = format!(
                 "SELECT p.id, p.path, p.album_name, p.filename, p.ext, p.mtime_ns, p.size_bytes,
-                        p.width, p.height, p.taken_at, p.sharpness, p.embedding,
+                        p.width, p.height, p.taken_at, p.sharpness, {features},
                         COALESCE(pc.palette_json, '[]'),
                         COALESCE(pe.camera, ''), COALESCE(pe.lens, ''), COALESCE(pe.exposure, ''),
                         COALESCE(cu.rating, 0), COALESCE(cu.rejected, 0),
-                        CASE WHEN fav.photo_id IS NOT NULL THEN 1 ELSE 0 END
+                        CASE WHEN fav.photo_id IS NOT NULL THEN 1 ELSE 0 END,
+                        (SELECT json_group_array(tag) FROM
+                         (SELECT tag FROM photo_tags WHERE photo_id=p.id ORDER BY tag))
                  FROM photos p
                  LEFT JOIN photo_colors pc ON pc.photo_id = p.id
                  LEFT JOIN photo_exif pe ON pe.photo_id = p.id
                  LEFT JOIN photo_cull cu ON cu.photo_id = p.id
                  LEFT JOIN photo_favorites fav ON fav.photo_id = p.id
-                 ORDER BY CASE WHEN p.taken_at <> '' THEN p.taken_at ELSE '0000' END DESC, p.mtime_ns DESC, p.id DESC",
-            )
-            .map_err(|e| format!("prepare load_all_photos: {e}"))?;
+                 ORDER BY CASE WHEN p.taken_at <> '' THEN p.taken_at ELSE '0000' END DESC, p.mtime_ns DESC, p.id DESC
+                 LIMIT ?1 OFFSET ?2");
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|e| format!("prepare photo rows: {e}"))?;
 
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![limit, offset], |r| {
                 let id: i64 = r.get(0)?;
                 let blob: Vec<u8> = r.get(11)?;
                 let palette_raw: String = r.get(12)?;
@@ -378,7 +584,7 @@ impl MobileDb {
                     rejected: r.get::<_, i64>(17)? != 0,
                     is_favorite: r.get::<_, i64>(18)? != 0,
                     palette,
-                    tags: tags_map.remove(&id).unwrap_or_default(),
+                    tags: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
                     match_pct: None,
                 };
                 Ok(StoredPhotoRow {

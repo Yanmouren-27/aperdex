@@ -1,5 +1,5 @@
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
+use std::io::Cursor;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
@@ -24,20 +24,24 @@ pub struct DecodedImage {
 
 /// Extract camera, lens, exposure, timestamp, GPS, and EXIF orientation tag (`1..=8`).
 pub fn read_exif_and_orientation(path: &Path) -> (ExifMeta, u32) {
-    let mut meta = ExifMeta::default();
-    let mut orientation = 1u32;
-
-    let Ok(file) = File::open(path) else {
-        return (meta, orientation);
+    let Ok(bytes) = fs::read(path) else {
+        return (ExifMeta::default(), 1);
     };
-    let mut reader = BufReader::new(file);
-    let Ok(exif_data) = Reader::new().read_from_container(&mut reader) else {
+    let (meta, orientation) = read_exif_and_orientation_from_bytes(&bytes);
+    (meta, orientation.unwrap_or(1))
+}
+
+pub fn read_exif_and_orientation_from_bytes(bytes: &[u8]) -> (ExifMeta, Option<u32>) {
+    let mut meta = ExifMeta::default();
+    let mut orientation = None;
+    let mut cursor = Cursor::new(bytes);
+    let Ok(exif_data) = Reader::new().read_from_container(&mut cursor) else {
         return (meta, orientation);
     };
 
     if let Some(f) = exif_data.get_field(Tag::Orientation, In::PRIMARY) {
         if let Some(v) = f.value.get_uint(0) {
-            orientation = v;
+            orientation = Some(v);
         }
     }
 
@@ -200,14 +204,48 @@ pub fn decode_photo(path: &Path) -> Result<DecodedImage, String> {
         return Err(format!("file too large ({} MB)", file_len / (1024 * 1024)));
     }
 
-    let (exif, orientation) =
-        catch_unwind(AssertUnwindSafe(|| read_exif_and_orientation(path))).unwrap_or_default();
+    let bytes = fs::read(path).map_err(|e| format!("read image: {e}"))?;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("photo");
+    decode_photo_bytes(name, &bytes)
+}
+
+/// Decode a photo-library asset already read by its platform provider.
+/// This keeps the indexing pipeline independent from filesystem paths and content URIs.
+pub fn decode_photo_bytes(name: &str, bytes: &[u8]) -> Result<DecodedImage, String> {
+    decode_photo_bytes_with_orientation(name, bytes, 1)
+}
+
+pub fn decode_photo_bytes_with_orientation(
+    name: &str,
+    bytes: &[u8],
+    fallback_orientation: u32,
+) -> Result<DecodedImage, String> {
+    if bytes.is_empty() {
+        return Err("empty file".to_string());
+    }
+    if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+        return Err(format!(
+            "file too large ({} MB)",
+            bytes.len() / (1024 * 1024)
+        ));
+    }
+
+    let (exif, embedded_orientation) = catch_unwind(AssertUnwindSafe(|| {
+        read_exif_and_orientation_from_bytes(bytes)
+    }))
+    .unwrap_or_default();
+    let orientation = embedded_orientation
+        .or_else(|| {
+            (2..=8)
+                .contains(&fallback_orientation)
+                .then_some(fallback_orientation)
+        })
+        .unwrap_or(1);
 
     let decoded = catch_unwind(AssertUnwindSafe(|| -> Result<DynamicImage, String> {
-        let mut reader = ImageReader::open(path)
-            .map_err(|e| format!("open image: {e}"))?
+        let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
-            .map_err(|e| format!("guess format: {e}"))?;
+            .map_err(|e| format!("guess format for {name}: {e}"))?;
         let mut limits = Limits::default();
         limits.max_image_width = Some(16384);
         limits.max_image_height = Some(16384);

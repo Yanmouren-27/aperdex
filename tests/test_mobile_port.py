@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 
 from scripts.export_mobile_models import (
@@ -113,6 +114,21 @@ def test_mobile_ui_has_zero_banned_jargon_and_required_tabs() -> None:
     assert "aperdex://scan-progress" in js and "aperdex://scan-complete" in js
 
 
+def test_mobile_release_versions_match() -> None:
+    tauri = MOBILE_DIR / "src-tauri"
+    conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
+    version = conf["version"]
+    workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
+    shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
+    assert workspace["workspace"]["package"]["version"] == version
+    assert shell["package"]["version"] == version
+    for filename in ("package.json", "package-lock.json"):
+        assert json.loads((MOBILE_DIR / filename).read_text(encoding="utf-8"))["version"] == version
+    assert conf["bundle"]["android"]["versionCode"] > 1_006_000  # beta.3
+    workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
+    assert f'default: "mobile-v{version}"' in workflow
+
+
 def test_tauri_mobile_shell_config_and_permissions_exist() -> None:
     tauri_dir = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri_dir / "tauri.conf.json").read_text(encoding="utf-8"))
@@ -133,7 +149,7 @@ def test_tauri_mobile_shell_config_and_permissions_exist() -> None:
     assert (tauri_dir / "icons" / "icon.png").is_file()
 
 
-def test_patch_android_project_injects_permissions_and_runtime_prompt(tmp_path: Path) -> None:
+def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path: Path) -> None:
     from scripts.patch_android_project import patch_android_project
 
     manifest_dir = tmp_path / "app" / "src" / "main"
@@ -155,13 +171,34 @@ def test_patch_android_project_injects_permissions_and_runtime_prompt(tmp_path: 
 
     res = patch_android_project(tmp_path)
     assert res["manifest_patched"] is True
-    assert res["activity_patched"] is True
+    assert res["gallery_installed"] is True
 
     updated_xml = manifest.read_text(encoding="utf-8")
     assert "android.permission.READ_MEDIA_IMAGES" in updated_xml
-    assert 'android:requestLegacyExternalStorage="true"' in updated_xml
+    assert "READ_MEDIA_VISUAL_USER_SELECTED" in updated_xml
+    assert "android:requestLegacyExternalStorage" not in updated_xml
+    assert 'android:maxSdkVersion="32"' in updated_xml
+    assert "ACCESS_MEDIA_LOCATION" not in updated_xml
+    assert 'android:allowBackup="false"' in updated_xml
+    assert (manifest_dir / "res" / "drawable-nodpi" / "aperdex_launcher.png").is_file()
 
     updated_kt = kt.read_text(encoding="utf-8")
-    assert "requestGalleryPermissionIfNeeded" in updated_kt
-    assert "Manifest.permission.READ_MEDIA_IMAGES" in updated_kt
+    assert "requestGalleryPermissionIfNeeded()" not in updated_kt
+    plugin = (kt_dir / "GalleryPlugin.kt").read_text(encoding="utf-8")
+    assert "requestGalleryPermissionIfNeeded" in plugin
+    assert "Manifest.permission.READ_MEDIA_IMAGES" in plugin
+    assert "Media.EXTERNAL_CONTENT_URI" in plugin
+    assert "resolver.openFileDescriptor" in plugin
+    assert not any(patch_android_project(tmp_path).values())
+    assert manifest.read_text(encoding="utf-8") == updated_xml
+
+
+def test_android_gallery_commands_reach_the_provider() -> None:
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    assert "/storage/emulated/" not in shell
+    assert "lib.index_source(&gallery" in shell
+    for command in ("gallery_access", "open_gallery_settings", "scan_device_gallery"):
+        assert f'"{command}"' in js and f"fn {command}(" in shell
+    assert "res.has_more" in js
 

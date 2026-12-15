@@ -126,6 +126,76 @@ pub struct ExifMeta {
     pub lon: Option<f64>,
 }
 
+/// A photo-library item described without assuming that it has a filesystem path.
+/// `asset_key` must be stable within the local library and include its provider namespace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoAsset {
+    pub asset_key: String,
+    pub display_name: String,
+    pub album_name: String,
+    pub ext: String,
+    pub modified_at_ns: i64,
+    /// Provider revision token, such as a media generation or asset edit version.
+    #[serde(default)]
+    pub content_revision: String,
+    pub size_bytes: i64,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    /// Orientation of the bytes returned by the provider, expressed as EXIF 1..=8.
+    #[serde(default = "default_orientation")]
+    pub orientation: u32,
+    #[serde(default)]
+    pub captured_at: Option<String>,
+    /// Metadata supplied by the photo library, used when the returned bytes omit EXIF.
+    #[serde(default)]
+    pub metadata: ExifMeta,
+}
+
+fn default_orientation() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoAssetPage {
+    pub assets: Vec<PhotoAsset>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhotoPermissionStatus {
+    NotDetermined,
+    Limited,
+    Authorized,
+    Denied,
+    Restricted,
+}
+
+/// Platform adapter for Android MediaStore and iOS Photos. Implementations own
+/// runtime authorization, stable asset IDs, snapshot pagination, native decoding,
+/// and access to native thumbnails. Each scan starts with `cursor=None` and must
+/// enumerate the complete set of assets visible under the current permission.
+pub trait PhotoSource: Send + Sync {
+    fn source_kind(&self) -> &'static str;
+    fn authorization_status(&self) -> Result<PhotoPermissionStatus, String>;
+    fn request_authorization(&self) -> Result<PhotoPermissionStatus, String>;
+    fn list_assets(&self, cursor: Option<&str>, limit: usize) -> Result<PhotoAssetPage, String>;
+    /// Return a local analysis-resolution image without fetching an unneeded original.
+    fn read_analysis_image(&self, asset_key: &str, max_edge: u32) -> Result<Vec<u8>, String>;
+    fn read_thumbnail(&self, asset_key: &str, max_edge: u32) -> Result<Vec<u8>, String>;
+    /// Fetch the full-resolution image only when the user opens it in the viewer.
+    fn read_full_image(&self, asset_key: &str) -> Result<Vec<u8>, String>;
+    fn delete_asset(&self, asset_key: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetIndexOutcome {
+    Indexed { photo_id: i64 },
+    Unchanged { photo_id: i64 },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhotoRecord {
     pub id: i64,
