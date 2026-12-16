@@ -1,0 +1,9 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="49" height="48" viewBox="0 0 49 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="button_back">
+<circle id="Ellipse 7" cx="25" cy="24" r="24" fill="white" fill-opacity="0.4"/>
+<g id="Component 1">
+<path id="Vector" d="M25 13.1667L21.75 16.4167H17.4167V20.75L14.1667 24L17.4167 27.25V31.5833H21.75L25 34.8333L28.25 31.5833H32.5833V27.25L35.8333 24L32.5833 20.75V16.4167H28.25L25 13.1667Z" stroke-width="1.08333" stroke-linejoin="round" stroke="black"/>
+<path id="Vector_2" d="M25 27.25C26.7949 27.25 28.25 25.7949 28.25 24C28.25 22.2051 26.7949 20.75 25 20.75C23.2051 20.75 21.75 22.2051 21.75 24C21.75 25.7949 23.2051 27.25 25 27.25Z" stroke-width="1.08333" stroke-linejoin="round" stroke="black"/>
+</g>
+</g>
+</svg>

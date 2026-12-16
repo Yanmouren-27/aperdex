@@ -3,74 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#f7f7f7" />
+  <meta name="theme-color" content="#f5f5f5" />
   <title>Aperdex · 移动相册</title>
   <link rel="stylesheet" href="./mobile.css" />
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- ==================== TAB 1: PHOTOS ==================== -->
-    <section id="tabPhotos" class="tab-panel active" aria-label="照片">
+    <!-- ==================== SCREEN 1: 最近 (PHOTOS) ==================== -->
+    <section id="tabPhotos" class="tab-panel active" aria-label="最近">
+      <div class="top-bleed" aria-hidden="true"></div>
+
       <header id="photosPageHeader" class="page-header photos-page-header">
-        <h1>图片</h1>
-        <button id="galleryAccessBtn" class="pill-btn gallery-access hidden" type="button">选择照片</button>
+        <h1 data-i18n="recent_title">最近</h1>
+        <div class="header-right-actions">
+          <button id="zoomLevelPill" class="glass-chip mono hidden" type="button" aria-label="切换图库列数">2 栏</button>
+          <button id="galleryAccessBtn" class="glass-chip gallery-access hidden" type="button">选择照片</button>
+        </div>
       </header>
+
       <div id="galleryNotice" class="gallery-notice hidden" role="status"></div>
-
-      <header class="top-bar">
-        <button id="openFilterBtn" class="filter-trigger" type="button" aria-label="筛选">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-            <path d="M4 6h16M7 12h10M10 18h4" stroke-linecap="round" />
-          </svg>
-          <span id="filterDot" class="badge-dot hidden"></span>
-        </button>
-      </header>
-
-      <header id="searchPageHeader" class="search-page-header">
-        <h1>搜索</h1>
-        <button id="closeSearchBtn" class="search-close-btn" type="button" aria-label="返回照片">×</button>
-      </header>
-
-      <div id="quickStrip" class="quick-strip" role="toolbar" aria-label="快捷筛选">
-        <button class="chip active" data-quick="all" type="button">全部</button>
-        <button class="chip" data-quick="fav" type="button">收藏</button>
-        <button class="chip" data-quick="rated" type="button">精选</button>
-        <button class="chip" data-quick="landscape" type="button">横图</button>
-        <button class="chip" data-quick="portrait" type="button">竖图</button>
-        <div id="activeTagsSlot" class="active-tags-slot"></div>
-      </div>
-
-      <section id="searchDiscover" class="search-discover" aria-label="搜索推荐">
-        <div class="discover-section-title">为你推荐</div>
-        <div class="search-card-row">
-          <button class="search-card" type="button" data-query="旅行">
-            <span>旅行记忆</span><span class="search-card-arrow" aria-hidden="true">↗</span>
-          </button>
-          <button class="search-card" type="button" data-query="Logo">
-            <span>Logo 灵感</span><span class="search-card-arrow" aria-hidden="true">↗</span>
-          </button>
-          <button class="search-card" type="button" data-query="截图">
-            <span>有字的截图</span><span class="search-card-arrow" aria-hidden="true">↗</span>
-          </button>
-        </div>
-        <div class="search-shortcut-row" aria-label="常用搜索">
-          <button type="button" data-query="人物" aria-label="搜索人物"></button>
-          <button type="button" data-query="风景" aria-label="搜索风景"></button>
-          <button type="button" data-query="截图" aria-label="搜索截图"></button>
-          <button type="button" data-query="收藏" aria-label="搜索收藏"></button>
-        </div>
-      </section>
-
-      <div class="search-entry-row">
-        <div class="search-pill">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="11" cy="11" r="7" />
-            <path d="M20 20l-3.5-3.5" stroke-linecap="round" />
-          </svg>
-          <input id="searchInput" type="search" autocomplete="off" placeholder="搜文件名、相册、色调或日期…" />
-          <button id="clearSearchBtn" class="icon-mini hidden" type="button" aria-label="清空搜索">×</button>
-        </div>
-      </div>
 
       <div id="scanBanner" class="scan-banner hidden" role="status" aria-live="polite">
         <div class="scan-banner-top">
@@ -85,297 +36,348 @@
         </div>
       </div>
 
-      <div id="photoMetaLine" class="meta-line">
-        <span id="photoCountText">加载中…</span>
-        <span id="searchLatencyText" class="mono"></span>
-      </div>
+      <div id="timelineFloatBadge" class="timeline-float-badge mono hidden" aria-hidden="true"></div>
+      <aside id="timelineRail" class="timeline-rail hidden" aria-label="时间线"></aside>
 
-      <div id="photoGrid" class="photo-grid" role="list"></div>
-      <button id="loadMorePhotos" class="pill-btn more-photos hidden" type="button">加载更多</button>
+      <div id="photoGrid" class="photo-grid zoom-2" data-zoom="2" role="list"></div>
+      <button id="loadMorePhotos" class="glass-chip more-photos hidden" type="button">加载更多</button>
+
       <div id="photoEmpty" class="empty-state hidden">
-        <p id="photoEmptyTitle" class="empty-title">没有符合条件的照片</p>
+        <p id="photoEmptyTitle" class="empty-title">还没有导入手机照片</p>
         <p id="photoEmptySub" class="empty-sub"></p>
         <div class="empty-actions">
-          <button id="scanGalleryBtn" class="btn-amber" type="button">扫描本机相册</button>
-          <button id="resetFiltersBtn" class="btn-outline" type="button">清除筛选</button>
+          <button id="scanGalleryBtn" class="btn-dark" type="button">扫描本机相册</button>
+          <button id="resetFiltersBtn" class="btn-outline hidden" type="button">清除筛选</button>
         </div>
       </div>
     </section>
 
-    <!-- ==================== TAB 2: PEOPLE ==================== -->
+    <!-- ==================== SCREEN 5: 人物 (PEOPLE ORBIT CANVAS) ==================== -->
     <section id="tabPeople" class="tab-panel" aria-label="人物">
+      <div class="top-bleed" aria-hidden="true"></div>
       <header class="page-header">
-        <div>
-          <h1 data-i18n="people_title">人物</h1>
-          <p id="peopleSubtitle" class="sub-line">本地自动归类</p>
-        </div>
+        <h1 data-i18n="people_title">人物</h1>
+        <span id="peopleSubtitle" class="header-sub mono"></span>
       </header>
-      <div id="peopleGrid" class="people-grid"></div>
-      <div id="peopleEmpty" class="empty-state hidden">
-        <p class="empty-title">暂未识别到人物分组</p>
-        <p class="empty-sub">当前版本尚未提供自动人脸识别。</p>
+
+      <div id="peopleOrbitCanvas" class="people-orbit-canvas" aria-label="人物关系轨道画布">
+        <svg class="orbit-rings" viewBox="0 0 492 540" fill="none" aria-hidden="true">
+          <circle cx="246" cy="270" r="88" />
+          <circle cx="246" cy="270" r="168" />
+          <circle cx="246" cy="270" r="244" />
+        </svg>
+        <div id="peopleOrbitNodes" class="orbit-nodes"></div>
+      </div>
+
+      <div id="peopleEmpty" class="people-empty-note hidden">
+        <p data-i18n="people_empty_hint">暂未识别到人物分组</p>
       </div>
     </section>
 
-    <!-- ==================== TAB 3: CLEANUP ==================== -->
-    <section id="tabCleanup" class="tab-panel" aria-label="清理">
-      <header class="page-header">
-        <div>
-          <h1 data-i18n="cleanup_title">清理</h1>
-          <p class="sub-line" data-i18n="cleanup_sub">连拍择优与废片整理</p>
-        </div>
+    <!-- ==================== SCREEN 6: 整理 (ARCHIVE & CLEANUP) ==================== -->
+    <section id="tabCleanup" class="tab-panel" aria-label="整理">
+      <div class="top-bleed" aria-hidden="true"></div>
+      <header class="page-header organize-header">
+        <h1 data-i18n="organize_title">整理</h1>
+        <button id="openSettingsBtn" class="figma-circle-btn" type="button" aria-label="设置">
+          <img class="figma-btn-img" src="./assets/btn-settings.svg" width="49" height="48" alt="" />
+        </button>
       </header>
 
-      <div class="reclaim-hero">
-        <div class="reclaim-label" data-i18n="reclaim_label">已标记的废片</div>
-        <div id="reclaimTotalVal" class="reclaim-val mono">0 张</div>
-        <p class="card-sub" data-i18n="cleanup_note">仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。</p>
-        <div class="reclaim-actions">
-          <button id="purgeRejectedBtn" class="btn-amber" type="button" disabled>从索引移除废片</button>
-        </div>
-      </div>
+      <div id="archiveGrid" class="archive-grid" role="list" aria-label="归档整理集"></div>
 
-      <div class="section-head">
-        <h2 data-i18n="burst_title">相似连拍</h2>
-        <span id="similarCountBadge" class="count-pill mono">0 组</span>
-      </div>
-      <div id="similarList" class="similar-list"></div>
-      <div id="similarEmpty" class="empty-card hidden">
-        <p>尚未发现相似连拍</p>
-      </div>
+      <!-- Optional expandable cleanup drawer for rejected / burst shots -->
+      <section id="cleanupDrawer" class="cleanup-drawer hidden" aria-label="清理废片与相似连拍">
+        <div class="drawer-head">
+          <h2 id="cleanupDrawerTitle">清理</h2>
+          <button id="closeCleanupDrawerBtn" class="glass-chip sm" type="button">收起</button>
+        </div>
+
+        <div class="reclaim-hero">
+          <div class="reclaim-label" data-i18n="reclaim_label">已标记的废片</div>
+          <div id="reclaimTotalVal" class="reclaim-val mono">0 张</div>
+          <p class="card-sub" data-i18n="cleanup_note">仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。</p>
+          <div class="reclaim-actions">
+            <button id="purgeRejectedBtn" class="btn-dark" type="button" disabled>从索引移除废片</button>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h3 data-i18n="burst_title">相似连拍</h3>
+          <span id="similarCountBadge" class="count-pill mono">0 组</span>
+        </div>
+        <div id="similarList" class="similar-list"></div>
+        <div id="similarEmpty" class="empty-card hidden">
+          <p>尚未发现相似连拍</p>
+        </div>
+      </section>
     </section>
 
-    <!-- ==================== TAB 4: SETTINGS ==================== -->
-    <section id="tabSettings" class="tab-panel" aria-label="设置">
-      <header class="page-header">
-        <div>
-          <h1 data-i18n="settings_title">设置</h1>
-          <p id="versionLine" class="sub-line mono">Aperdex Mobile</p>
-        </div>
-        <div class="header-tools">
-          <button id="langToggleBtn" class="pill-btn" type="button">EN</button>
-          <button id="themeToggleBtn" class="pill-btn" type="button" aria-label="切换浅色与暗房模式">浅色</button>
-        </div>
-      </header>
-
-      <article id="gallerySettings" class="studio-card hidden">
-        <div class="card-row">
-          <div class="card-title">本机相册</div>
-          <button id="manageGalleryBtn" class="btn-outline sm" type="button">管理权限</button>
-        </div>
-        <p id="gallerySettingsText" class="card-sub"></p>
-        <button id="systemSettingsBtn" class="pill-btn" type="button">打开系统设置</button>
-      </article>
-
-      <!-- Hardware accelerator 1s self-check + engine switcher -->
-      <article class="studio-card">
-        <div class="card-row">
-          <div>
-            <div class="card-kicker" data-i18n="accel_title">当前加速引擎</div>
-            <div id="accelEngineName" class="engine-headline">检测中…</div>
-          </div>
-          <span id="accelDot" class="status-pill ok">就绪</span>
-        </div>
-        <div id="accelRuntimeMode" class="card-sub">正在检测本机硬件…</div>
-        <div id="accelArchLine" class="card-sub mono"></div>
-        <div class="engine-switch-wrap">
-          <div id="accelBackendSeg" class="seg-group wrap"></div>
-        </div>
-        <div class="card-footer-row">
-          <span id="accelLatency" class="mono muted">自检耗时 —</span>
-          <div class="header-tools">
-            <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
-            <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
-          </div>
-        </div>
-        <div id="settingsScanStats" class="scan-stats-box hidden">
-          <div id="settingsScanLine" class="card-sub mono"></div>
-          <div id="settingsScanFile" class="scan-file mono"></div>
-          <div id="settingsScanBarWrap" class="pack-progress-track hidden">
-            <div id="settingsScanBar" class="pack-progress-fill" style="width: 0%"></div>
-          </div>
-        </div>
-      </article>
-
-      <!-- App version & update card -->
-      <article class="studio-card">
-        <div class="card-row">
-          <div>
-            <div class="card-title" data-i18n="update_title">应用版本与更新</div>
-            <div id="updateStatusText" class="card-sub">点击检查是否有新版安装包</div>
-          </div>
-          <button id="checkUpdateBtn" class="btn-outline sm" type="button">检查更新</button>
-        </div>
-        <div id="updateActionRow" class="card-footer-row hidden">
-          <span id="updateVersionMeta" class="mono muted"></span>
-          <a id="downloadApkLink" class="btn-amber sm" href="#" target="_blank" rel="noopener">下载新版</a>
-        </div>
-      </article>
-
-      <!-- Battery & Thermal scheduler -->
-      <article class="studio-card">
-        <div class="card-title" data-i18n="power_title">省电与温控整理</div>
-        <label class="toggle-row">
-          <span>仅在充电息屏时后台补全索引</span>
-          <input id="chargingOnlyToggle" type="checkbox" checked />
-        </label>
-        <div class="sim-row">
-          <span class="sim-label">设备状态</span>
-          <div class="seg-group" id="thermalSeg">
-            <button type="button" class="seg-btn active" data-thermal="nominal">正常</button>
-            <button type="button" class="seg-btn" data-thermal="fair">微热降速</button>
-            <button type="button" class="seg-btn" data-thermal="serious">过热暂停</button>
-          </div>
-        </div>
-        <div id="throttleSummary" class="card-sub">当前策略：全速整理</div>
-      </article>
-
-      <!-- Slim mobile packs -->
-      <div class="section-head">
-        <h2 data-i18n="packs_title">离线能力包</h2>
-        <span class="muted" data-i18n="packs_caption">索引保存在本机 · 更新与资源下载需联网</span>
-      </div>
-      <div id="packsList" class="packs-list"></div>
-    </section>
-
-    <!-- ==================== BOTTOM NAVIGATION ==================== -->
-    <nav class="bottom-nav" aria-label="主导航">
-      <div class="nav-rail">
-      <button class="nav-btn active" data-tab="tabPhotos" type="button">
-        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-          <rect x="3" y="4" width="18" height="16" rx="2.5" />
-          <circle cx="8.5" cy="9.5" r="1.5" />
-          <path d="M21 15l-4.5-4.5L7 20" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <span data-i18n="nav_photos">照片</span>
-      </button>
-      <button class="nav-btn" data-tab="tabPeople" type="button">
-        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-          <circle cx="9" cy="8.5" r="3.2" />
-          <path d="M3.5 19c.7-3.2 3-4.8 5.5-4.8s4.8 1.6 5.5 4.8" stroke-linecap="round" />
-          <circle cx="16.5" cy="9.5" r="2.4" />
-          <path d="M16.5 14.5c2 0 3.7 1.1 4.2 3.5" stroke-linecap="round" />
-        </svg>
-        <span data-i18n="nav_people">人物</span>
-      </button>
-      <button class="nav-btn" data-tab="tabCleanup" type="button">
-        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-          <path d="M4 7h16M9 7V4.8c0-.5.4-.8.8-.8h4.4c.4 0 .8.3.8.8V7M7 7l1 12.2c.1.5.5.8 1 .8h6c.5 0 .9-.3 1-.8L17 7" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <span data-i18n="nav_cleanup">清理</span>
-      </button>
-      <button class="nav-btn" data-tab="tabSettings" type="button">
-        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-          <circle cx="12" cy="12" r="3.2" />
-          <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" stroke-linecap="round" />
-        </svg>
-        <span data-i18n="nav_settings">设置</span>
-      </button>
+    <!-- ==================== BOTTOM FLOATING NAV (3 + 1) ==================== -->
+    <nav id="bottomNav" class="bottom-nav" aria-label="主导航">
+      <div class="nav-pill" role="tablist">
+        <div id="navActiveThumb" class="nav-active-thumb pos-center" aria-hidden="true"></div>
+        <button class="nav-btn" data-tab="tabCleanup" data-pos="left" type="button" role="tab" aria-label="整理" aria-selected="false">
+          <img class="nav-ico ico-default" src="./assets/nav-archive.svg" width="26" height="26" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-archive-active.svg" width="26" height="26" alt="" />
+        </button>
+        <button class="nav-btn active" data-tab="tabPhotos" data-pos="center" type="button" role="tab" aria-label="最近" aria-selected="true">
+          <img class="nav-ico ico-default" src="./assets/nav-photos.svg" width="26" height="26" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-photos-active.svg" width="26" height="26" alt="" />
+        </button>
+        <button class="nav-btn" data-tab="tabPeople" data-pos="right" type="button" role="tab" aria-label="人物" aria-selected="false">
+          <img class="nav-ico ico-default" src="./assets/nav-people.svg" width="27" height="28" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-people-active.svg" width="27" height="28" alt="" />
+        </button>
       </div>
       <button id="openSearchBtn" class="search-nav-btn" type="button" aria-label="搜索">
-        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-4-4" stroke-linecap="round" />
-        </svg>
+        <img class="figma-ico" src="./assets/ico-search.svg" width="28" height="28" alt="" />
       </button>
     </nav>
   </div>
 
-  <!-- ==================== FILTER BOTTOM SHEET ==================== -->
-  <div id="filterBackdrop" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="筛选照片">
-    <div class="bottom-sheet">
-      <div class="sheet-handle"></div>
-      <div class="sheet-head">
-        <span>筛选</span>
-        <button id="sheetResetBtn" class="text-btn" type="button">重置</button>
-      </div>
+  <!-- ==================== SCREEN 2: 搜索 (SEARCH OVERLAY) ==================== -->
+  <section id="searchOverlay" class="overlay-screen search-overlay hidden" role="dialog" aria-modal="true" aria-label="搜索">
+    <header class="page-header search-header">
+      <h1 data-i18n="search_title">搜索</h1>
+    </header>
 
-      <div class="sheet-group">
-        <div class="sheet-label">色调</div>
-        <div id="swatchRow" class="swatch-row">
-          <button class="swatch-dot" data-color="#d64545" style="--c:#d64545" type="button" aria-label="#d64545"></button>
-          <button class="swatch-dot" data-color="#e07a3f" style="--c:#e07a3f" type="button" aria-label="#e07a3f"></button>
-          <button class="swatch-dot" data-color="#e2a43b" style="--c:#e2a43b" type="button" aria-label="#e2a43b"></button>
-          <button class="swatch-dot" data-color="#4e9a63" style="--c:#4e9a63" type="button" aria-label="#4e9a63"></button>
-          <button class="swatch-dot" data-color="#3b9c9c" style="--c:#3b9c9c" type="button" aria-label="#3b9c9c"></button>
-          <button class="swatch-dot" data-color="#2f6fd6" style="--c:#2f6fd6" type="button" aria-label="#2f6fd6"></button>
-          <button class="swatch-dot" data-color="#7c56c8" style="--c:#7c56c8" type="button" aria-label="#7c56c8"></button>
-          <button class="swatch-dot" data-color="#d46b9a" style="--c:#d46b9a" type="button" aria-label="#d46b9a"></button>
-          <button class="swatch-dot" data-color="#f2efe9" style="--c:#f2efe9" type="button" aria-label="#f2efe9"></button>
-          <button class="swatch-dot" data-color="#1b1b1f" style="--c:#1b1b1f" type="button" aria-label="#1b1b1f"></button>
-          <label class="swatch-picker" aria-label="自定义颜色">
-            <input id="customColorInput" type="color" value="#e2a43b" />
-            <span>+</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="sheet-group">
-        <div class="sheet-label">构图方向</div>
-        <div class="pill-wrap" id="orientPills">
-          <button class="pill-opt active" data-orient="" type="button">全部</button>
-          <button class="pill-opt" data-orient="landscape" type="button">横图</button>
-          <button class="pill-opt" data-orient="portrait" type="button">竖图</button>
-          <button class="pill-opt" data-orient="square" type="button">方形</button>
-        </div>
-      </div>
-
-      <div class="sheet-group">
-        <div class="sheet-label">选片标记</div>
-        <div class="pill-wrap" id="cullPills">
-          <button class="pill-opt active" data-cull="" type="button">全部</button>
-          <button class="pill-opt" data-cull="rated" type="button">已标星</button>
-          <button class="pill-opt" data-cull="unrated" type="button">未筛选</button>
-          <button class="pill-opt" data-cull="rejected" type="button">废片</button>
-        </div>
-      </div>
-
-      <div class="sheet-group">
-        <div class="sheet-label">拍摄月份</div>
-        <div id="monthPills" class="pill-wrap"></div>
-      </div>
-
-      <button id="applyFilterBtn" class="btn-amber full" type="button">应用筛选</button>
-    </div>
-  </div>
-
-  <!-- ==================== FULLSCREEN VIEWER ==================== -->
-  <div id="viewerModal" class="viewer hidden" role="dialog" aria-modal="true" aria-label="查看照片">
-    <div class="viewer-top">
-      <button id="viewerCloseBtn" class="viewer-btn" type="button" aria-label="关闭">✕</button>
-      <div id="viewerCounter" class="viewer-counter mono">1 / 1</div>
-      <button id="viewerFavBtn" class="viewer-btn" type="button" aria-label="收藏">♡</button>
+    <div class="search-scroll-body">
+      <div id="searchRecommendRow" class="recommend-cards-row" aria-label="推荐归档集"></div>
+      <div id="searchPeopleRow" class="recommend-people-row" aria-label="推荐人物头像"></div>
     </div>
 
-    <div id="viewerStage" class="viewer-stage">
-      <button id="viewerPrevBtn" class="nav-arrow left" type="button" aria-label="上一张">‹</button>
+    <div id="searchInputDock" class="search-input-dock">
+      <div id="searchInputWrap" class="search-input-pill">
+        <input id="searchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索画面、地点、时间或人物…" />
+        <div id="searchInputAvatars" class="inline-avatar-stack hidden" aria-label="已选人物"></div>
+        <button id="clearSearchBtn" class="icon-mini hidden" type="button" aria-label="清空搜索">×</button>
+      </div>
+      <button id="closeSearchBtn" class="glass-circle-btn" type="button" aria-label="返回">
+        <img class="figma-ico" src="./assets/ico-back.svg" width="26" height="26" alt="" />
+      </button>
+    </div>
+  </section>
+
+  <!-- Morphing pill transition element (Search -> Triage/Detail) -->
+  <div id="morphPill" class="morph-pill hidden" aria-hidden="true"></div>
+
+  <!-- ==================== SCREEN 3: 筛选 (SWIPE TRIAGE VIEW) ==================== -->
+  <section id="triageOverlay" class="overlay-screen triage-overlay hidden" role="dialog" aria-modal="true" aria-label="筛选">
+    <div class="triage-top">
+      <button id="triageBackBtn" class="glass-circle-btn" type="button" aria-label="返回">
+        <img class="figma-ico" src="./assets/ico-back.svg" width="26" height="26" alt="" />
+      </button>
+      <div id="triageProgressPill" class="glass-chip mono hidden">1 / 1</div>
+      <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button">照片集</button>
+    </div>
+
+    <div id="triageDeck" class="triage-deck">
+      <div id="triageEmpty" class="empty-state hidden">
+        <p id="triageEmptyTitle" class="empty-title">没有匹配的照片</p>
+        <p id="triageEmptySub" class="empty-sub"></p>
+        <div class="empty-actions">
+          <button id="triageRetrySearchBtn" class="btn-dark" type="button">换个关键词</button>
+        </div>
+      </div>
+
+      <div id="triageCardBack" class="triage-card triage-card-back hidden" aria-hidden="true">
+        <img id="triageBackImg" src="" alt="" />
+      </div>
+
+      <div id="triageCardFront" class="triage-card triage-card-front hidden" role="button" tabindex="0" aria-label="左滑删除，右滑选中，长按进入详情页">
+        <img id="triageFrontImg" src="" alt="" />
+        <div id="swipeHintLeft" class="swipe-hint-pill hint-left">Swipe left to delete</div>
+        <div id="swipeHintRight" class="swipe-hint-pill hint-right">Swipe right to select</div>
+      </div>
+    </div>
+
+    <div class="triage-bottom-bar">
+      <button id="triageDeleteBtn" class="figma-circle-btn" type="button" aria-label="删除或跳过">
+        <img class="figma-btn-img" src="./assets/btn-delete.svg" width="49" height="48" alt="" />
+      </button>
+
+      <button id="triageSearchPill" class="search-interactive-pill" type="button" aria-label="修改搜索条件">
+        <span id="triageKeywordText" class="pill-keyword">搜索关键词</span>
+        <span id="triageAvatars" class="inline-avatar-stack"></span>
+      </button>
+
+      <button id="triageSelectBtn" class="figma-circle-btn" type="button" aria-label="选中保留">
+        <img class="figma-btn-img" src="./assets/btn-check.svg" width="49" height="48" alt="" />
+      </button>
+    </div>
+  </section>
+
+  <!-- ==================== SCREEN 4: 详情 (DETAIL VIEWER + FILMSTRIP) ==================== -->
+  <section id="viewerModal" class="overlay-screen detail-overlay hidden" role="dialog" aria-modal="true" aria-label="详情">
+    <header class="detail-top-bar">
+      <button id="viewerCloseBtn" class="glass-circle-btn" type="button" aria-label="返回">
+        <img class="figma-ico" src="./assets/ico-back.svg" width="26" height="26" alt="" />
+      </button>
+
+      <div id="viewerLocTimePill" class="loc-time-pill">
+        <span id="viewerLocationText" class="loc-title">—</span>
+        <span id="viewerTimeText" class="loc-time mono"></span>
+      </div>
+
+      <button id="viewerArchiveBtn" class="glass-circle-btn" type="button" aria-label="归档为整理集">
+        <img class="figma-ico" src="./assets/ico-archive.svg" width="26" height="26" alt="" />
+      </button>
+    </header>
+
+    <div id="viewerStage" class="detail-stage">
       <img id="viewerImg" src="" alt="" />
-      <button id="viewerNextBtn" class="nav-arrow right" type="button" aria-label="下一张">›</button>
     </div>
 
-    <div class="viewer-bottom">
-      <div id="viewerPalette" class="viewer-palette" aria-label="照片主色"></div>
+    <div id="viewerFilmstripWrap" class="filmstrip-wrap">
+      <div id="viewerFilmstrip" class="filmstrip-track" role="listbox" aria-label="照片集"></div>
+    </div>
 
-      <div id="viewerInfoDrawer" class="viewer-info hidden">
-        <div id="viewerFileName" class="info-title"></div>
-        <div id="viewerGear" class="info-gear"></div>
-        <div id="viewerExposure" class="info-exp mono"></div>
-      </div>
+    <footer class="detail-bottom-bar">
+      <button id="viewerShareBtn" class="glass-circle-btn" type="button" aria-label="分享">
+        <img class="figma-ico" src="./assets/ico-arrow-up-right.svg" width="28" height="28" alt="" />
+      </button>
 
-      <div class="viewer-dock">
-        <div id="viewerStars" class="stars-row" aria-label="星级">
-          <button class="star-btn" data-star="1" type="button">★</button>
-          <button class="star-btn" data-star="2" type="button">★</button>
-          <button class="star-btn" data-star="3" type="button">★</button>
-          <button class="star-btn" data-star="4" type="button">★</button>
-          <button class="star-btn" data-star="5" type="button">★</button>
+      <button id="viewerSearchPill" class="search-interactive-pill" type="button" aria-label="搜索关键词">
+        <span id="viewerKeywordText" class="pill-keyword">搜索关键词</span>
+        <span id="viewerAvatars" class="inline-avatar-stack"></span>
+      </button>
+
+      <button id="viewerInfoBtn" class="glass-circle-btn" type="button" aria-label="详细详情">
+        <img class="figma-ico" src="./assets/ico-info.svg" width="26" height="26" alt="" />
+      </button>
+    </footer>
+
+    <!-- Extended frosted sheet: 详细详情页 -->
+    <div id="viewerInfoBackdrop" class="frosted-sheet-backdrop hidden">
+      <div id="viewerInfoSheet" class="frosted-sheet" role="dialog" aria-modal="true" aria-label="详细详情页">
+        <div class="sheet-handle"></div>
+        <div class="frosted-sheet-head">
+          <h2 data-i18n="detail_sheet_title">详情</h2>
+          <button id="viewerInfoCloseBtn" class="glass-chip sm" type="button">完成</button>
         </div>
-        <div class="dock-right">
-          <button id="viewerRejectBtn" class="dock-pill" type="button">废片</button>
-          <button id="viewerInfoBtn" class="dock-pill" type="button">信息</button>
+
+        <div class="detail-meta-body">
+          <div class="detail-cull-row">
+            <button id="viewerFavBtn" class="glass-chip" type="button" aria-label="收藏">♡ 收藏</button>
+            <div id="viewerStars" class="stars-row" aria-label="星级">
+              <button class="star-btn" data-star="1" type="button">★</button>
+              <button class="star-btn" data-star="2" type="button">★</button>
+              <button class="star-btn" data-star="3" type="button">★</button>
+              <button class="star-btn" data-star="4" type="button">★</button>
+              <button class="star-btn" data-star="5" type="button">★</button>
+            </div>
+            <button id="viewerRejectBtn" class="glass-chip" type="button">废片</button>
+          </div>
+
+          <div id="viewerPalette" class="viewer-palette" aria-label="照片主色"></div>
+
+          <dl class="detail-meta-list">
+            <div><dt>文件名</dt><dd id="viewerFileName" class="mono">—</dd></div>
+            <div><dt>时间</dt><dd id="viewerDateFull" class="mono">—</dd></div>
+            <div><dt>相册 / 地点</dt><dd id="viewerAlbumLoc">—</dd></div>
+            <div><dt>器材</dt><dd id="viewerGear">—</dd></div>
+            <div><dt>参数</dt><dd id="viewerExposure" class="mono">—</dd></div>
+            <div><dt>规格</dt><dd id="viewerDimensions" class="mono">—</dd></div>
+          </dl>
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- ==================== SETTINGS FROSTED SHEET (FROM SCREEN 6 ⚙) ==================== -->
+  <div id="settingsBackdrop" class="frosted-sheet-backdrop hidden">
+    <section id="tabSettings" class="frosted-sheet settings-sheet" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="sheet-handle"></div>
+      <header class="frosted-sheet-head">
+        <div>
+          <h2 data-i18n="settings_title">设置</h2>
+          <p id="versionLine" class="sub-line mono">Aperdex Mobile</p>
+        </div>
+        <div class="header-tools">
+          <button id="langToggleBtn" class="glass-chip sm" type="button">EN</button>
+          <button id="themeToggleBtn" class="glass-chip sm" type="button" aria-label="切换浅色与暗房模式">浅色</button>
+          <button id="closeSettingsBtn" class="glass-chip sm" type="button">关闭</button>
+        </div>
+      </header>
+
+      <div class="settings-scroll-body">
+        <article id="gallerySettings" class="studio-card hidden">
+          <div class="card-row">
+            <div class="card-title">本机相册</div>
+            <button id="manageGalleryBtn" class="btn-outline sm" type="button">管理权限</button>
+          </div>
+          <p id="gallerySettingsText" class="card-sub"></p>
+          <button id="systemSettingsBtn" class="glass-chip sm" type="button">打开系统设置</button>
+        </article>
+
+        <article class="studio-card">
+          <div class="card-row">
+            <div>
+              <div class="card-kicker" data-i18n="accel_title">检索引擎</div>
+              <div id="accelEngineName" class="engine-headline">检测中…</div>
+            </div>
+            <span id="accelDot" class="status-pill ok">就绪</span>
+          </div>
+          <div id="accelRuntimeMode" class="card-sub">正在检测本机硬件…</div>
+          <div id="accelArchLine" class="card-sub mono"></div>
+          <div class="engine-switch-wrap">
+            <div id="accelBackendSeg" class="seg-group wrap"></div>
+          </div>
+          <div class="card-footer-row">
+            <span id="accelLatency" class="mono muted">自检耗时 —</span>
+            <div class="header-tools">
+              <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
+              <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
+            </div>
+          </div>
+          <div id="settingsScanStats" class="scan-stats-box hidden">
+            <div id="settingsScanLine" class="card-sub mono"></div>
+            <div id="settingsScanFile" class="scan-file mono"></div>
+            <div id="settingsScanBarWrap" class="pack-progress-track hidden">
+              <div id="settingsScanBar" class="pack-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="studio-card">
+          <div class="card-row">
+            <div>
+              <div class="card-title" data-i18n="update_title">应用版本与更新</div>
+              <div id="updateStatusText" class="card-sub">点击检查是否有新版安装包</div>
+            </div>
+            <button id="checkUpdateBtn" class="btn-outline sm" type="button">检查更新</button>
+          </div>
+          <div id="updateActionRow" class="card-footer-row hidden">
+            <span id="updateVersionMeta" class="mono muted"></span>
+            <a id="downloadApkLink" class="btn-dark sm" href="#" target="_blank" rel="noopener">下载新版</a>
+          </div>
+        </article>
+
+        <article class="studio-card">
+          <div class="card-title" data-i18n="power_title">省电与温控整理</div>
+          <label class="toggle-row">
+            <span>仅在充电息屏时后台补全索引</span>
+            <input id="chargingOnlyToggle" type="checkbox" checked />
+          </label>
+          <div class="sim-row">
+            <span class="sim-label">设备状态</span>
+            <div class="seg-group" id="thermalSeg">
+              <button type="button" class="seg-btn active" data-thermal="nominal">正常</button>
+              <button type="button" class="seg-btn" data-thermal="fair">微热降速</button>
+              <button type="button" class="seg-btn" data-thermal="serious">过热暂停</button>
+            </div>
+          </div>
+          <div id="throttleSummary" class="card-sub">当前策略：全速整理</div>
+        </article>
+
+        <div class="section-head">
+          <h3 data-i18n="packs_title">离线能力包</h3>
+          <span class="muted" data-i18n="packs_caption">索引保存在本机 · 更新与资源下载需联网</span>
+        </div>
+        <div id="packsList" class="packs-list"></div>
+      </div>
+    </section>
   </div>
 
   <!-- ==================== RENAME PERSON MODAL ==================== -->
@@ -385,21 +387,23 @@
       <input id="renameInput" class="text-input" type="text" placeholder="输入名字…" />
       <div class="dialog-actions">
         <button id="renameCancelBtn" class="btn-outline" type="button">取消</button>
-        <button id="renameSaveBtn" class="btn-amber" type="button">保存</button>
+        <button id="renameSaveBtn" class="btn-dark" type="button">保存</button>
       </div>
     </div>
   </div>
 
+  <!-- ==================== REMOVE FROM INDEX MODAL ==================== -->
   <div id="removeModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="removeTitle" aria-describedby="removeNote">
     <div class="dialog-card">
       <div class="card-title" id="removeTitle"></div>
       <p class="card-sub" id="removeNote" data-i18n="remove_note">系统相册原图会保留，收藏和评分将一并移除。重新扫描后照片可能再次出现。</p>
       <div class="dialog-actions">
         <button id="removeCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
-        <button id="removeConfirmBtn" class="btn-amber" type="button" data-i18n="remove_confirm">移除索引</button>
+        <button id="removeConfirmBtn" class="btn-dark" type="button" data-i18n="remove_confirm">移除索引</button>
       </div>
     </div>
   </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="./mobile.js"></script>

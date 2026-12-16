@@ -202,3 +202,71 @@ def test_android_gallery_commands_reach_the_provider() -> None:
         assert f'"{command}"' in js and f"fn {command}(" in shell
     assert "res.has_more" in js
 
+
+def test_mobile_ui_matches_figma_interaction_contracts() -> None:
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+
+    # Never leave expiring Figma MCP asset URLs in committed UI files
+    for content in (html, js, css):
+        assert "figma.com/api/mcp/asset" not in content
+
+    # Verify all local Figma SVG assets referenced in HTML/JS exist and are non-empty
+    assets_dir = MOBILE_UI_DIR / "assets"
+    expected_assets = (
+        "nav-archive.svg",
+        "nav-archive-active.svg",
+        "nav-photos.svg",
+        "nav-photos-active.svg",
+        "nav-people.svg",
+        "nav-people-active.svg",
+        "ico-search.svg",
+        "ico-back.svg",
+        "ico-arrow-up-right.svg",
+        "ico-info.svg",
+        "ico-archive.svg",
+        "btn-settings.svg",
+        "btn-check.svg",
+        "btn-delete.svg",
+    )
+    for name in expected_assets:
+        p = assets_dir / name
+        assert p.is_file() and p.stat().st_size > 100, f"Missing/empty SVG asset: {name}"
+
+    # 3+1 floating bottom nav (Organize / Recent / People + detached Search)
+    nav_section = html.split('<nav id="bottomNav"', 1)[1].split("</nav>", 1)[0]
+    assert nav_section.count('role="tab"') == 3
+    assert 'data-tab="tabSettings"' not in nav_section
+    assert 'id="openSearchBtn"' in nav_section
+
+    # All 6 Figma screens & interaction anchors
+    for anchor_id in (
+        "timelineRail",
+        "searchOverlay",
+        "searchRecommendRow",
+        "searchPeopleRow",
+        "morphPill",
+        "triageOverlay",
+        "triageCardFront",
+        "triageSearchPill",
+        "viewerModal",
+        "viewerFilmstrip",
+        "viewerArchiveBtn",
+        "viewerLocTimePill",
+        "viewerInfoSheet",
+        "peopleOrbitCanvas",
+        "archiveGrid",
+        "openSettingsBtn",
+        "settingsBackdrop",
+    ):
+        assert f'id="{anchor_id}"' in html, f"Missing Figma UI anchor: {anchor_id}"
+
+    assert "Swipe left to delete" in html
+    assert "Swipe right to select" in html
+    assert "ZOOM_LEVELS = [2, 3, 5, 20]" in js
+    assert "extractQueryPill" in js
+    assert "submitSearchWithMorph" in js
+    assert "archiveCurrentPhotoSet" in js
+
+
