@@ -175,6 +175,47 @@
     return `/photo/${id}`;
   }
 
+  function faceAvatarUrl(faceId) {
+    if (isTauri) {
+      return isAndroid
+        ? `http://aperdex.localhost/face/${faceId}.jpg`
+        : `aperdex://localhost/face/${faceId}.jpg`;
+    }
+    return `/face/${faceId}.jpg`;
+  }
+
+  function setPersonAvatarImg(imgEl, person) {
+    if (!imgEl || !person) return;
+    if (person.cover_face_id != null && Number(person.cover_face_id) > 0) {
+      const fid = Number(person.cover_face_id);
+      imgEl.src = faceAvatarUrl(fid);
+      imgEl.onerror = async () => {
+        if (imgEl.dataset.faceFallbackDone) return;
+        imgEl.dataset.faceFallbackDone = "1";
+        if (isTauri) {
+          try {
+            const dataUrl = await window.__TAURI__.core.invoke("read_face_avatar_data_url", {
+              face_id: fid,
+            });
+            if (dataUrl && canRead()) {
+              imgEl.src = dataUrl;
+              return;
+            }
+          } catch (_) {}
+        }
+        if (person.cover_photo_id != null) {
+          imgEl.src = thumbUrl(person.cover_photo_id);
+          attachFallback(imgEl, person.cover_photo_id, false);
+        }
+      };
+      return;
+    }
+    if (person.cover_photo_id != null) {
+      imgEl.src = thumbUrl(person.cover_photo_id);
+      attachFallback(imgEl, person.cover_photo_id, false);
+    }
+  }
+
   function attachFallback(imgEl, photoId, full) {
     if (!isTauri || !imgEl) return;
     imgEl.dataset.photoId = String(photoId);
@@ -324,11 +365,10 @@
       const dot = document.createElement("span");
       dot.className = "inline-avatar-dot";
       dot.title = person.display_name || person.name || "";
-      if (person.cover_photo_id != null) {
+      if (person.cover_face_id != null || person.cover_photo_id != null) {
         const img = document.createElement("img");
-        img.src = thumbUrl(person.cover_photo_id);
         img.alt = person.display_name || "";
-        attachFallback(img, person.cover_photo_id, false);
+        setPersonAvatarImg(img, person);
         dot.appendChild(img);
       } else {
         dot.textContent = String(person.display_name || person.name || "人").slice(0, 1);
@@ -938,11 +978,10 @@
         btn.setAttribute("aria-label", person.display_name || `人物 ${person.id}`);
         btn.setAttribute("aria-pressed", selected ? "true" : "false");
 
-        if (person.cover_photo_id != null) {
+        if (person.cover_face_id != null || person.cover_photo_id != null) {
           const img = document.createElement("img");
-          img.src = thumbUrl(person.cover_photo_id);
           img.alt = person.display_name || "";
-          attachFallback(img, person.cover_photo_id, false);
+          setPersonAvatarImg(img, person);
           btn.appendChild(img);
         } else {
           const fb = document.createElement("span");
@@ -1638,11 +1677,10 @@
 
       const wrap = document.createElement("span");
       wrap.className = "orbit-node-img-wrap";
-      if (person.cover_photo_id != null) {
+      if (person.cover_face_id != null || person.cover_photo_id != null) {
         const img = document.createElement("img");
-        img.src = thumbUrl(person.cover_photo_id);
         img.alt = person.display_name || "";
-        attachFallback(img, person.cover_photo_id, false);
+        setPersonAvatarImg(img, person);
         wrap.appendChild(img);
       }
       btn.appendChild(wrap);
@@ -2079,7 +2117,7 @@
       stopScanPolling();
       if (prevRunning || isCompleteEvent) {
         state.lastIndexedRefreshCount = 0;
-        Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), state.activeTab === "tabCleanup" && refreshCleanup()])
+        Promise.all([refreshStatus(), refreshPhotos(), refreshTimeline(), refreshPeople(), state.activeTab === "tabCleanup" && refreshCleanup()])
           .catch((err) => showToast(errorText(err)));
         if (prog && prog.phase === "failed") {
           showToast(prog.last_error || "扫描失败，请重试");
@@ -2114,12 +2152,31 @@
   let packPollTimer = null;
 
   function schedulePackPollingIfNeeded() {
-    const anyDownloading = ((state.status && state.status.packs) || []).some((p) => p.downloading);
+    const packs = (state.status && state.status.packs) || [];
+    const anyDownloading = packs.some((p) => p.downloading);
     if (anyDownloading && !packPollTimer) {
+      const prevInstalled = new Set(packs.filter((p) => p.installed).map((p) => p.id));
       packPollTimer = setInterval(async () => {
         try {
           await refreshStatus();
-          if (!((state.status && state.status.packs) || []).some((p) => p.downloading)) {
+          const nowPacks = (state.status && state.status.packs) || [];
+          const newlyInstalled = nowPacks.filter((p) => p.installed && !prevInstalled.has(p.id));
+          if (newlyInstalled.length > 0) {
+            newlyInstalled.forEach((p) => prevInstalled.add(p.id));
+            try {
+              await bridgeCall("reload_models", "POST", "/api/models/reload");
+              await refreshStatus();
+              if (canRead() && newlyInstalled.some((p) => p.id === "mobile_core" || p.id === "mobile_face")) {
+                showToast(
+                  state.lang === "zh"
+                    ? "离线模型已就绪，正在更新相册索引…"
+                    : "Offline models ready, updating library…"
+                );
+                startIndex().catch(() => {});
+              }
+            } catch (_) {}
+          }
+          if (!nowPacks.some((p) => p.downloading)) {
             clearInterval(packPollTimer);
             packPollTimer = null;
           }
@@ -2141,9 +2198,13 @@
     const accel = st.accel;
     const label = state.lang === "zh" ? accel.label_zh : accel.label_en;
     const runtimeMode = state.lang === "zh" ? accel.runtime_mode_zh : accel.runtime_mode_en;
-    document.getElementById("accelEngineName").textContent = nativeGallery
-      ? (state.lang === "zh" ? "本机轻量检索" : "Local search")
-      : label || "多核低功耗加速";
+    const anyAiInstalled = (st.packs || []).some(
+      (p) => (p.id === "mobile_core" || p.id === "mobile_face") && p.installed
+    );
+    document.getElementById("accelEngineName").textContent =
+      nativeGallery && !anyAiInstalled
+        ? (state.lang === "zh" ? "本机轻量检索" : "Local search")
+        : label || "多核低功耗加速";
     document.getElementById("accelRuntimeMode").textContent = accel.fallback_reason || runtimeMode || "";
     document.getElementById("accelArchLine").textContent = accel.device_arch
       ? `${state.lang === "zh" ? "设备规格" : "Hardware"}：${accel.device_arch}`
@@ -2199,7 +2260,9 @@
 
     const packsEl = document.getElementById("packsList");
     packsEl.innerHTML = "";
-    (st.packs || []).filter((pk) => !nativeGallery || pk.id === "mobile_core" || pk.installed).forEach((pk) => {
+    (st.packs || [])
+      .filter((pk) => !nativeGallery || pk.id === "mobile_core" || pk.id === "mobile_face" || pk.installed)
+      .forEach((pk) => {
       const name = state.lang === "zh" ? pk.name_zh : pk.name_en;
       const desc = state.lang === "zh" ? pk.desc_zh : pk.desc_en;
 
@@ -2747,6 +2810,9 @@
       });
       await window.__TAURI__.event.listen("aperdex://scan-complete", (ev) => {
         if (ev && ev.payload) applyScanProgress(ev.payload, true);
+      });
+      await window.__TAURI__.event.listen("aperdex://models-ready", () => {
+        refreshStatus().catch(() => {});
       });
     }
 

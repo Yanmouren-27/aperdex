@@ -60,6 +60,9 @@ pub fn evaluate_throttle(device: &DeviceState) -> ThrottleDecision {
 
 pub trait VisionTextRunner: Send + Sync {
     fn backend(&self) -> AccelBackend;
+    fn is_semantic(&self) -> bool {
+        false
+    }
     fn encode_image(&self, img: &DynamicImage) -> Result<[f32; EMBED_DIM], String>;
     fn encode_text(&self, text: &str) -> Result<[f32; EMBED_DIM], String>;
 }
@@ -69,10 +72,11 @@ pub fn preferred_backend_order() -> Vec<AccelBackend> {
     if cfg!(target_os = "ios") || cfg!(target_os = "macos") {
         vec![AccelBackend::CoreMl, AccelBackend::XnnpackCpu, AccelBackend::Cpu]
     } else if cfg!(target_os = "android") {
+        // Android 15 deprecated NNAPI and reference NNAPI drivers mis-execute dynamic-input
+        // face models and dynamic-INT8 MatMulInteger ops. Default to XNNPACK NEON/SIMD first.
         vec![
-            AccelBackend::Nnapi,
-            AccelBackend::VulkanGpu,
             AccelBackend::XnnpackCpu,
+            AccelBackend::Nnapi,
             AccelBackend::Cpu,
         ]
     } else if cfg!(target_os = "windows") {
@@ -224,8 +228,9 @@ pub fn run_startup_self_check(
     let probe_res = runner.encode_image(&probe);
     let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
 
+    let timeout_ms = if runner.is_semantic() { 6000.0 } else { 1000.0 };
     let (backend, passed, fallback_reason) = match probe_res {
-        Ok(vec) if vec.iter().all(|v| v.is_finite()) && elapsed_ms < 1000.0 => {
+        Ok(vec) if vec.iter().all(|v| v.is_finite()) && elapsed_ms < timeout_ms => {
             (runner.backend(), true, None)
         }
         Ok(_) => (
@@ -245,14 +250,19 @@ pub fn run_startup_self_check(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let (runtime_mode_zh, runtime_mode_en) = if core_pack_ready {
+    let (runtime_mode_zh, runtime_mode_en) = if runner.is_semantic() {
         (
-            "完整双语词库已就绪 · 离线运行中".to_string(),
-            "Full bilingual search ready · Offline".to_string(),
+            "端侧中英语义搜图已就绪 · 纯离线运行".to_string(),
+            "On-device bilingual semantic search ready · Offline".to_string(),
+        )
+    } else if core_pack_ready {
+        (
+            "语义模型已下载 · 正在使用兼容模式".to_string(),
+            "Semantic pack installed · Fallback mode active".to_string(),
         )
     } else {
         (
-            "轻量离线引擎运行中（可下载核心词库增强搜图）".to_string(),
+            "轻量离线引擎运行中（可下载语义模型开启搜画面）".to_string(),
             "Lightweight offline engine active".to_string(),
         )
     };
@@ -304,20 +314,129 @@ fn mix_hash(mut x: u64) -> u64 {
 
 #[cfg(feature = "ort-runtime")]
 pub mod ort_backend {
-    use std::path::Path;
-    use std::sync::Mutex;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use image::DynamicImage;
+    use ort::environment::Environment;
+    use ort::ep;
+    use ort::session::builder::GraphOptimizationLevel;
     use ort::session::Session;
+    use ort::value::Tensor;
 
     use super::{normalize_l2, VisionTextRunner};
     use crate::preprocess::preprocess_clip_tensor;
     use crate::tokenizer::WordPieceTokenizer;
     use crate::types::{AccelBackend, EMBED_DIM, MAX_TEXT_LEN, VISION_EDGE};
 
-    /// Real ONNX Runtime mobile runner compiled when `--features ort-runtime` is enabled.
-    /// Executes static-shape `[1, 3, 224, 224]` vision and `[1, 52]` text models via
-    /// CoreML (iOS/macOS), NNAPI (Android), XNNPACK, DirectML, or CPU.
+    static SHARED_ORT_ENV: OnceLock<Result<Arc<Environment>, String>> = OnceLock::new();
+
+    fn candidate_ort_dylibs() -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                out.push(PathBuf::from(trimmed));
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            out.push(PathBuf::from("libonnxruntime.so"));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            out.push(PathBuf::from("onnxruntime.dll"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            out.push(PathBuf::from("libonnxruntime.dylib"));
+        }
+        #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+        {
+            out.push(PathBuf::from("libonnxruntime.so"));
+        }
+        out
+    }
+
+    pub fn shared_ort_env() -> Result<Arc<Environment>, String> {
+        let res = SHARED_ORT_ENV.get_or_init(|| {
+            let mut last_err = String::from("no ONNX Runtime library path configured");
+            for cand in candidate_ort_dylibs() {
+                match ort::init_from(&cand) {
+                    Ok(builder) => match builder.with_name("aperdex-mobile").build() {
+                        Ok(env) => return Ok(Arc::new(env)),
+                        Err(e) => last_err = format!("ort env build ({}): {e}", cand.display()),
+                    },
+                    Err(e) => last_err = format!("ort init_from ({}): {e}", cand.display()),
+                }
+            }
+            Err(last_err)
+        });
+        res.clone()
+    }
+
+    /// Build an ONNX Runtime session tuned for mobile RAM & thermals, with safe CPU fallback.
+    pub fn build_mobile_session(
+        model_path: &Path,
+        backend: AccelBackend,
+    ) -> Result<(Session, AccelBackend), String> {
+        let env = shared_ort_env()?;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(2);
+
+        let try_build = |use_nnapi: bool, use_xnnpack: bool| -> Result<Session, String> {
+            let mut builder = Session::builder(&env)
+                .map_err(|e| format!("ort session builder: {e}"))?
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .map_err(|e| format!("ort opt level: {e}"))?
+                .with_intra_threads(threads)
+                .map_err(|e| format!("ort threads: {e}"))?
+                .with_memory_pattern(false)
+                .map_err(|e| format!("ort mem pattern: {e}"))?;
+
+            let mut eps = Vec::new();
+            if use_nnapi {
+                eps.push(ep::NNAPI::default().build());
+            }
+            if use_xnnpack {
+                eps.push(ep::XNNPACK::default().build());
+            }
+            if !eps.is_empty() {
+                builder = builder
+                    .with_execution_providers(eps)
+                    .map_err(|e| format!("ort execution providers: {e}"))?;
+            }
+            builder
+                .commit_from_file(model_path)
+                .map_err(|e| format!("ort load {}: {e}", model_path.display()))
+        };
+
+        // Dynamic INT8 MatMulInteger ops run fastest & most reliably on XNNPACK + CPU on Android;
+        // try NNAPI only when explicitly selected, falling back cleanly if an op is unsupported.
+        match backend {
+            AccelBackend::Nnapi => {
+                if let Ok(sess) = try_build(true, true) {
+                    return Ok((sess, AccelBackend::Nnapi));
+                }
+                if let Ok(sess) = try_build(false, true) {
+                    return Ok((sess, AccelBackend::XnnpackCpu));
+                }
+            }
+            AccelBackend::XnnpackCpu | AccelBackend::VulkanGpu | AccelBackend::DirectMl => {
+                if let Ok(sess) = try_build(false, true) {
+                    return Ok((sess, AccelBackend::XnnpackCpu));
+                }
+            }
+            AccelBackend::CoreMl | AccelBackend::Cpu => {}
+        }
+
+        let sess = try_build(false, false)?;
+        Ok((sess, AccelBackend::Cpu))
+    }
+
+    /// Real ONNX Runtime mobile runner executing static-shape `[1, 3, 224, 224]` Chinese-CLIP
+    /// vision and `[1, 52]` text INT8 models completely offline on device.
     pub struct OrtMobileRunner {
         backend: AccelBackend,
         vision: Mutex<Session>,
@@ -330,19 +449,13 @@ pub mod ort_backend {
             vision_path: &Path,
             text_path: &Path,
             tokenizer_path: &Path,
-            backend: AccelBackend,
+            preferred_backend: AccelBackend,
         ) -> Result<Self, String> {
             let tokenizer = WordPieceTokenizer::from_file(tokenizer_path)?;
-            let vision = Session::builder()
-                .map_err(|e| format!("ort vision builder: {e}"))?
-                .commit_from_file(vision_path)
-                .map_err(|e| format!("ort load vision: {e}"))?;
-            let text = Session::builder()
-                .map_err(|e| format!("ort text builder: {e}"))?
-                .commit_from_file(text_path)
-                .map_err(|e| format!("ort load text: {e}"))?;
+            let (vision, actual_backend) = build_mobile_session(vision_path, preferred_backend)?;
+            let (text, _) = build_mobile_session(text_path, actual_backend)?;
             Ok(Self {
-                backend,
+                backend: actual_backend,
                 vision: Mutex::new(vision),
                 text: Mutex::new(text),
                 tokenizer,
@@ -355,17 +468,21 @@ pub mod ort_backend {
             self.backend
         }
 
+        fn is_semantic(&self) -> bool {
+            true
+        }
+
         fn encode_image(&self, img: &DynamicImage) -> Result<[f32; EMBED_DIM], String> {
             let data = preprocess_clip_tensor(img);
             let shape = [1usize, 3, VISION_EDGE as usize, VISION_EDGE as usize];
-            let input = ort::value::Tensor::from_array((shape, data))
+            let input = Tensor::from_array((shape, data))
                 .map_err(|e| format!("vision tensor: {e}"))?;
-            let guard = self.vision.lock().map_err(|_| "vision mutex poisoned")?;
+            let mut guard = self.vision.lock().map_err(|_| "vision mutex poisoned")?;
             let outputs = guard
-                .run(ort::inputs![input].map_err(|e| format!("vision inputs: {e}"))?)
+                .run(ort::inputs!["pixel_values" => input])
                 .map_err(|e| format!("vision run: {e}"))?;
             let (_shape, slice) = outputs[0]
-                .try_extract_raw_tensor::<f32>()
+                .try_extract_tensor::<f32>()
                 .map_err(|e| format!("vision extract: {e}"))?;
             let mut emb = [0.0f32; EMBED_DIM];
             let copy_len = slice.len().min(EMBED_DIM);
@@ -377,16 +494,16 @@ pub mod ort_backend {
         fn encode_text(&self, text: &str) -> Result<[f32; EMBED_DIM], String> {
             let (ids, mask) = self.tokenizer.encode(text);
             let shape = [1usize, MAX_TEXT_LEN];
-            let ids_t = ort::value::Tensor::from_array((shape, ids.to_vec()))
+            let ids_t = Tensor::from_array((shape, ids.to_vec()))
                 .map_err(|e| format!("text ids tensor: {e}"))?;
-            let mask_t = ort::value::Tensor::from_array((shape, mask.to_vec()))
+            let mask_t = Tensor::from_array((shape, mask.to_vec()))
                 .map_err(|e| format!("text mask tensor: {e}"))?;
-            let guard = self.text.lock().map_err(|_| "text mutex poisoned")?;
+            let mut guard = self.text.lock().map_err(|_| "text mutex poisoned")?;
             let outputs = guard
-                .run(ort::inputs![ids_t, mask_t].map_err(|e| format!("text inputs: {e}"))?)
+                .run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
                 .map_err(|e| format!("text run: {e}"))?;
             let (_shape, slice) = outputs[0]
-                .try_extract_raw_tensor::<f32>()
+                .try_extract_tensor::<f32>()
                 .map_err(|e| format!("text extract: {e}"))?;
             let mut emb = [0.0f32; EMBED_DIM];
             let copy_len = slice.len().min(EMBED_DIM);

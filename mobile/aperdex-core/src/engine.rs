@@ -8,6 +8,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::color::{color_match_score, extract_palette, normalize_hex, serialize_palette};
 use crate::db::{MobileDb, StoredPhotoRow};
+#[cfg(feature = "ort-runtime")]
+use crate::face::ort_face::OrtFaceEngine;
+use crate::face::cluster_face_embeddings;
+#[cfg(feature = "ort-runtime")]
+use crate::face::save_face_avatar;
+#[cfg(feature = "ort-runtime")]
+use crate::inference::ort_backend::OrtMobileRunner;
 use crate::inference::{
     cosine_similarity, evaluate_throttle, preferred_backend_order, run_startup_self_check,
     LightweightVisionTextRunner, ThrottleDecision, VisionTextRunner,
@@ -44,6 +51,8 @@ pub struct MobileLibrary {
     models_dir: PathBuf,
     db: Mutex<MobileDb>,
     runner: Mutex<Arc<dyn VisionTextRunner>>,
+    #[cfg(feature = "ort-runtime")]
+    face_engine: Mutex<Option<Arc<OrtFaceEngine>>>,
     accel_pref: Mutex<String>,
     packs: PackManager,
     device_state: Mutex<DeviceState>,
@@ -53,8 +62,71 @@ pub struct MobileLibrary {
     cached_dup_summary: Mutex<(usize, i64)>,
 }
 
+const EMBED_VER_LIGHTWEIGHT: i64 = 0;
+const EMBED_VER_CLIP_INT8: i64 = 1;
+
+fn build_vision_text_runner(models_dir: &Path, backend: AccelBackend) -> Arc<dyn VisionTextRunner> {
+    #[cfg(feature = "ort-runtime")]
+    {
+        let vision = models_dir.join("vision_mobile_int8.onnx");
+        let text = models_dir.join("text_mobile_int8.onnx");
+        let tok = models_dir.join("tokenizer.json");
+        if vision.is_file() && text.is_file() && tok.is_file() {
+            match OrtMobileRunner::load(&vision, &text, &tok, backend) {
+                Ok(ort_runner) => {
+                    eprintln!(
+                        "[aperdex-ort] loaded mobile CLIP semantic runner on {:?}",
+                        ort_runner.backend()
+                    );
+                    return Arc::new(ort_runner);
+                }
+                Err(err) => {
+                    eprintln!("[aperdex-ort] failed to load mobile CLIP runner: {err}");
+                }
+            }
+        }
+    }
+    let tokenizer_path = models_dir.join("tokenizer.json");
+    let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+    Arc::new(LightweightVisionTextRunner::new(backend, tok_opt))
+}
+
+#[cfg(feature = "ort-runtime")]
+fn build_face_engine(models_dir: &Path, backend: AccelBackend) -> Option<Arc<OrtFaceEngine>> {
+    let det = models_dir.join("face_det_mobile.onnx");
+    let rec = models_dir.join("face_rec_mobile.onnx");
+    if det.is_file() && rec.is_file() {
+        match OrtFaceEngine::load(&det, &rec, backend) {
+            Ok(engine) => {
+                eprintln!("[aperdex-face] loaded YuNet + MobileFaceNet face engine");
+                Some(Arc::new(engine))
+            }
+            Err(err) => {
+                eprintln!("[aperdex-face] failed to load face engine: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    }
+}
+
 impl MobileLibrary {
     pub fn open(data_dir: &Path, models_dir: Option<&Path>) -> Result<Self, String> {
+        Self::open_with_options(data_dir, models_dir, true)
+    }
+
+    /// Open SQLite and metadata immediately without blocking the UI thread on large ONNX graphs.
+    /// Call `reload_models()` on a background thread right after startup to warm up installed packs.
+    pub fn open_deferred(data_dir: &Path, models_dir: Option<&Path>) -> Result<Self, String> {
+        Self::open_with_options(data_dir, models_dir, false)
+    }
+
+    fn open_with_options(
+        data_dir: &Path,
+        models_dir: Option<&Path>,
+        load_models_now: bool,
+    ) -> Result<Self, String> {
         fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let thumbs_dir = data_dir.join("thumbs");
         fs::create_dir_all(&thumbs_dir).map_err(|e| format!("create thumbs dir: {e}"))?;
@@ -75,12 +147,19 @@ impl MobileLibrary {
             .unwrap_or_else(|| "auto".to_string());
 
         let chosen_backend = resolve_backend_for_pref(&saved_pref);
-        let tokenizer_path = models_dir.join("tokenizer.json");
-        let tokenizer_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
-        let runner: Arc<dyn VisionTextRunner> = Arc::new(LightweightVisionTextRunner::new(
-            chosen_backend,
-            tokenizer_opt,
-        ));
+        let runner: Arc<dyn VisionTextRunner> = if load_models_now {
+            build_vision_text_runner(&models_dir, chosen_backend)
+        } else {
+            let tokenizer_path = models_dir.join("tokenizer.json");
+            let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+            Arc::new(LightweightVisionTextRunner::new(chosen_backend, tok_opt))
+        };
+        #[cfg(feature = "ort-runtime")]
+        let face_engine = if load_models_now {
+            build_face_engine(&models_dir, chosen_backend)
+        } else {
+            None
+        };
         let report = run_startup_self_check(
             runner.as_ref(),
             &saved_pref,
@@ -104,6 +183,8 @@ impl MobileLibrary {
             models_dir,
             db: Mutex::new(db),
             runner: Mutex::new(runner),
+            #[cfg(feature = "ort-runtime")]
+            face_engine: Mutex::new(face_engine),
             accel_pref: Mutex::new(saved_pref),
             packs,
             device_state: Mutex::new(initial_device),
@@ -121,16 +202,38 @@ impl MobileLibrary {
             .unwrap_or_else(|_| Arc::new(LightweightVisionTextRunner::new(AccelBackend::Cpu, None)))
     }
 
+    fn face_engine_loaded(&self) -> bool {
+        #[cfg(feature = "ort-runtime")]
+        {
+            self.face_engine
+                .lock()
+                .map(|g| g.is_some())
+                .unwrap_or(false)
+        }
+        #[cfg(not(feature = "ort-runtime"))]
+        {
+            false
+        }
+    }
+
     fn rebuild_runner(&self, pref: &str) -> Arc<dyn VisionTextRunner> {
         let backend = resolve_backend_for_pref(pref);
-        let tokenizer_path = self.models_dir.join("tokenizer.json");
-        let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
-        let new_runner: Arc<dyn VisionTextRunner> =
-            Arc::new(LightweightVisionTextRunner::new(backend, tok_opt));
+        let new_runner = build_vision_text_runner(&self.models_dir, backend);
         if let Ok(mut guard) = self.runner.lock() {
             *guard = Arc::clone(&new_runner);
         }
+        #[cfg(feature = "ort-runtime")]
+        {
+            let new_face = build_face_engine(&self.models_dir, backend);
+            if let Ok(mut guard) = self.face_engine.lock() {
+                *guard = new_face;
+            }
+        }
         new_runner
+    }
+
+    pub fn reload_models(&self) -> Result<SelfCheckReport, String> {
+        self.run_self_check()
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -139,6 +242,65 @@ impl MobileLibrary {
 
     pub fn thumbnail_path(&self, photo_id: i64) -> PathBuf {
         self.thumbs_dir.join(format!("{photo_id}.jpg"))
+    }
+
+    pub fn face_avatar_path(&self, face_id: i64) -> PathBuf {
+        self.thumbs_dir.join(format!("face_{face_id}.jpg"))
+    }
+
+    fn analyze_faces_for_photo(&self, photo_id: i64, img: &image::DynamicImage) -> bool {
+        #[cfg(feature = "ort-runtime")]
+        {
+            let engine = self
+                .face_engine
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(Arc::clone));
+            let Some(face_engine) = engine else {
+                return false;
+            };
+            let faces = match face_engine.detect_and_encode(img) {
+                Ok(f) => f,
+                Err(err) => {
+                    eprintln!("[aperdex-face] photo {photo_id} detect failed: {err}");
+                    return false;
+                }
+            };
+            let inserted = match self.db.lock() {
+                Ok(db) => db.replace_photo_faces(photo_id, &faces).ok(),
+                Err(_) => None,
+            };
+            if let Some(rows) = inserted {
+                for (face_id, bbox) in rows {
+                    let _ = save_face_avatar(img, bbox, &self.face_avatar_path(face_id));
+                }
+                return true;
+            }
+            false
+        }
+        #[cfg(not(feature = "ort-runtime"))]
+        {
+            let _ = (photo_id, img);
+            false
+        }
+    }
+
+    pub fn recluster_people(&self) -> Result<usize, String> {
+        let (faces, prev_named) = {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            (db.load_all_faces()?, db.named_person_centroids()?)
+        };
+        if faces.is_empty() {
+            return Ok(0);
+        }
+        let clusters = cluster_face_embeddings(&faces, &prev_named);
+        eprintln!(
+            "[aperdex-face] recluster: {} faces -> {} people",
+            faces.len(),
+            clusters.len()
+        );
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.replace_clustered_people(&clusters)
     }
 
     pub fn get_photo_path(&self, photo_id: i64) -> Result<Option<String>, String> {
@@ -294,7 +456,7 @@ impl MobileLibrary {
     }
 
     fn unchanged_asset(&self, kind: &str, asset: &PhotoAsset) -> Result<Option<i64>, String> {
-        let Some((id, revision)) = self
+        let Some((id, revision, embed_ver, face_scanned)) = self
             .db
             .lock()
             .map_err(|_| "db mutex poisoned")?
@@ -307,7 +469,9 @@ impl MobileLibrary {
         } else {
             revision == asset.content_revision
         };
-        Ok((same && self.thumbnail_path(id).is_file()).then_some(id))
+        let need_semantic = self.current_runner().is_semantic() && embed_ver < EMBED_VER_CLIP_INT8;
+        let need_face = self.face_engine_loaded() && face_scanned == 0;
+        Ok((same && !need_semantic && !need_face && self.thumbnail_path(id).is_file()).then_some(id))
     }
 
     /// Ingest one item from a native photo-library provider. The provider owns
@@ -357,6 +521,11 @@ impl MobileLibrary {
         }
 
         let runner = self.current_runner();
+        let embed_ver = if runner.is_semantic() {
+            EMBED_VER_CLIP_INT8
+        } else {
+            EMBED_VER_LIGHTWEIGHT
+        };
         let embedding = runner.encode_image(&decoded.image)?;
         let palette_json = serialize_palette(&extract_palette(&decoded.image, 5));
         let taken_at = if !decoded.exif.taken_at.is_empty() {
@@ -386,10 +555,12 @@ impl MobileLibrary {
                 &taken_at,
                 decoded.sharpness,
                 &embedding,
+                embed_ver,
                 &palette_json,
                 &decoded.exif,
             )?;
         write_thumbnail(&decoded.image, &self.thumbnail_path(photo_id))?;
+        self.analyze_faces_for_photo(photo_id, &decoded.image);
         Ok(AssetIndexOutcome::Indexed { photo_id })
     }
 
@@ -510,6 +681,9 @@ impl MobileLibrary {
                 self.reconcile_assets(source.source_kind(), &seen_assets)
             });
         }
+        if result.is_ok() && self.face_engine_loaded() && indexed > 0 {
+            let _ = self.recluster_people();
+        }
 
         progress.running = false;
         if let Err(reason) = &result {
@@ -617,9 +791,18 @@ impl MobileLibrary {
                 .unwrap_or("photo")
                 .to_string();
 
-            // Fast O(1) cursor skip for already-indexed unchanged photos.
-            if let Some(&(existing_id, prev_mtime)) = indexed_cursor.get(&path_str) {
-                if prev_mtime == mtime_ns && self.thumbnail_path(existing_id).is_file() {
+            // Fast O(1) cursor skip for already-indexed unchanged photos when models are up to date.
+            let want_semantic = self.current_runner().is_semantic();
+            let want_face = self.face_engine_loaded();
+            if let Some(&(existing_id, prev_mtime, prev_embed_ver, prev_face_scanned)) =
+                indexed_cursor.get(&path_str)
+            {
+                let models_up_to_date = (!want_semantic || prev_embed_ver >= EMBED_VER_CLIP_INT8)
+                    && (!want_face || prev_face_scanned != 0);
+                if prev_mtime == mtime_ns
+                    && models_up_to_date
+                    && self.thumbnail_path(existing_id).is_file()
+                {
                     skipped += 1;
                     progress.processed = idx + 1;
                     progress.skipped = skipped;
@@ -662,6 +845,11 @@ impl MobileLibrary {
             };
 
             let runner = self.current_runner();
+            let embed_ver = if runner.is_semantic() {
+                EMBED_VER_CLIP_INT8
+            } else {
+                EMBED_VER_LIGHTWEIGHT
+            };
             let embedding = match runner.encode_image(&decoded.image) {
                 Ok(emb) => emb,
                 Err(reason) => {
@@ -712,6 +900,7 @@ impl MobileLibrary {
                     &taken_at,
                     decoded.sharpness,
                     &embedding,
+                    embed_ver,
                     &palette_json,
                     &decoded.exif,
                 );
@@ -724,6 +913,7 @@ impl MobileLibrary {
             match upsert_res {
                 Ok(photo_id) => {
                     let _ = write_thumbnail(&decoded.image, &self.thumbnail_path(photo_id));
+                    self.analyze_faces_for_photo(photo_id, &decoded.image);
                     indexed += 1;
                 }
                 Err(reason) => {
@@ -746,6 +936,10 @@ impl MobileLibrary {
                 on_progress(&progress);
                 last_emit = Instant::now();
             }
+        }
+
+        if self.face_engine_loaded() && indexed > 0 {
+            let _ = self.recluster_people();
         }
 
         let elapsed_ms = (started.elapsed().as_secs_f32() * 1000.0 * 10.0).round() / 10.0;
@@ -807,9 +1001,17 @@ impl MobileLibrary {
                 elapsed_ms: (started.elapsed().as_secs_f32() * 1000.0 * 10.0).round() / 10.0,
             });
         }
+        let runner = self.current_runner();
+        let semantic_query_emb = if !query.is_empty() && runner.is_semantic() {
+            runner.encode_text(&query).ok()
+        } else {
+            None
+        };
+        let need_embeddings = semantic_query_emb.is_some();
+
         let (rows, person_filter): (Vec<StoredPhotoRow>, Option<HashSet<i64>>) = {
             let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-            let rows = db.search_candidates()?;
+            let rows = db.search_candidates(need_embeddings)?;
             let pf = match params.person_id {
                 Some(pid) => Some(db.person_photo_ids(pid)?),
                 None => None,
@@ -827,6 +1029,24 @@ impl MobileLibrary {
             infer_query_orientation_hint(&query_lower)
         } else {
             None
+        };
+
+        // Precompute top semantic score so we can apply a clean high-confidence band.
+        let mut raw_sem_max = 0.0f32;
+        if let Some(ref q_emb) = semantic_query_emb {
+            for row in &rows {
+                if row.embed_version >= EMBED_VER_CLIP_INT8 && row.embedding.len() == q_emb.len() {
+                    let s = cosine_similarity(q_emb, &row.embedding);
+                    if s > raw_sem_max {
+                        raw_sem_max = s;
+                    }
+                }
+            }
+        }
+        let sem_cutoff = if raw_sem_max >= 0.34 {
+            (raw_sem_max - 0.085).max(0.28)
+        } else {
+            0.27
         };
 
         let mut scored: Vec<(f32, PhotoRecord)> = Vec::new();
@@ -880,13 +1100,26 @@ impl MobileLibrary {
                 let hint_orient_hit = query_orient_hint
                     .map(|o| matches_orientation(o, row.record.width, row.record.height))
                     .unwrap_or(false);
+                let sem_sim = match (&semantic_query_emb, row.embed_version >= EMBED_VER_CLIP_INT8) {
+                    (Some(q_emb), true) if row.embedding.len() == q_emb.len() => {
+                        cosine_similarity(q_emb, &row.embedding)
+                    }
+                    _ => 0.0,
+                };
+                let sem_hit = sem_sim >= sem_cutoff;
 
-                let matched = lexical > 0.0 || hint_color_score >= 0.24 || hint_orient_hit;
+                let matched =
+                    sem_hit || lexical > 0.0 || hint_color_score >= 0.24 || hint_orient_hit;
                 if !matched {
                     continue;
                 }
 
-                let combined = if lexical > 0.0 {
+                let sem_norm = ((sem_sim - 0.20) / 0.26).clamp(0.0, 1.0);
+                let combined = if sem_hit && lexical > 0.0 {
+                    (0.76 + sem_norm * 0.16 + lexical * 0.07).min(0.99)
+                } else if sem_hit {
+                    (0.56 + sem_norm * 0.41 + color_score * 0.03).min(0.98)
+                } else if lexical > 0.0 {
                     (0.66 + lexical * 0.28 + color_score * 0.06 + hint_color_score * 0.06).min(0.99)
                 } else if hint_color_score >= 0.24 {
                     (0.45 + hint_color_score * 0.50).min(0.95)
@@ -1097,6 +1330,8 @@ impl MobileLibrary {
         };
 
         let core_ready = self.packs.is_installed("mobile_core");
+        let semantic_active = self.current_runner().is_semantic();
+        let face_active = self.face_engine_loaded();
         let mut accel = self
             .self_check
             .lock()
@@ -1105,15 +1340,19 @@ impl MobileLibrary {
                 let runner = self.current_runner();
                 run_startup_self_check(runner.as_ref(), "auto", core_ready)
             });
-        accel.runtime_mode_zh = if core_ready {
-            "中文分词资源已就绪 · 当前使用轻量图文特征".to_string()
-        } else {
-            "本地轻量检索已就绪 · 真实语义模型尚未接入".to_string()
+        accel.runtime_mode_zh = match (semantic_active, face_active) {
+            (true, true) => "端侧语义搜图与人物识别已就绪 · 纯离线运行".to_string(),
+            (true, false) => "端侧中文语义搜图已就绪 · 可下载人物包开启认脸".to_string(),
+            (false, true) => "端侧人物识别已就绪 · 下载语义包开启搜画面".to_string(),
+            (false, false) => {
+                "本地轻量检索运行中 · 下载下方能力包开启语义搜图与人物识别".to_string()
+            }
         };
-        accel.runtime_mode_en = if core_ready {
-            "Tokenizer installed · lightweight image-text features active".to_string()
-        } else {
-            "Local lightweight search ready · semantic model not integrated".to_string()
+        accel.runtime_mode_en = match (semantic_active, face_active) {
+            (true, true) => "On-device semantic search & face grouping active · Offline".to_string(),
+            (true, false) => "On-device semantic search active · Install People pack for faces".to_string(),
+            (false, true) => "On-device face grouping active · Install Semantic pack for visual search".to_string(),
+            (false, false) => "Lightweight search active · Download packs below for AI search & faces".to_string(),
         };
 
         Ok(LibraryStatus {

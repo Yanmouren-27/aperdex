@@ -1,6 +1,6 @@
 [package]
 name = "aperdex-mobile"
-version = "1.6.0-beta.5"
+version = "1.6.0-beta.6"
 edition = "2021"
 license = "MIT"
 description = "Aperdex Mobile (iOS & Android) shell backed by aperdex-core"
@@ -15,7 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-aperdex-core = { path = "../aperdex-core" }
+aperdex-core = { path = "../aperdex-core", features = ["ort-runtime"] }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

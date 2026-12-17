@@ -313,7 +313,7 @@ pub fn compute_sharpness(img: &DynamicImage) -> f32 {
 /// Convert image into a static `[1, 3, 224, 224]` NCHW float32 tensor normalized with CLIP stats.
 pub fn preprocess_clip_tensor(img: &DynamicImage) -> Vec<f32> {
     let resized = img
-        .resize_to_fill(VISION_EDGE, VISION_EDGE, FilterType::Triangle)
+        .resize_exact(VISION_EDGE, VISION_EDGE, FilterType::CatmullRom)
         .to_rgb8();
     let plane = (VISION_EDGE * VISION_EDGE) as usize;
     let mut tensor = vec![0.0f32; 3 * plane];

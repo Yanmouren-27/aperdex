@@ -4,6 +4,7 @@ const tagged = (tag, name) => `${RELEASES}/download/${tag}/${name}`;
 const pinned = new RegExp(`^/shell/(v${VERSION})/latest\\.yml$`);
 const overlay = new RegExp(`^/asset/(v${VERSION})/(aperdex-app-(${VERSION})\\.zip)$`);
 const installer = new RegExp(`^/shell/(?:v${VERSION}/)?(Aperdex\\.Setup\\.(${VERSION})\\.exe(?:\\.blockmap)?)$`);
+const mobileModel = /^\/mobile-models\/(v\d+)\/((?:vision_mobile_int8|text_mobile_int8|face_det_mobile|face_rec_mobile)\.onnx|tokenizer\.json|SHA256SUMS\.txt)$/;
 const forwardedHeaders = ["content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified"];
 
 function targetFor(path) {
@@ -16,6 +17,8 @@ function targetFor(path) {
   match = installer.exec(path);
   // The old blockmap filename contains its own version, even when requested from a newer feed.
   if (match) return [tagged(`v${match[2]}`, match[1]), "asset"];
+  match = mobileModel.exec(path);
+  if (match) return [tagged(`mobile-models-${match[1]}`, match[2]), "asset"];
   return null;
 }
 

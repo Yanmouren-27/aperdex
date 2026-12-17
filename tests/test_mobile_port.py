@@ -168,10 +168,21 @@ def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path
         "package cc.yanmouren.aperdex.mobile\n\nclass MainActivity : TauriActivity()\n",
         encoding="utf-8",
     )
+    gradle = tmp_path / "app" / "build.gradle.kts"
+    gradle.write_text(
+        "android {\n    buildFeatures {\n        buildConfig = true\n    }\n}\n"
+        'dependencies {\n    implementation("androidx.webkit:webkit:1.14.0")\n}\n',
+        encoding="utf-8",
+    )
 
     res = patch_android_project(tmp_path)
     assert res["manifest_patched"] is True
+    assert res["gradle_patched"] is True
     assert res["gallery_installed"] is True
+
+    updated_gradle = gradle.read_text(encoding="utf-8")
+    assert "com.microsoft.onnxruntime:onnxruntime-android:1.31.1" in updated_gradle
+    assert "**/armeabi-v7a/**" in updated_gradle
 
     updated_xml = manifest.read_text(encoding="utf-8")
     assert "android.permission.READ_MEDIA_IMAGES" in updated_xml
@@ -180,6 +191,8 @@ def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path
     assert 'android:maxSdkVersion="32"' in updated_xml
     assert "ACCESS_MEDIA_LOCATION" not in updated_xml
     assert 'android:allowBackup="false"' in updated_xml
+    assert "ai.onnxruntime.TelemetryInitializer" in updated_xml
+    assert 'tools:node="remove"' in updated_xml
     assert (manifest_dir / "res" / "drawable-nodpi" / "aperdex_launcher.png").is_file()
 
     updated_kt = kt.read_text(encoding="utf-8")
@@ -273,5 +286,14 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     assert "white-space: nowrap;" in css
     assert ".frosted-sheet .glass-chip" in css
     assert "backdrop-filter: none;" in css
+
+    # On-device semantic & face pack integration guards
+    assert 'pk.id === "mobile_face"' in js
+    assert "reload_models" in js
+    assert "faceAvatarUrl" in js
+    assert "aperdex://models-ready" in js
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "open_deferred(" in shell
+    assert "aperdex://models-ready" in shell
 
 

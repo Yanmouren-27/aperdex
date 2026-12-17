@@ -189,18 +189,60 @@ def _fix_static_onnx_shapes(
     return changed
 
 
+def _compress_large_gather_tables_fp16(onnx_mod: Any, path: Path) -> None:
+    """Convert large FP32 token embedding lookup tables (>10MB) to FP16 + Cast to save ~33MB."""
+    import numpy as np
+
+    model = onnx_mod.load(str(path))
+    init_map = {init.name: init for init in model.graph.initializer}
+    changed = False
+    for node in list(model.graph.node):
+        if node.op_type == "Gather" and node.input and node.input[0] in init_map:
+            init = init_map[node.input[0]]
+            arr = onnx_mod.numpy_helper.to_array(init)
+            if arr.dtype == np.float32 and arr.nbytes > 10 * 1024 * 1024:
+                fp16_name = init.name + "_fp16"
+                new_init = onnx_mod.numpy_helper.from_array(arr.astype(np.float16), name=fp16_name)
+                model.graph.initializer.remove(init)
+                model.graph.initializer.append(new_init)
+                raw_out = node.output[0]
+                fp16_out = raw_out + "_fp16"
+                node.input[0] = fp16_name
+                node.output[0] = fp16_out
+                cast_node = onnx_mod.helper.make_node(
+                    "Cast",
+                    inputs=[fp16_out],
+                    outputs=[raw_out],
+                    to=onnx_mod.TensorProto.FLOAT,
+                    name=node.name + "_cast_fp32",
+                )
+                idx = list(model.graph.node).index(node)
+                model.graph.node.insert(idx + 1, cast_node)
+                changed = True
+    if changed:
+        onnx_mod.save(model, str(path))
+
+
 def _quantize_onnx_model(
     quant_mod: Any, src: Path, dst: Path, mode: str
 ) -> bool:
-    """Apply ONNX Runtime dynamic INT8 quantization when supported."""
+    """Apply ONNX Runtime per-channel dynamic INT8 quantization when supported."""
     if mode != "int8" or quant_mod is None:
         shutil.copy2(src, dst)
         return False
     quant_mod.quantize_dynamic(
         model_input=str(src),
         model_output=str(dst),
-        weight_type=quant_mod.QuantType.QUInt8,
+        weight_type=quant_mod.QuantType.QInt8,
+        per_channel=True,
+        op_types_to_quantize=["MatMul", "Gemm"],
     )
+    try:
+        import onnx
+
+        _compress_large_gather_tables_fp16(onnx, dst)
+    except Exception:
+        pass
     return True
 
 

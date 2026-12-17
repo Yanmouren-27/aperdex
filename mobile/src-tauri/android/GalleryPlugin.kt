@@ -41,6 +41,18 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
     private val workers = Executors.newFixedThreadPool(2)
     private val requesting = AtomicBoolean(false)
 
+    init {
+        // Preload ONNX Runtime from the APK's native libraries before Rust's setup() opens models.
+        try {
+            val ortFile = java.io.File(context.applicationInfo.nativeLibraryDir, "libonnxruntime.so")
+            if (ortFile.isFile) {
+                android.system.Os.setenv("ORT_DYLIB_PATH", ortFile.absolutePath, true)
+            }
+            System.loadLibrary("onnxruntime")
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun load(webView: WebView) {
         // Android 15 draws under the system bars. Older WebViews report CSS safe areas as zero.
         webView.post {

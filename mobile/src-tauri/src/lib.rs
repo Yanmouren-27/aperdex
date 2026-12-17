@@ -187,16 +187,39 @@ fn set_device_state(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn run_self_check(state: State<'_, AppState>) -> Result<SelfCheckReport, String> {
-    state.lib.run_self_check()
+async fn run_self_check(state: State<'_, AppState>) -> Result<SelfCheckReport, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.run_self_check())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn set_accel_preference(
+async fn set_accel_preference(
     state: State<'_, AppState>,
     mode: String,
 ) -> Result<SelfCheckReport, String> {
-    state.lib.set_accel_preference(&mode)
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.set_accel_preference(&mode))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn reload_models(state: State<'_, AppState>) -> Result<SelfCheckReport, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.reload_models())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn recluster_people(state: State<'_, AppState>) -> Result<usize, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.recluster_people())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -208,13 +231,19 @@ fn start_pack_download(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn delete_pack(state: State<'_, AppState>, pack_id: String) -> Result<MobilePackSpec, String> {
-    state.lib.delete_pack(&pack_id)
+async fn delete_pack(state: State<'_, AppState>, pack_id: String) -> Result<MobilePackSpec, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.delete_pack(&pack_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckInfo, String> {
-    state.lib.check_app_update()
+async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckInfo, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.check_app_update())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -318,6 +347,22 @@ fn stop_scan(state: State<'_, AppState>) -> Result<ScanProgress, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn read_face_avatar_data_url(
+    state: State<'_, AppState>,
+    face_id: i64,
+) -> Result<String, String> {
+    state.require_access()?;
+    let path = state.lib.face_avatar_path(face_id);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        fs::read(&path).map_err(|e| format!("read face avatar: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:image/jpeg;base64,{b64}"))
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn read_image_data_url(
     state: State<'_, AppState>,
     photo_id: i64,
@@ -401,6 +446,29 @@ pub fn run() {
             let state = ctx.app_handle().state::<AppState>().inner().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let path = request.uri().path();
+                if let Some(rest) = path.strip_prefix("/face/") {
+                    let id_str = rest.trim_end_matches(".jpg");
+                    if let Ok(face_id) = id_str.parse::<i64>() {
+                        if state.require_access().is_ok() {
+                            if let Ok(bytes) = fs::read(state.lib.face_avatar_path(face_id)) {
+                                return responder.respond(
+                                    http::Response::builder()
+                                        .status(200)
+                                        .header("Content-Type", "image/jpeg")
+                                        .header("Cache-Control", "no-store")
+                                        .body(bytes)
+                                        .unwrap(),
+                                );
+                            }
+                        }
+                    }
+                    return responder.respond(
+                        http::Response::builder()
+                            .status(404)
+                            .body(Vec::<u8>::new())
+                            .unwrap(),
+                    );
+                }
                 let (full, id_str) = if let Some(rest) = path.strip_prefix("/thumb/") {
                     (false, rest.trim_end_matches(".jpg"))
                 } else if let Some(rest) = path.strip_prefix("/photo/") {
@@ -443,10 +511,21 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("./aperdex_mobile_data"));
             let models_dir = data_dir.join("models");
-            let lib = MobileLibrary::open(&data_dir, Some(&models_dir))
-                .expect("failed to initialize Aperdex mobile core");
+            let lib = Arc::new(
+                MobileLibrary::open_deferred(&data_dir, Some(&models_dir))
+                    .expect("failed to initialize Aperdex mobile core"),
+            );
+            let lib_warmup = Arc::clone(&lib);
+            let app_warmup = app.handle().clone();
+            let _ = std::thread::Builder::new()
+                .name("aperdex-model-warmup".to_string())
+                .spawn(move || {
+                    if let Ok(report) = lib_warmup.reload_models() {
+                        let _ = app_warmup.emit("aperdex://models-ready", &report);
+                    }
+                });
             app.manage(AppState {
-                lib: Arc::new(lib),
+                lib,
                 #[cfg(target_os = "android")]
                 gallery: app.state::<AndroidGallery>().inner().clone(),
             });
@@ -465,6 +544,8 @@ pub fn run() {
             rename_person,
             set_device_state,
             run_self_check,
+            reload_models,
+            recluster_people,
             set_accel_preference,
             start_pack_download,
             delete_pack,
@@ -473,7 +554,8 @@ pub fn run() {
             scan_device_gallery,
             get_scan_progress,
             stop_scan,
-            read_image_data_url
+            read_image_data_url,
+            read_face_avatar_data_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Aperdex Mobile");

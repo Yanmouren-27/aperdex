@@ -274,6 +274,8 @@ pub struct PersonSummary {
     pub name: String,
     pub display_name: String,
     pub cover_photo_id: i64,
+    #[serde(default)]
+    pub cover_face_id: Option<i64>,
     pub photo_count: usize,
 }
 

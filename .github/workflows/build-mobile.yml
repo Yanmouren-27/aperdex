@@ -23,7 +23,7 @@ on:
       version:
         description: "Mobile tag matching the version in mobile/src-tauri/tauri.conf.json"
         required: true
-        default: "mobile-v1.6.0-beta.5"
+        default: "mobile-v1.6.0-beta.6"
       publish_release:
         description: "Create a new GitHub Pre-release with the signed Android APK"
         type: boolean
@@ -46,9 +46,13 @@ jobs:
         with:
           workspaces: mobile
       - name: Run unit & FFI tests
-        run: cargo test --manifest-path mobile/Cargo.toml
+        run: |
+          cargo test --manifest-path mobile/Cargo.toml
+          cargo test --manifest-path mobile/Cargo.toml --features ort-runtime
       - name: Run clippy with -D warnings
-        run: cargo clippy --manifest-path mobile/Cargo.toml --all-targets -- -D warnings
+        run: |
+          cargo clippy --manifest-path mobile/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path mobile/Cargo.toml --features ort-runtime --all-targets -- -D warnings
       - name: Check mobile UI JS syntax
         run: node --check mobile/ui/mobile.js
 
@@ -256,10 +260,10 @@ jobs:
 
           在 Android 10 及以上的 ARM64 设备上安装本页 APK，点击「选择照片」授权后，保持应用打开以完成本机索引。Android 14 及以上支持只授权部分照片。
 
-          - 新版 6 屏交互（整理 / 最近 / 人物 + 独立搜索键）：支持双指切换 2/3/5/20 栏与时间线、搜索下滑变形筛选卡（左滑删除/右滑选中）、详情页底部胶片条联动、一键归档到整理页，以及右上角毛玻璃设置页。
+          - **端侧离线模型正式上线**：内置安卓离线推理引擎，可在右上角设置页按需下载「移动语义搜图引擎（约 201 MB）」和「轻量化人物相册（约 14 MB）」，下载完成自动加载并补建索引，支持搜中文画面描述（如「海边日落」「小狗」「雪山」）以及本地自动人脸检测、裁切头像与人物聚类。
+          - **新版 6 屏交互与 Android 15 细节优化**：修复暗房模式按钮对比度、设置页单行排版、人物轨道留白及搜索键盘收起衔接。
           - 清理只移除本地索引和缩略图，系统相册原件会保留，重新扫描可再次收录。
-          - 照片和索引保留在设备上。检查更新和主动下载资源需要联网。
-          - 本版使用轻量检索，暂不支持完整语义模型、自动人脸识别和系统后台建库。
+          - 照片和索引全程保留在设备上；仅检查更新和按需下载能力包时联网，系统锁屏后台静默建库待后续版本补齐。
 
           如果旧预览版与此包的签名不同，Android 会阻止覆盖安装。卸载会清除应用内索引、收藏和评分，请先确认可以接受数据丢失。
           NOTES

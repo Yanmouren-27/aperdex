@@ -32,42 +32,64 @@ struct PackCatalogEntry {
 const PACK_CATALOG: &[PackCatalogEntry] = &[
     PackCatalogEntry {
         id: "mobile_core",
-        name_zh: "移动核心搜图词库",
-        name_en: "Mobile Search Tokenizer",
-        desc_zh: "中文分词资源，可辅助轻量关键词匹配；不包含图文语义模型",
-        desc_en: "Chinese tokenizer for lightweight keyword matching; no image-text model included",
-        size_mb: 1,
+        name_zh: "移动语义搜图引擎",
+        name_en: "Mobile Semantic Search",
+        desc_zh: "中英双语画面语义搜图与连拍去重，下载后纯离线运行",
+        desc_en: "Bilingual visual semantic search and burst dedup, fully offline",
+        size_mb: 201,
         required: true,
         quantization: "INT8 / FP16",
-        files: &[PackFileEntry {
-            filename: "tokenizer.json",
-            mirrors: &[
-                "https://hf-mirror.com/google-bert/bert-base-chinese/resolve/main/tokenizer.json",
-                "https://huggingface.co/google-bert/bert-base-chinese/resolve/main/tokenizer.json",
-            ],
-        }],
+        files: &[
+            PackFileEntry {
+                filename: "vision_mobile_int8.onnx",
+                mirrors: &[
+                    "https://dl.yanmouren.cc/mobile-models/v1/vision_mobile_int8.onnx",
+                    "https://github.com/Yanmouren-27/aperdex/releases/download/mobile-models-v1/vision_mobile_int8.onnx",
+                ],
+            },
+            PackFileEntry {
+                filename: "text_mobile_int8.onnx",
+                mirrors: &[
+                    "https://dl.yanmouren.cc/mobile-models/v1/text_mobile_int8.onnx",
+                    "https://github.com/Yanmouren-27/aperdex/releases/download/mobile-models-v1/text_mobile_int8.onnx",
+                ],
+            },
+            PackFileEntry {
+                filename: "tokenizer.json",
+                mirrors: &[
+                    "https://dl.yanmouren.cc/mobile-models/v1/tokenizer.json",
+                    "https://hf-mirror.com/google-bert/bert-base-chinese/resolve/main/tokenizer.json",
+                    "https://github.com/Yanmouren-27/aperdex/releases/download/mobile-models-v1/tokenizer.json",
+                    "https://huggingface.co/google-bert/bert-base-chinese/resolve/main/tokenizer.json",
+                ],
+            },
+        ],
     },
     PackCatalogEntry {
         id: "mobile_face",
         name_zh: "轻量化人物相册",
         name_en: "Lightweight People",
-        desc_zh: "充电息屏时在手机本地自动归类人物，不上传任何照片",
-        desc_en: "Groups people locally while charging; photos never leave device",
+        desc_zh: "在手机本地自动识别人脸并归类人物，不上传任何照片",
+        desc_en: "Detects faces and groups people locally; photos never leave device",
         size_mb: 14,
         required: false,
-        quantization: "INT8",
+        quantization: "FP32 / INT8",
         files: &[
             PackFileEntry {
                 filename: "face_det_mobile.onnx",
                 mirrors: &[
+                    "https://dl.yanmouren.cc/mobile-models/v1/face_det_mobile.onnx",
                     "https://hf-mirror.com/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+                    "https://github.com/Yanmouren-27/aperdex/releases/download/mobile-models-v1/face_det_mobile.onnx",
                     "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
                 ],
             },
             PackFileEntry {
                 filename: "face_rec_mobile.onnx",
                 mirrors: &[
+                    "https://dl.yanmouren.cc/mobile-models/v1/face_rec_mobile.onnx",
                     "https://hf-mirror.com/immich-app/buffalo_s/resolve/main/recognition/model.onnx",
+                    "https://github.com/Yanmouren-27/aperdex/releases/download/mobile-models-v1/face_rec_mobile.onnx",
                     "https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx",
                 ],
             },
@@ -270,14 +292,20 @@ fn download_pack_files(
     let mut cumulative_bytes = 0u64;
 
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(12))
-        .timeout_read(Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(60))
         .user_agent("Aperdex-Mobile/1.6")
         .build();
 
     for (idx, file_spec) in entry.files.iter().enumerate() {
         let dest = models_dir.join(file_spec.filename);
         let part = models_dir.join(format!("{}.part", file_spec.filename));
+        if let Ok(meta) = fs::metadata(&dest) {
+            if meta.len() > 1024 {
+                cumulative_bytes += meta.len();
+                continue;
+            }
+        }
         let mut last_err = String::from("下载源连接失败");
         let mut downloaded_ok = false;
 
@@ -312,15 +340,23 @@ fn download_pack_files(
                                 }
                                 file_bytes += n as u64;
                                 let total_now = cumulative_bytes + file_bytes;
+                                let expected_bytes =
+                                    (entry.size_mb.max(1) as f64) * 1024.0 * 1024.0;
+                                let by_bytes =
+                                    ((total_now as f64 / expected_bytes) * 99.0).round();
                                 let file_frac = if content_len > 0 {
                                     (file_bytes as f32 / content_len as f32).clamp(0.0, 1.0)
                                 } else {
                                     0.5
                                 };
-                                let overall_pct =
+                                let by_files =
                                     (((idx as f32 + file_frac) / total_files as f32) * 99.0)
-                                        .round()
-                                        .clamp(1.0, 99.0) as u8;
+                                        .round() as f64;
+                                let overall_pct = if entry.size_mb >= 5 {
+                                    by_bytes.clamp(1.0, 99.0) as u8
+                                } else {
+                                    by_files.clamp(1.0, 99.0) as u8
+                                };
                                 if let Ok(mut guard) = progress.lock() {
                                     if let Some(st) = guard.get_mut(pack_id) {
                                         st.progress_pct = overall_pct;
@@ -338,7 +374,8 @@ fn download_pack_files(
                         }
                     }
 
-                    if read_ok && file_bytes > 1024 {
+                    let size_ok = content_len == 0 || file_bytes == content_len;
+                    if read_ok && size_ok && file_bytes > 1024 {
                         let _ = out.flush();
                         drop(out);
                         if fs::rename(&part, &dest).is_ok() {

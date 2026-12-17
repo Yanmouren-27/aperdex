@@ -35,6 +35,17 @@ test("supports byte ranges and resolves previous blockmaps by filename", async (
   assert.equal(await result.text(), "abc");
 });
 
+test("streams whitelisted mobile model weights from mobile-models releases", async () => {
+  globalThis.fetch = async (url) => {
+    assert.match(url.href, /download\/mobile-models-v1\/vision_mobile_int8\.onnx$/);
+    return new Response("onnx", { status: 200, headers: { "content-length": "4" } });
+  };
+  const ok = await worker.fetch(new Request(`${host}/mobile-models/v1/vision_mobile_int8.onnx`));
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), "onnx");
+  assert.equal((await worker.fetch(new Request(`${host}/mobile-models/v1/unknown.bin`))).status, 404);
+});
+
 test("rejects unknown routes, write methods and external redirects", async () => {
   let calls = 0;
   globalThis.fetch = async () => {

@@ -1,6 +1,6 @@
 # Aperdex 下载镜像
 
-Worker 只转发 `Yanmouren-27/aperdex` 的公开 GitHub Release 资源，不接收图库、模型数据、登录信息或任意上游 URL。发布时只需上传 GitHub，不需要再向镜像手工同步一份。客户端先访问镜像，失败再访问 GitHub。Cloudflare 的线路不等于中国大陆 CDN，实际速度需测量，不保证比 GitHub 快。
+Worker 只转发 `Yanmouren-27/aperdex` 的公开 GitHub Release 资源（桌面安装包、更新清单及移动端公开离线模型 `/mobile-models/v1/*`），不接收用户图库、登录信息或任意上游 URL。发布时只需上传 GitHub，不需要再向镜像手工同步一份。客户端先访问镜像，失败再访问 GitHub。Cloudflare 的线路不等于中国大陆 CDN，实际速度需测量，不保证比 GitHub 快。
 
 ## 首次上线
 

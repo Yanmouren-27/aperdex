@@ -1,6 +1,7 @@
 pub mod color;
 pub mod db;
 pub mod engine;
+pub mod face;
 pub mod ffi;
 pub mod inference;
 pub mod packs;
@@ -262,7 +263,7 @@ mod tests {
         assert!(beyond.results.is_empty() && !beyond.has_more);
         let db = crate::db::MobileDb::open(&path).unwrap();
         assert!(db
-            .search_candidates()
+            .search_candidates(false)
             .unwrap()
             .iter()
             .all(|row| row.embedding.is_empty()));
@@ -697,6 +698,157 @@ mod tests {
             assert!(chk_json.contains("\"passed\":true"));
 
             aperdex_close(handle);
+        }
+    }
+
+    #[test]
+    fn face_similarity_alignment_and_clustering_preserve_names() {
+        use crate::face::{
+            cluster_face_embeddings, umeyama_2d_similarity, NamedPersonCentroid, StoredFace,
+            ARCFACE_DST5,
+        };
+        use crate::inference::normalize_l2;
+        use crate::types::EMBED_DIM;
+
+        // 1) Umeyama must recover exact 2D scale + translation from shifted landmarks.
+        let mut src = ARCFACE_DST5;
+        for pt in &mut src {
+            pt[0] = pt[0] * 2.0 + 15.0;
+            pt[1] = pt[1] * 2.0 + 25.0;
+        }
+        let m = umeyama_2d_similarity(&src, &ARCFACE_DST5);
+        for i in 0..5 {
+            let rx = m[0] * src[i][0] + m[1] * src[i][1] + m[2];
+            let ry = m[3] * src[i][0] + m[4] * src[i][1] + m[5];
+            assert!((rx - ARCFACE_DST5[i][0]).abs() < 1e-3);
+            assert!((ry - ARCFACE_DST5[i][1]).abs() < 1e-3);
+        }
+
+        // 2) Two recurring people (2 photos each) + one stray single-photo passerby.
+        let make_vec = |seed: usize, jitter: f32| {
+            let mut v = vec![0.0f32; EMBED_DIM];
+            for (i, slot) in v.iter_mut().enumerate() {
+                *slot = if i % 4 == seed { 1.0 } else { 0.0 }
+                    + if i == seed * 7 + 3 { jitter } else { 0.0 };
+            }
+            normalize_l2(&mut v);
+            v
+        };
+        let alice_a = make_vec(0, 0.02);
+        let alice_b = make_vec(0, -0.02);
+        let bob_a = make_vec(1, 0.01);
+        let bob_b = make_vec(1, -0.01);
+        let stranger = make_vec(2, 0.0);
+
+        let faces = vec![
+            StoredFace {
+                face_id: 1,
+                photo_id: 10,
+                det_score: 0.93,
+                face_size_px: 80.0,
+                sharpness: 60.0,
+                embedding: alice_a.clone(),
+            },
+            StoredFace {
+                face_id: 2,
+                photo_id: 11,
+                det_score: 0.91,
+                face_size_px: 72.0,
+                sharpness: 55.0,
+                embedding: alice_b,
+            },
+            StoredFace {
+                face_id: 3,
+                photo_id: 12,
+                det_score: 0.90,
+                face_size_px: 68.0,
+                sharpness: 50.0,
+                embedding: bob_a,
+            },
+            StoredFace {
+                face_id: 4,
+                photo_id: 13,
+                det_score: 0.89,
+                face_size_px: 75.0,
+                sharpness: 65.0,
+                embedding: bob_b,
+            },
+            StoredFace {
+                face_id: 5,
+                photo_id: 14,
+                det_score: 0.95,
+                face_size_px: 90.0,
+                sharpness: 70.0,
+                embedding: stranger,
+            },
+        ];
+
+        let prev = vec![NamedPersonCentroid {
+            name: "爱丽丝".to_string(),
+            rep_embedding: alice_a,
+        }];
+        let clusters = cluster_face_embeddings(&faces, &prev);
+        assert_eq!(clusters.len(), 2, "stranger in 1 photo must not form a group");
+        assert!(clusters.iter().any(|c| c.name == "爱丽丝" && c.photo_ids == vec![10, 11]));
+        assert!(clusters.iter().any(|c| c.name.is_empty() && c.photo_ids == vec![12, 13]));
+    }
+
+    #[cfg(feature = "ort-runtime")]
+    #[test]
+    fn ort_real_models_semantic_search_and_face_clustering() {
+        let Ok(models_env) = std::env::var("APERDEX_TEST_MODELS_DIR") else {
+            return;
+        };
+        let Ok(photos_env) = std::env::var("APERDEX_TEST_PHOTOS_DIR") else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let lib = MobileLibrary::open(&dir.path().join("data"), Some(Path::new(&models_env)))
+            .unwrap();
+        let status_before = lib.status().unwrap();
+        assert!(
+            status_before.accel.runtime_mode_zh.contains("语义搜图与人物识别"),
+            "expected semantic + face engines active, got: {}",
+            status_before.accel.runtime_mode_zh
+        );
+
+        let stats = lib.index_directory(Path::new(&photos_env)).unwrap();
+        assert!(stats.indexed >= 8, "expected indexed test photos, got {:?}", stats);
+
+        // Verify real Chinese semantic search finds the puppy & snowy mountain without filename match
+        let dog_res = lib
+            .search(&SearchParams {
+                q: "可爱的小狗".to_string(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !dog_res.results.is_empty(),
+            "expected semantic search results for 小狗"
+        );
+        assert!(
+            dog_res.results[0].filename.contains("puppy")
+                || dog_res.results[0].filename.contains("dog"),
+            "top result for 可爱的小狗 should be dog photo, got {}",
+            dog_res.results[0].filename
+        );
+
+        // Verify real YuNet + MobileFaceNet detected & clustered Einstein + Curie into 2 people!
+        let people = lib.list_people().unwrap();
+        assert_eq!(
+            people.len(),
+            2,
+            "expected 2 distinct clustered people (Einstein & Curie), got {:?}",
+            people
+        );
+        for p in &people {
+            assert_eq!(p.photo_count, 2, "each person should have 2 photos: {:?}", p);
+            let face_id = p.cover_face_id.expect("expected cover_face_id");
+            assert!(
+                lib.face_avatar_path(face_id).is_file(),
+                "expected cropped face avatar JPEG for face {face_id}"
+            );
         }
     }
 }

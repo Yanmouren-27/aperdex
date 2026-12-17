@@ -105,6 +105,8 @@ fn main() {
 
         if path.starts_with("/api/") {
             handle_api(&lib, photos_dir.as_deref(), &method, path, &query, request);
+        } else if let Some(id_str) = path.strip_prefix("/face/") {
+            serve_face_avatar(&lib, id_str, request);
         } else if let Some(id_str) = path.strip_prefix("/thumb/") {
             serve_thumb(&lib, id_str, request);
         } else if let Some(id_str) = path.strip_prefix("/photo/") {
@@ -179,6 +181,13 @@ fn handle_api(
         }
         (Method::Get, "/api/update/check") => respond_json_result(request, lib.check_app_update()),
         (Method::Post, "/api/self-check") => respond_json_result(request, lib.run_self_check()),
+        (Method::Post, "/api/models/reload") => respond_json_result(request, lib.reload_models()),
+        (Method::Post, "/api/people/recluster") => {
+            let res = lib
+                .recluster_people()
+                .map(|count| serde_json::json!({ "ok": true, "people": count }));
+            respond_json_result(request, res);
+        }
         (Method::Post, "/api/accel/preference") => {
             let body = read_body(&mut request);
             let res = serde_json::from_str::<AccelPrefReq>(&body)
@@ -256,6 +265,19 @@ fn handle_api(
                 serde_json::json!({ "error": "not found" }).to_string(),
             ));
         }
+    }
+}
+
+fn serve_face_avatar(lib: &MobileLibrary, id_str: &str, request: tiny_http::Request) {
+    let Ok(face_id) = id_str.trim_end_matches(".jpg").parse::<i64>() else {
+        let _ = request.respond(Response::from_string("bad id").with_status_code(StatusCode(400)));
+        return;
+    };
+    let avatar = lib.face_avatar_path(face_id);
+    if let Ok(bytes) = fs::read(&avatar) {
+        let _ = request.respond(binary_response(bytes, "image/jpeg"));
+    } else {
+        let _ = request.respond(Response::from_string("not found").with_status_code(StatusCode(404)));
     }
 }
 

@@ -9,8 +9,11 @@ from pathlib import Path
 
 TAURI_DIR = Path(__file__).resolve().parents[1] / "mobile" / "src-tauri"
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
+TOOLS_NS = "http://schemas.android.com/tools"
 ANDROID = "{" + ANDROID_NS + "}"
+TOOLS = "{" + TOOLS_NS + "}"
 ET.register_namespace("android", ANDROID_NS)
+ET.register_namespace("tools", TOOLS_NS)
 
 
 def write_if_changed(path: Path, content: str) -> bool:
@@ -30,6 +33,15 @@ def patch_android_manifest(manifest_path: Path) -> bool:
     app.set(ANDROID + "allowBackup", "false")
     app.set(ANDROID + "icon", "@drawable/aperdex_launcher")
     app.attrib.pop(ANDROID + "requestLegacyExternalStorage", None)
+    # Strip ONNX Runtime's optional telemetry ContentProvider; Aperdex is strictly offline.
+    ort_telemetry = "ai.onnxruntime.TelemetryInitializer"
+    if not any(
+        p.get(ANDROID + "name") == ort_telemetry for p in app.findall("provider")
+    ):
+        provider = ET.SubElement(app, "provider")
+        provider.set(ANDROID + "name", ort_telemetry)
+        provider.set(ANDROID + "authorities", "${applicationId}.ort-telemetry-init")
+        provider.set(TOOLS + "node", "remove")
     permissions = ET.parse(TAURI_DIR / "permissions" / "AndroidManifest.permissions.xml")
     entries = permissions.findall("uses-permission")
     replace = {p.get(ANDROID + "name") for p in entries}
@@ -48,9 +60,44 @@ def patch_android_manifest(manifest_path: Path) -> bool:
     return write_if_changed(manifest_path, xml)
 
 
+ORT_ANDROID_DEP = 'implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")'
+JNI_EXCLUDES_MARKER = "// aperdex: exclude unused 32-bit jniLibs"
+
+
+def patch_android_gradle(gradle_path: Path) -> bool:
+    if not gradle_path.is_file():
+        return False
+    text = gradle_path.read_text(encoding="utf-8")
+    updated = text
+    if ORT_ANDROID_DEP not in updated:
+        updated = re.sub(
+            r"(dependencies\s*\{\r?\n)",
+            rf"\1    {ORT_ANDROID_DEP}\n",
+            updated,
+            count=1,
+        )
+    if JNI_EXCLUDES_MARKER not in updated:
+        snippet = (
+            f"    {JNI_EXCLUDES_MARKER}\n"
+            '    packaging {\n'
+            '        jniLibs {\n'
+            '            excludes += setOf("**/armeabi-v7a/**", "**/x86/**")\n'
+            '        }\n'
+            '    }\n'
+        )
+        updated = re.sub(
+            r"(buildFeatures\s*\{\r?\n[^\}]*\}\r?\n)",
+            rf"\1{snippet}",
+            updated,
+            count=1,
+        )
+    return write_if_changed(gradle_path, updated)
+
+
 def patch_android_project(android_root: Path) -> dict[str, bool]:
     main = android_root / "app" / "src" / "main"
     manifest = main / "AndroidManifest.xml"
+    gradle = android_root / "app" / "build.gradle.kts"
     activity = next((main / "java").rglob("MainActivity.kt"), None)
     if activity is None:
         raise FileNotFoundError(f"Missing MainActivity.kt under {main}")
@@ -68,6 +115,7 @@ def patch_android_project(android_root: Path) -> dict[str, bool]:
         icon.write_bytes(png)
     return {
         "manifest_patched": patch_android_manifest(manifest),
+        "gradle_patched": patch_android_gradle(gradle),
         "activity_patched": write_if_changed(activity, updated),
         "gallery_installed": write_if_changed(activity.with_name("GalleryPlugin.kt"), plugin),
     }

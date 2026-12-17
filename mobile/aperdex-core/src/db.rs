@@ -4,6 +4,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::color::{parse_palette, ColorSwatch};
+use crate::face::{ClusteredPerson, DetectedFace, NamedPersonCentroid, StoredFace};
 use crate::types::{
     AlbumCount, ExifMeta, PersonSummary, PhotoAsset, PhotoRecord, TimelineMonth, EMBED_DIM,
 };
@@ -12,6 +13,7 @@ pub struct StoredPhotoRow {
     pub record: PhotoRecord,
     pub swatches: Vec<ColorSwatch>,
     pub embedding: Vec<f32>,
+    pub embed_version: i64,
 }
 
 pub struct MobileDb {
@@ -93,7 +95,9 @@ impl MobileDb {
                 CREATE TABLE IF NOT EXISTS persons (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL DEFAULT '',
-                    cover_photo_id INTEGER NOT NULL DEFAULT 0
+                    cover_photo_id INTEGER NOT NULL DEFAULT 0,
+                    cover_face_id INTEGER NOT NULL DEFAULT 0,
+                    rep_embedding BLOB
                 );
 
                 CREATE TABLE IF NOT EXISTS photo_persons (
@@ -101,6 +105,17 @@ impl MobileDb {
                     person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
                     PRIMARY KEY (photo_id, person_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS photo_faces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    det_score REAL NOT NULL DEFAULT 0,
+                    bbox_json TEXT NOT NULL DEFAULT '[]',
+                    face_size_px REAL NOT NULL DEFAULT 0,
+                    sharpness REAL NOT NULL DEFAULT 0,
+                    embedding BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_photo_faces_photo ON photo_faces(photo_id);
 
                 CREATE TABLE IF NOT EXISTS meta (
                     key TEXT PRIMARY KEY,
@@ -121,6 +136,8 @@ impl MobileDb {
             ("source_kind", "TEXT NOT NULL DEFAULT 'file'"),
             ("asset_key", "TEXT NOT NULL DEFAULT ''"),
             ("content_revision", "TEXT NOT NULL DEFAULT ''"),
+            ("embed_version", "INTEGER NOT NULL DEFAULT 0"),
+            ("face_scanned", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = self
                 .conn
@@ -136,6 +153,26 @@ impl MobileDb {
                         "ALTER TABLE photos ADD COLUMN {column} {declaration}"
                     ))
                     .map_err(|e| format!("add {column} migration: {e}"))?;
+            }
+        }
+        for (column, declaration) in [
+            ("cover_face_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("rep_embedding", "BLOB"),
+        ] {
+            let present: bool = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM pragma_table_info('persons') WHERE name=?1",
+                    params![column],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("inspect persons.{column} migration: {e}"))?;
+            if !present {
+                self.conn
+                    .execute_batch(&format!(
+                        "ALTER TABLE persons ADD COLUMN {column} {declaration}"
+                    ))
+                    .map_err(|e| format!("add persons.{column} migration: {e}"))?;
             }
         }
         self.conn
@@ -165,12 +202,12 @@ impl MobileDb {
     #[allow(clippy::type_complexity)]
     pub fn load_index_cursor(
         &self,
-    ) -> Result<(HashMap<String, (i64, i64)>, HashMap<String, i64>), String> {
+    ) -> Result<(HashMap<String, (i64, i64, i64, i64)>, HashMap<String, i64>), String> {
         let mut indexed = HashMap::new();
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT path, id, mtime_ns FROM photos")
+                .prepare("SELECT path, id, mtime_ns, embed_version, face_scanned FROM photos")
                 .map_err(|e| format!("prepare cursor photos: {e}"))?;
             let rows = stmt
                 .query_map([], |r| {
@@ -178,11 +215,13 @@ impl MobileDb {
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
                         r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
                     ))
                 })
                 .map_err(|e| format!("query cursor photos: {e}"))?;
             for row in rows.flatten() {
-                indexed.insert(row.0, (row.1, row.2));
+                indexed.insert(row.0, (row.1, row.2, row.3, row.4));
             }
         }
 
@@ -294,14 +333,15 @@ impl MobileDb {
         taken_at: &str,
         sharpness: f32,
         embedding: &[f32; EMBED_DIM],
+        embed_version: i64,
         palette_json: &str,
         exif: &ExifMeta,
     ) -> Result<i64, String> {
         let blob = encode_f32_blob(embedding);
         self.conn
             .execute(
-                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, source_kind, asset_key, content_revision)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'file', ?12, ?13)
+                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, embed_version, source_kind, asset_key, content_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'file', ?13, ?14)
                  ON CONFLICT(path) DO UPDATE SET
                    album_name = excluded.album_name,
                    filename = excluded.filename,
@@ -313,6 +353,7 @@ impl MobileDb {
                    taken_at = excluded.taken_at,
                    sharpness = excluded.sharpness,
                    embedding = excluded.embedding,
+                   embed_version = excluded.embed_version,
                    source_kind = excluded.source_kind,
                    asset_key = excluded.asset_key,
                    content_revision = excluded.content_revision",
@@ -328,6 +369,7 @@ impl MobileDb {
                     taken_at,
                     sharpness as f64,
                     blob,
+                    embed_version,
                     path,
                     mtime_ns.to_string()
                 ],
@@ -385,6 +427,7 @@ impl MobileDb {
         taken_at: &str,
         sharpness: f32,
         embedding: &[f32; EMBED_DIM],
+        embed_version: i64,
         palette_json: &str,
         exif: &ExifMeta,
     ) -> Result<i64, String> {
@@ -395,18 +438,19 @@ impl MobileDb {
             asset.content_revision.clone()
         };
         self.conn.execute(
-            "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, source_kind, asset_key, content_revision)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, embed_version, source_kind, asset_key, content_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(source_kind, asset_key) WHERE asset_key <> '' DO UPDATE SET
                path=excluded.path, album_name=excluded.album_name, filename=excluded.filename,
                ext=excluded.ext, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
                width=excluded.width, height=excluded.height, taken_at=excluded.taken_at,
                sharpness=excluded.sharpness, embedding=excluded.embedding,
+               embed_version=excluded.embed_version,
                content_revision=excluded.content_revision",
             params![
                 format!("asset://{source_kind}/{}", asset.asset_key), asset.album_name, asset.display_name,
                 asset.ext, asset.modified_at_ns, asset.size_bytes, width as i64, height as i64,
-                taken_at, sharpness as f64, blob, source_kind, asset.asset_key, content_revision
+                taken_at, sharpness as f64, blob, embed_version, source_kind, asset.asset_key, content_revision
             ],
         ).map_err(|e| format!("upsert library asset: {e}"))?;
 
@@ -448,12 +492,12 @@ impl MobileDb {
         &self,
         source_kind: &str,
         asset_key: &str,
-    ) -> Result<Option<(i64, String)>, String> {
+    ) -> Result<Option<(i64, String, i64, i64)>, String> {
         self.conn
             .query_row(
-                "SELECT id, content_revision FROM photos WHERE source_kind=?1 AND asset_key=?2",
+                "SELECT id, content_revision, embed_version, face_scanned FROM photos WHERE source_kind=?1 AND asset_key=?2",
                 params![source_kind, asset_key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| format!("read asset revision: {e}"))
@@ -506,8 +550,8 @@ impl MobileDb {
         self.load_rows(true, -1, 0)
     }
 
-    pub fn search_candidates(&self) -> Result<Vec<StoredPhotoRow>, String> {
-        self.load_rows(false, -1, 0)
+    pub fn search_candidates(&self, with_embeddings: bool) -> Result<Vec<StoredPhotoRow>, String> {
+        self.load_rows(with_embeddings, -1, 0)
     }
 
     /// Fetch only the visible page for the unfiltered gallery. The database
@@ -545,7 +589,8 @@ impl MobileDb {
                         COALESCE(cu.rating, 0), COALESCE(cu.rejected, 0),
                         CASE WHEN fav.photo_id IS NOT NULL THEN 1 ELSE 0 END,
                         (SELECT json_group_array(tag) FROM
-                         (SELECT tag FROM photo_tags WHERE photo_id=p.id ORDER BY tag))
+                         (SELECT tag FROM photo_tags WHERE photo_id=p.id ORDER BY tag)),
+                        p.embed_version
                  FROM photos p
                  LEFT JOIN photo_colors pc ON pc.photo_id = p.id
                  LEFT JOIN photo_exif pe ON pe.photo_id = p.id
@@ -587,10 +632,12 @@ impl MobileDb {
                     tags: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
                     match_pct: None,
                 };
+                let embed_version: i64 = r.get(20)?;
                 Ok(StoredPhotoRow {
                     record,
                     swatches,
                     embedding: decode_f32_blob(&blob),
+                    embed_version,
                 })
             })
             .map_err(|e| format!("map photos: {e}"))?;
@@ -693,7 +740,7 @@ impl MobileDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT p.id, p.name, p.cover_photo_id, COUNT(pp.photo_id) AS cnt
+                "SELECT p.id, p.name, p.cover_photo_id, p.cover_face_id, COUNT(pp.photo_id) AS cnt
                  FROM persons p
                  JOIN photo_persons pp ON pp.person_id = p.id
                  GROUP BY p.id
@@ -705,7 +752,8 @@ impl MobileDb {
                 let id: i64 = r.get(0)?;
                 let name: String = r.get(1)?;
                 let cover_photo_id: i64 = r.get(2)?;
-                let photo_count: usize = r.get::<_, i64>(3)?.max(0) as usize;
+                let cover_face_raw: i64 = r.get(3)?;
+                let photo_count: usize = r.get::<_, i64>(4)?.max(0) as usize;
                 let display_name = if name.trim().is_empty() {
                     format!("人物 {id}")
                 } else {
@@ -716,6 +764,7 @@ impl MobileDb {
                     name,
                     display_name,
                     cover_photo_id,
+                    cover_face_id: (cover_face_raw > 0).then_some(cover_face_raw),
                     photo_count,
                 })
             })
@@ -725,6 +774,123 @@ impl MobileDb {
             out.push(item.map_err(|e| format!("read person: {e}"))?);
         }
         Ok(out)
+    }
+
+    pub fn replace_photo_faces(
+        &self,
+        photo_id: i64,
+        faces: &[DetectedFace],
+    ) -> Result<Vec<(i64, [f32; 4])>, String> {
+        self.conn
+            .execute("DELETE FROM photo_faces WHERE photo_id = ?1", params![photo_id])
+            .map_err(|e| format!("clear photo faces: {e}"))?;
+
+        let mut inserted = Vec::with_capacity(faces.len());
+        for f in faces {
+            let bbox_json = serde_json::to_string(&f.bbox_norm).unwrap_or_else(|_| "[]".into());
+            let blob = encode_f32_blob(&f.embedding);
+            self.conn
+                .execute(
+                    "INSERT INTO photo_faces (photo_id, det_score, bbox_json, face_size_px, sharpness, embedding)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        photo_id,
+                        f.det_score as f64,
+                        bbox_json,
+                        f.face_size_px as f64,
+                        f.sharpness as f64,
+                        blob
+                    ],
+                )
+                .map_err(|e| format!("insert photo face: {e}"))?;
+            inserted.push((self.conn.last_insert_rowid(), f.bbox_norm));
+        }
+
+        self.conn
+            .execute(
+                "UPDATE photos SET face_scanned = 1 WHERE id = ?1",
+                params![photo_id],
+            )
+            .map_err(|e| format!("mark face_scanned: {e}"))?;
+        Ok(inserted)
+    }
+
+    pub fn load_all_faces(&self) -> Result<Vec<StoredFace>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, photo_id, det_score, face_size_px, sharpness, embedding
+                 FROM photo_faces
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| format!("prepare load_all_faces: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let blob: Vec<u8> = r.get(5)?;
+                Ok(StoredFace {
+                    face_id: r.get(0)?,
+                    photo_id: r.get(1)?,
+                    det_score: r.get::<_, f64>(2)? as f32,
+                    face_size_px: r.get::<_, f64>(3)? as f32,
+                    sharpness: r.get::<_, f64>(4)? as f32,
+                    embedding: decode_f32_blob(&blob),
+                })
+            })
+            .map_err(|e| format!("query load_all_faces: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read stored face: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn named_person_centroids(&self) -> Result<Vec<NamedPersonCentroid>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, rep_embedding FROM persons WHERE TRIM(name) <> '' AND rep_embedding IS NOT NULL")
+            .map_err(|e| format!("prepare named_person_centroids: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let blob: Vec<u8> = r.get(1)?;
+                Ok(NamedPersonCentroid {
+                    name: r.get(0)?,
+                    rep_embedding: decode_f32_blob(&blob),
+                })
+            })
+            .map_err(|e| format!("query named_person_centroids: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("read named centroid: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn replace_clustered_people(&self, clusters: &[ClusteredPerson]) -> Result<usize, String> {
+        // Keep manually created groups (those with no rep_embedding) intact; replace auto-clustered rows.
+        self.conn
+            .execute("DELETE FROM persons WHERE rep_embedding IS NOT NULL", [])
+            .map_err(|e| format!("clear clustered persons: {e}"))?;
+
+        for cl in clusters {
+            let blob = encode_f32_blob(&cl.rep_embedding);
+            self.conn
+                .execute(
+                    "INSERT INTO persons (name, cover_photo_id, cover_face_id, rep_embedding)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![cl.name.trim(), cl.cover_photo_id, cl.cover_face_id, blob],
+                )
+                .map_err(|e| format!("insert clustered person: {e}"))?;
+            let person_id = self.conn.last_insert_rowid();
+            for &pid in &cl.photo_ids {
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO photo_persons (photo_id, person_id) VALUES (?1, ?2)",
+                        params![pid, person_id],
+                    )
+                    .map_err(|e| format!("link clustered photo_person: {e}"))?;
+            }
+        }
+        Ok(clusters.len())
     }
 
     pub fn rename_person(&self, person_id: i64, name: &str) -> Result<(), String> {
