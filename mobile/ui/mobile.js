@@ -489,10 +489,13 @@
         renderTimelineRail();
         renderOrganizeGrid();
         renderGalleryAccess();
-        if (!append && !state.initialBottomScrolled && state.photos.length > 0 && state.activeTab === "tabPhotos") {
+        if (!append && !state.initialBottomScrolled && state.photos.length >= 12 && state.activeTab === "tabPhotos") {
           state.initialBottomScrolled = true;
           requestAnimationFrame(() => {
-            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+            const overflow = document.documentElement.scrollHeight - window.innerHeight;
+            if (overflow > 360) {
+              window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+            }
           });
         }
       }
@@ -1021,6 +1024,11 @@
 
     const extracted = extractQueryPill(rawQuery, state.searchSelectedPeople);
     const fromRect = document.getElementById("searchInputWrap").getBoundingClientRect();
+    const hadSoftKeyboard = Boolean(
+      window.visualViewport && window.innerHeight - window.visualViewport.height > 120
+    );
+    // Start dismissing soft keyboard early while the query runs in parallel
+    input.blur();
 
     // Prepare Screen 3 underneath so we know the exact destination rect
     const triageEl = document.getElementById("triageOverlay");
@@ -1058,9 +1066,27 @@
     }
     state.triagePhotos = matched;
 
+    // Wait briefly for Android soft keyboard collapse before measuring full-screen target rect
+    if (hadSoftKeyboard && window.visualViewport && window.innerHeight - window.visualViewport.height > 120) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.visualViewport.removeEventListener("resize", onResize);
+          resolve();
+        };
+        const onResize = () => {
+          if (window.innerHeight - window.visualViewport.height < 80) finish();
+        };
+        window.visualViewport.addEventListener("resize", onResize);
+        setTimeout(finish, 240);
+      });
+    }
+
     // Show Screen 3 & measure destination pill
-    input.blur();
     state.searchOpen = false;
+    document.getElementById("searchOverlay").style.height = "";
     state.triageOpen = true;
     triageEl.classList.remove("hidden");
     const targetPill = document.getElementById("triageSearchPill");
@@ -1127,6 +1153,9 @@
     front.style.transform = "";
     front.style.opacity = "1";
     front.classList.remove("dragging");
+    back.style.top = "";
+    back.style.height = "";
+    back.style.opacity = "";
     hintLeft.classList.remove("is-hot-left");
     hintRight.classList.remove("is-hot-right");
     hintLeft.classList.toggle("is-faded", state.triageHintsDismissed);
@@ -1184,11 +1213,17 @@
     state.triageHintsDismissed = true;
 
     const front = document.getElementById("triageCardFront");
+    const back = document.getElementById("triageCardBack");
     const flyX = direction === "left" ? -480 : 480;
     const rot = direction === "left" ? -16 : 16;
     front.classList.remove("dragging");
     front.style.transform = `translate3d(${flyX}px, 16px, 0) rotate(${rot}deg)`;
     front.style.opacity = "0";
+    if (!back.classList.contains("hidden")) {
+      back.style.top = "0";
+      back.style.height = "82%";
+      back.style.opacity = "1";
+    }
 
     const patch = direction === "left" ? { rejected: true } : { favorite: true, rejected: false };
     if (direction === "right" && !state.triageSelectedIds.includes(current.id)) {
@@ -2632,6 +2667,8 @@
     document.getElementById("themeToggleBtn").onclick = () => {
       state.theme = state.theme === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", state.theme);
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) themeMeta.setAttribute("content", state.theme === "dark" ? "#0f0f11" : "#f5f5f5");
       applyLanguage();
     };
 

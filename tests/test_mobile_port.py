@@ -269,4 +269,9 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     assert "submitSearchWithMorph" in js
     assert "archiveCurrentPhotoSet" in js
 
+    # Android WebView guards: prevent vertical chip wrap and dark-sheet nested blur contrast bugs
+    assert "white-space: nowrap;" in css
+    assert ".frosted-sheet .glass-chip" in css
+    assert "backdrop-filter: none;" in css
+
 
