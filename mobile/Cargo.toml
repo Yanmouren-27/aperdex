@@ -3,6 +3,6 @@ members = ["aperdex-core"]
 resolver = "2"
 
 [workspace.package]
-version = "1.6.0-beta.4"
+version = "1.6.0-beta.5"
 edition = "2021"
 license = "MIT"
