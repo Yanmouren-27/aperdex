@@ -118,7 +118,7 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
-    assert version == "1.6.0-beta.7"
+    assert version == "1.6.0-beta.8"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
@@ -128,7 +128,7 @@ def test_mobile_release_versions_match() -> None:
         assert pkg["version"] == version
         if filename == "package-lock.json":
             assert pkg["packages"][""]["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] >= 1_006_007  # beta.7
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_008  # beta.8
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 

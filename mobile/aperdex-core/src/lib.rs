@@ -1043,6 +1043,78 @@ mod tests {
     }
 
     #[test]
+    fn prune_stale_qnn_context_caches_removes_only_older_same_stem_ctx_files() {
+        use crate::inference::{
+            prune_orphaned_qnn_temp_files, prune_stale_qnn_context_caches, qnn_context_cache_path,
+        };
+
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("qnn_cache");
+        let model_path = Path::new("vision_mobile_int8.onnx");
+
+        // Missing cache dir is handled cleanly.
+        let fresh = qnn_context_cache_path(&cache_dir, model_path, 89_468_507, "qti/sun/15/new");
+        assert_eq!(prune_stale_qnn_context_caches(&cache_dir, model_path, &fresh), 0);
+
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let stale_ota = qnn_context_cache_path(&cache_dir, model_path, 89_468_507, "qti/sun/15/old");
+        let stale_sdk = cache_dir.join("vision_mobile_int8_89468507_001122334455_qnn280_q245.ctx.onnx");
+        let same_stem_tmp = cache_dir.join("vision_mobile_int8_89468507_tmp_qnn290_q253.ctx.tmp.onnx");
+        let other_stem_ctx = cache_dir.join("text_mobile_int8_120571696_oldfp0000000_qnn290_q253.ctx.onnx");
+        let extended_stem_ctx =
+            cache_dir.join("vision_mobile_int8_v2_89468507_oldfp0000000_qnn290_q253.ctx.onnx");
+        let numeric_suffix_stem_ctx =
+            cache_dir.join("vision_mobile_int8_2_89468507_001122334455_qnn290_q253.ctx.onnx");
+        let other_tmp = cache_dir.join("text_mobile_int8_120571696_inprogress.tmp.onnx");
+
+        for f in [
+            &fresh,
+            &stale_ota,
+            &stale_sdk,
+            &same_stem_tmp,
+            &other_stem_ctx,
+            &extended_stem_ctx,
+            &numeric_suffix_stem_ctx,
+            &other_tmp,
+        ] {
+            std::fs::write(f, b"dummy").unwrap();
+        }
+
+        let removed = prune_stale_qnn_context_caches(&cache_dir, model_path, &fresh);
+        assert_eq!(removed, 2, "must remove exactly the 2 stale same-stem .ctx.onnx files");
+        assert!(fresh.exists(), "fresh .ctx.onnx must be retained");
+        assert!(!stale_ota.exists(), "stale OTA fingerprint .ctx.onnx must be pruned");
+        assert!(!stale_sdk.exists(), "stale QNN SDK tag .ctx.onnx must be pruned");
+        assert!(same_stem_tmp.exists(), "in-flight .tmp.onnx must never be touched");
+        assert!(other_stem_ctx.exists(), "unrelated model stem .ctx.onnx must never be touched");
+        assert!(
+            extended_stem_ctx.exists(),
+            "prefix-extended model stem .ctx.onnx must never be touched"
+        );
+        assert!(
+            numeric_suffix_stem_ctx.exists(),
+            "numeric-suffixed model stem .ctx.onnx must never be touched"
+        );
+        assert!(other_tmp.exists(), "unrelated in-flight .tmp.onnx must never be touched");
+
+        // Orphaned crashed-compile `.ctx.tmp.onnx` for the same stem is pruned only when
+        // explicitly sweeping under QNN_CACHE_LOCK, never touching valid `.ctx.onnx` or other stems.
+        let orphan_same_stem_tmp =
+            cache_dir.join("vision_mobile_int8_89468507_001122334455_qnn290_q253.ctx.tmp.onnx");
+        let orphan_numeric_stem_tmp =
+            cache_dir.join("vision_mobile_int8_2_89468507_001122334455_qnn290_q253.ctx.tmp.onnx");
+        std::fs::write(&orphan_same_stem_tmp, b"partial").unwrap();
+        std::fs::write(&orphan_numeric_stem_tmp, b"partial").unwrap();
+
+        let pruned_tmp = prune_orphaned_qnn_temp_files(&cache_dir, model_path);
+        assert_eq!(pruned_tmp, 1, "must remove only the canonical same-stem orphaned .ctx.tmp.onnx");
+        assert!(!orphan_same_stem_tmp.exists());
+        assert!(orphan_numeric_stem_tmp.exists());
+        assert!(fresh.exists());
+        assert!(other_tmp.exists());
+    }
+
+    #[test]
     fn sequential_unnamed_people_multi_person_search_and_clear_face_data() {
         use crate::face::{ClusteredPerson, DetectedFace};
         use crate::types::EMBED_DIM;

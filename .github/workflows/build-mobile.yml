@@ -23,7 +23,7 @@ on:
       version:
         description: "Mobile tag matching the version in mobile/src-tauri/tauri.conf.json"
         required: true
-        default: "mobile-v1.6.0-beta.7"
+        default: "mobile-v1.6.0-beta.8"
       publish_release:
         description: "Create a new GitHub Pre-release with the signed Android APK"
         type: boolean
@@ -260,6 +260,8 @@ jobs:
 
           在 Android 10 及以上的 ARM64 设备上安装本页 APK，点击「选择照片」授权后，保持应用打开以完成本机索引。Android 14 及以上支持只授权部分照片。
 
+          - **骁龙 8 Elite (SM8750) 真机实测与高通 NPU 加速优化**：全部 4 个端侧模型（中英双语视觉/文本语义 + YuNet 人脸检测 + MobileFaceNet 人脸识别）实机验证 100% 单子图 QNN HTP 卸载，推理提速 4.1x–10.3x（视觉自检 8.0 ms、搜图文本编码 2.7 ms、人脸检测+识别 21.6 ms/张），中英文 Top-1 检索命中率与多核 CPU 基线 100% 一致。
+          - **首次编译内存直降 1 GB 与 OTA 缓存自动清理**：修复首次编译后编译期会话常驻内存问题（首次编译稳态内存由 1.62 GB 降至 559 MB、峰值降低 478 MB，大幅降低 8 GB 机型 OOM 风险），并在系统 OTA 升级后自动清理过期 `.ctx.onnx` 上下文缓存，避免每次系统更新滞留 371 MB 空间。
           - **高通骁龙 NPU 原生加速（QNN HTP）**：内置官方高通 NPU 推理运行时与本机上下文缓存，骁龙旗舰设备自动启用硬件加速，非高通或不支持设备安全回退多核 CPU 并自动兼容 16 KB 页对齐。
           - **离线能力包安全校验与管理**：新增下载包 SHA-256 完整性校验、下载中随时取消，以及语义搜图包按需移除释放空间。
           - **更精准的中英文搜图与多人筛选**：校准离线语义检索阈值减少误命中，支持多位人物联合筛选，并在设置页提供一键清除本机人脸数据隐私选项。

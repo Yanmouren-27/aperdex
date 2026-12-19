@@ -147,6 +147,106 @@ pub fn qnn_context_cache_path(
     cache_dir.join(format!("{stem}_{file_len}_{fp_hash12}_qnn290_q253.ctx.onnx"))
 }
 
+/// Extract the model stem from a canonical QNN context cache filename
+/// `<stem>_<file_len>_<fp_hash12>_qnn<ver>_q<ver>.ctx.onnx` by parsing from the right,
+/// so numeric-suffixed stems (e.g. `vision_mobile_int8_2`) never collide with `vision_mobile_int8`.
+fn parse_qnn_context_cache_stem(file_name: &str) -> Option<&str> {
+    let body = file_name.strip_suffix(".ctx.onnx")?;
+    let (rest, q_tag) = body.rsplit_once('_')?;
+    let q_digits = q_tag.strip_prefix('q')?;
+    if q_digits.is_empty() || !q_digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (rest, qnn_tag) = rest.rsplit_once('_')?;
+    let qnn_digits = qnn_tag.strip_prefix("qnn")?;
+    if qnn_digits.is_empty() || !qnn_digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (rest, fp_hash12) = rest.rsplit_once('_')?;
+    if fp_hash12.len() != 12 || !fp_hash12.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (stem, file_len) = rest.rsplit_once('_')?;
+    if stem.is_empty() || file_len.is_empty() || !file_len.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(stem)
+}
+
+/// Remove orphaned QNN temp cache files (`<canonical>.ctx.tmp.onnx`) for the exact same
+/// model `stem` left behind by a previously crashed/killed compile. Must only be called
+/// while holding `QNN_CACHE_LOCK` so no in-flight compile for this process is active.
+pub fn prune_orphaned_qnn_temp_files(cache_dir: &Path, model_path: &Path) -> usize {
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model");
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let Some(name_str) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(base) = name_str.strip_suffix(".tmp.onnx") else {
+            continue;
+        };
+        let candidate_ctx = format!("{base}.onnx");
+        if parse_qnn_context_cache_stem(&candidate_ctx) == Some(stem) {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+    }
+    removed
+}
+
+/// Remove stale QNN HTP context cache files in `cache_dir` belonging to the exact same
+/// model `stem` while keeping `keep_path` intact and never touching unrelated stems
+/// (including numeric- or version-suffixed stems) or `.tmp.onnx` files.
+pub fn prune_stale_qnn_context_caches(
+    cache_dir: &Path,
+    model_path: &Path,
+    keep_path: &Path,
+) -> usize {
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model");
+    let keep_name = keep_path.file_name().and_then(|s| s.to_str());
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let Some(name_str) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if keep_name == Some(name_str.as_str()) {
+            continue;
+        }
+        if parse_qnn_context_cache_stem(&name_str) == Some(stem) {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
+    }
+    removed
+}
+
 /// Build `QNNExecutionProvider.*`-prefixed options for `SessionBuilder::with_devices`.
 /// (`ort 2.0.0-rc.15` strips the `"QNNExecutionProvider."` prefix before passing to ORT.)
 /// Note: `libonnxruntime_providers_qnn.so` rejects setting BOTH `backend_path` and
@@ -528,7 +628,8 @@ pub mod ort_backend {
     use ort::value::Tensor;
 
     use super::{
-        build_qnn_device_options, current_build_fingerprint, normalize_l2, qnn_context_cache_path,
+        build_qnn_device_options, current_build_fingerprint, normalize_l2,
+        prune_orphaned_qnn_temp_files, prune_stale_qnn_context_caches, qnn_context_cache_path,
         VisionTextRunner,
     };
     use crate::preprocess::preprocess_clip_tensor;
@@ -542,6 +643,10 @@ pub mod ort_backend {
     // is never cached permanently for the rest of the process lifetime.
     static SHARED_ORT_ENV: Mutex<Option<Arc<Environment>>> = Mutex::new(None);
     static QNN_EP_REGISTERED_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+    // Serialize QNN cache reads, compiles, atomic publishes, reloads, and failure cleanups
+    // so concurrent startup warmup and Settings self-checks never race on cache files or
+    // double-compile large models in RAM simultaneously.
+    static QNN_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
     fn candidate_ort_dylibs() -> Vec<PathBuf> {
         let mut out = Vec::new();
@@ -715,6 +820,66 @@ pub mod ort_backend {
         Ok(builder)
     }
 
+    fn build_cached_qnn_session(
+        env: &Environment,
+        ctx_path: &Path,
+        threads: usize,
+        perf_mode: &str,
+        backend_path: Option<&str>,
+        dim_overrides: &[(&str, i64)],
+    ) -> Result<Session, String> {
+        let opts = build_qnn_device_options(perf_mode, backend_path, true);
+        let builder = Session::builder(env)
+            .map_err(|e| format!("ort qnn ctx builder: {e}"))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| format!("ort opt level: {e}"))?
+            .with_intra_threads(threads)
+            .map_err(|e| format!("ort threads: {e}"))?
+            .with_memory_pattern(false)
+            .map_err(|e| format!("ort mem pattern: {e}"))?;
+        let builder = apply_dim_overrides(builder, dim_overrides)?;
+        let npu_devices = env
+            .devices()
+            .filter(|d| {
+                d.ep().ok() == Some(QNN_EP_NAME) && d.hardware_device().ty() == DeviceType::NPU
+            })
+            .take(1);
+        let builder = builder
+            .with_devices(npu_devices, Some(&opts))
+            .map_err(|e| format!("ort qnn ctx with_devices: {e}"))?;
+        commit_with_timeout(builder, ctx_path, QNN_COMPILE_TIMEOUT)
+    }
+
+    fn build_uncached_qnn_session(
+        env: &Environment,
+        model_path: &Path,
+        threads: usize,
+        perf_mode: &str,
+        backend_path: Option<&str>,
+        dim_overrides: &[(&str, i64)],
+    ) -> Result<Session, String> {
+        let opts = build_qnn_device_options(perf_mode, backend_path, false);
+        let builder = Session::builder(env)
+            .map_err(|e| format!("ort qnn builder: {e}"))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| format!("ort opt level: {e}"))?
+            .with_intra_threads(threads)
+            .map_err(|e| format!("ort threads: {e}"))?
+            .with_memory_pattern(false)
+            .map_err(|e| format!("ort mem pattern: {e}"))?;
+        let builder = apply_dim_overrides(builder, dim_overrides)?;
+        let npu_devices = env
+            .devices()
+            .filter(|d| {
+                d.ep().ok() == Some(QNN_EP_NAME) && d.hardware_device().ty() == DeviceType::NPU
+            })
+            .take(1);
+        let builder = builder
+            .with_devices(npu_devices, Some(&opts))
+            .map_err(|e| format!("ort qnn with_devices: {e}"))?;
+        commit_with_timeout(builder, model_path, QNN_COMPILE_TIMEOUT)
+    }
+
     fn try_build_qnn_session(
         env: &Environment,
         model_path: &Path,
@@ -733,7 +898,9 @@ pub mod ort_backend {
         let backend_path = qnn_backend_lib_path();
 
         if let Some(dir) = cache_dir {
+            let _cache_guard = QNN_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let _ = fs::create_dir_all(dir);
+            let _ = prune_orphaned_qnn_temp_files(dir, model_path);
             let file_len = fs::metadata(model_path).map(|m| m.len()).unwrap_or(0);
             let fp = current_build_fingerprint();
             let final_ctx = qnn_context_cache_path(dir, model_path, file_len, &fp);
@@ -743,40 +910,18 @@ pub mod ort_backend {
                 .map(|m| m.len() > 1024)
                 .unwrap_or(false)
             {
-                let opts = build_qnn_device_options(perf_mode, backend_path.as_deref(), true);
-                let builder_res = Session::builder(env)
-                    .map_err(|e| format!("ort qnn ctx builder: {e}"))
-                    .and_then(|b| {
-                        b.with_optimization_level(GraphOptimizationLevel::Level3)
-                            .map_err(|e| format!("ort opt level: {e}"))
-                    })
-                    .and_then(|b| {
-                        b.with_intra_threads(threads)
-                            .map_err(|e| format!("ort threads: {e}"))
-                    })
-                    .and_then(|b| {
-                        b.with_memory_pattern(false)
-                            .map_err(|e| format!("ort mem pattern: {e}"))
-                    })
-                    .and_then(|b| apply_dim_overrides(b, dim_overrides))
-                    .and_then(|b| {
-                        let npu_devices = env
-                            .devices()
-                            .filter(|d| {
-                                d.ep().ok() == Some(QNN_EP_NAME)
-                                    && d.hardware_device().ty() == DeviceType::NPU
-                            })
-                            .take(1);
-                        b.with_devices(npu_devices, Some(&opts))
-                            .map_err(|e| format!("ort qnn ctx with_devices: {e}"))
-                    });
-
-                match builder_res
-                    .and_then(|b| commit_with_timeout(b, &final_ctx, QNN_COMPILE_TIMEOUT))
-                {
+                match build_cached_qnn_session(
+                    env,
+                    &final_ctx,
+                    threads,
+                    perf_mode,
+                    backend_path.as_deref(),
+                    dim_overrides,
+                ) {
                     Ok(sess) => {
+                        let pruned = prune_stale_qnn_context_caches(dir, model_path, &final_ctx);
                         eprintln!(
-                            "[aperdex-qnn] loaded cached HTP context: {}",
+                            "[aperdex-qnn] loaded cached HTP context: {} (pruned {pruned} stale)",
                             final_ctx.display()
                         );
                         return Ok((sess, true));
@@ -791,7 +936,8 @@ pub mod ort_backend {
                 }
             }
 
-            // 2) Compile path: compile source .onnx on QNN HTP and atomically persist .ctx.onnx.
+            // 2) Compile path: compile source .onnx on QNN HTP into a deterministic temp file
+            //    under `QNN_CACHE_LOCK` and atomically publish to `final_ctx`.
             let tmp_name = format!(
                 "{}.tmp.onnx",
                 final_ctx
@@ -831,7 +977,7 @@ pub mod ort_backend {
                 .map_err(|e| format!("ort qnn with_devices: {e}"))?;
 
             match commit_with_timeout(builder, model_path, QNN_COMPILE_TIMEOUT) {
-                Ok(sess) => {
+                Ok(compiled_sess) => {
                     let cached = if fs::metadata(&tmp_ctx)
                         .map(|m| m.len() > 1024)
                         .unwrap_or(false)
@@ -843,6 +989,7 @@ pub mod ort_backend {
                             true
                         } else {
                             let _ = fs::remove_file(&tmp_ctx);
+                            let _ = fs::remove_file(&final_ctx);
                             false
                         }
                     } else {
@@ -850,12 +997,49 @@ pub mod ort_backend {
                         false
                     };
                     if cached {
+                        let pruned = prune_stale_qnn_context_caches(dir, model_path, &final_ctx);
                         eprintln!(
-                            "[aperdex-qnn] compiled & cached HTP context: {}",
+                            "[aperdex-qnn] compiled & cached HTP context: {} (pruned {pruned} stale)",
                             final_ctx.display()
                         );
+                        // Drop the compile-time session before loading `final_ctx` so QNN's
+                        // `libQnnHtpPrepare.so` compiler IR (~600-740 MB per large model) is
+                        // released immediately instead of staying pinned in RAM until app kill.
+                        drop(compiled_sess);
+                        match build_cached_qnn_session(
+                            env,
+                            &final_ctx,
+                            threads,
+                            perf_mode,
+                            backend_path.as_deref(),
+                            dim_overrides,
+                        ) {
+                            Ok(warm_sess) => {
+                                eprintln!(
+                                    "[aperdex-qnn] reloaded freshly cached HTP context: {}",
+                                    final_ctx.display()
+                                );
+                                return Ok((warm_sess, true));
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[aperdex-qnn] reload of freshly cached context {} failed ({err}); removing cache and retrying uncached QNN",
+                                    final_ctx.display()
+                                );
+                                let _ = fs::remove_file(&final_ctx);
+                                let uncached_sess = build_uncached_qnn_session(
+                                    env,
+                                    model_path,
+                                    threads,
+                                    perf_mode,
+                                    backend_path.as_deref(),
+                                    dim_overrides,
+                                )?;
+                                return Ok((uncached_sess, false));
+                            }
+                        }
                     }
-                    return Ok((sess, cached));
+                    return Ok((compiled_sess, false));
                 }
                 Err(err) => {
                     let _ = fs::remove_file(&tmp_ctx);
@@ -865,26 +1049,14 @@ pub mod ort_backend {
         }
 
         // Uncached QNN session fallback when no cache_dir is provided.
-        let opts = build_qnn_device_options(perf_mode, backend_path.as_deref(), false);
-        let mut builder = Session::builder(env)
-            .map_err(|e| format!("ort qnn builder: {e}"))?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
-            .map_err(|e| format!("ort opt level: {e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| format!("ort threads: {e}"))?
-            .with_memory_pattern(false)
-            .map_err(|e| format!("ort mem pattern: {e}"))?;
-        builder = apply_dim_overrides(builder, dim_overrides)?;
-        let npu_devices = env
-            .devices()
-            .filter(|d| {
-                d.ep().ok() == Some(QNN_EP_NAME) && d.hardware_device().ty() == DeviceType::NPU
-            })
-            .take(1);
-        builder = builder
-            .with_devices(npu_devices, Some(&opts))
-            .map_err(|e| format!("ort qnn with_devices: {e}"))?;
-        let sess = commit_with_timeout(builder, model_path, QNN_COMPILE_TIMEOUT)?;
+        let sess = build_uncached_qnn_session(
+            env,
+            model_path,
+            threads,
+            perf_mode,
+            backend_path.as_deref(),
+            dim_overrides,
+        )?;
         Ok((sess, false))
     }
 
