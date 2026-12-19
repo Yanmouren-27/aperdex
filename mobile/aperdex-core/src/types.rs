@@ -172,6 +172,9 @@ fn default_orientation() -> u32 {
 pub struct PhotoAssetPage {
     pub assets: Vec<PhotoAsset>,
     pub next_cursor: Option<String>,
+    /// Optional total visible asset count returned on the first page so progress bars stay stable.
+    #[serde(default)]
+    pub total_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +196,10 @@ pub trait PhotoSource: Send + Sync {
     fn authorization_status(&self) -> Result<PhotoPermissionStatus, String>;
     fn request_authorization(&self) -> Result<PhotoPermissionStatus, String>;
     fn list_assets(&self, cursor: Option<&str>, limit: usize) -> Result<PhotoAssetPage, String>;
+    /// Optional native EXIF lookup called only for assets about to be indexed (when resized bytes strip EXIF).
+    fn read_asset_metadata(&self, _asset_key: &str) -> Result<ExifMeta, String> {
+        Ok(ExifMeta::default())
+    }
     /// Return a local analysis-resolution image without fetching an unneeded original.
     fn read_analysis_image(&self, asset_key: &str, max_edge: u32) -> Result<Vec<u8>, String>;
     fn read_thumbnail(&self, asset_key: &str, max_edge: u32) -> Result<Vec<u8>, String>;
@@ -359,6 +366,10 @@ pub struct ScanProgress {
     pub current_file: String,
     pub last_error: Option<String>,
     pub elapsed_ms: f32,
+    #[serde(default)]
+    pub eta_seconds: Option<u32>,
+    #[serde(default)]
+    pub can_resume: bool,
 }
 
 impl Default for ScanProgress {
@@ -374,6 +385,8 @@ impl Default for ScanProgress {
             current_file: String::new(),
             last_error: None,
             elapsed_ms: 0.0,
+            eta_seconds: None,
+            can_resume: false,
         }
     }
 }

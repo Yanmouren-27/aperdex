@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -265,7 +266,7 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
     fun visibleKeys(invoke: Invoke) = background(invoke) {
         val keys = mutableListOf<String>()
         resolver.query(Media.EXTERNAL_CONTENT_URI, arrayOf(Media.VOLUME_NAME, Media._ID),
-            NEVER_PENDING, null, null)?.use { rows ->
+            SUPPORTED_MEDIA, null, null)?.use { rows ->
             while (rows.moveToNext()) {
                 val volume = rows.getString(0) ?: DEFAULT_VOLUME
                 keys.add(key(volume, rows.getLong(1)))
@@ -280,12 +281,23 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
         val args = invoke.getArgs()
         val limit = args.getInt("limit").coerceIn(1, 200)
         val after = args.optString("cursor", "")
+        val totalCount: Int? = if (after.isEmpty()) {
+            resolver.query(
+                Media.EXTERNAL_CONTENT_URI,
+                arrayOf(Media._ID),
+                SUPPORTED_MEDIA,
+                null,
+                null
+            )?.use { it.count }
+        } else {
+            null
+        }
         val projection = mutableListOf(Media._ID, Media.VOLUME_NAME, Media.DISPLAY_NAME,
             Media.BUCKET_DISPLAY_NAME, Media.SIZE, Media.DATE_MODIFIED, Media.DATE_TAKEN,
             Media.WIDTH, Media.HEIGHT, Media.ORIENTATION)
         if (Build.VERSION.SDK_INT >= 30) projection.add(Media.GENERATION_MODIFIED)
         val query = Bundle().apply {
-            var selection = NEVER_PENDING
+            var selection = SUPPORTED_MEDIA
             if (after.isNotEmpty()) {
                 val id = after.substringAfter(':').toLong().toString()
                 selection += " AND (_id < ? OR (_id = ? AND volume_name < ?))"
@@ -327,7 +339,105 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
                 ))
             }
         } ?: error("相册暂时不可用")
-        invoke.resolveObject(mapOf("assets" to assets, "next_cursor" to next))
+        invoke.resolveObject(mapOf("assets" to assets, "next_cursor" to next, "total_count" to totalCount))
+    }
+
+    private fun combineMakeModel(make: String?, model: String?): String {
+        val mk = make?.trim().orEmpty()
+        val md = model?.trim().orEmpty()
+        return when {
+            mk.isNotEmpty() && md.isNotEmpty() ->
+                if (md.lowercase(Locale.ROOT).startsWith(mk.lowercase(Locale.ROOT))) md else "$mk $md"
+            md.isNotEmpty() -> md
+            mk.isNotEmpty() -> mk
+            else -> ""
+        }
+    }
+
+    private fun normalizeExifDateTime(raw: String?): String {
+        val s = raw?.trim().orEmpty()
+        if (s.length >= 10 && s[4] == ':' && s[7] == ':') {
+            return s.substring(0, 4) + "-" + s.substring(5, 7) + "-" + s.substring(8)
+        }
+        return s
+    }
+
+    private fun parseExifRational(raw: String?): Double? {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return null
+        val slash = s.indexOf('/')
+        if (slash > 0) {
+            val num = s.substring(0, slash).toDoubleOrNull() ?: return null
+            val den = s.substring(slash + 1).toDoubleOrNull() ?: return null
+            return if (den != 0.0) num / den else null
+        }
+        return s.toDoubleOrNull()
+    }
+
+    @Command
+    fun readExif(invoke: Invoke) = background(invoke) {
+        val args = invoke.getArgs()
+        val targetUri = uri(args.getString("key"))
+        var camera = ""
+        var lens = ""
+        var exposure = ""
+        var takenAt = ""
+        try {
+            resolver.openFileDescriptor(targetUri, "r")?.use { pfd ->
+                val exif = ExifInterface(pfd.fileDescriptor)
+                camera = combineMakeModel(
+                    exif.getAttribute(ExifInterface.TAG_MAKE),
+                    exif.getAttribute(ExifInterface.TAG_MODEL)
+                )
+                lens = combineMakeModel(
+                    exif.getAttribute("LensMake"),
+                    exif.getAttribute("LensModel")
+                )
+                takenAt = normalizeExifDateTime(
+                    exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                        ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                )
+                val parts = mutableListOf<String>()
+                val fl35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+                val fl = if (fl35 > 0) fl35.toDouble() else parseExifRational(exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH))
+                if (fl != null && fl > 0.0) {
+                    parts.add("${kotlin.math.round(fl).toInt()}mm")
+                }
+                val fnum = parseExifRational(exif.getAttribute(ExifInterface.TAG_F_NUMBER))
+                if (fnum != null && fnum > 0.0) {
+                    val s = String.format(Locale.ROOT, "%.1f", fnum).removeSuffix(".0")
+                    parts.add("f/$s")
+                }
+                val exp = parseExifRational(exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME))
+                if (exp != null && exp > 0.0) {
+                    if (exp < 1.0) {
+                        val denom = kotlin.math.round(1.0 / exp).toInt().coerceAtLeast(1)
+                        parts.add("1/${denom}s")
+                    } else {
+                        val s = String.format(Locale.ROOT, "%.1f", exp).removeSuffix(".0")
+                        parts.add("${s}s")
+                    }
+                }
+                @Suppress("DEPRECATION")
+                val isoStr = exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
+                    ?: exif.getAttribute("PhotographicSensitivity")
+                val iso = isoStr?.trim()?.substringBefore(',')?.trim()?.toIntOrNull()
+                if (iso != null && iso > 0) {
+                    parts.add("ISO $iso")
+                }
+                exposure = parts.joinToString(" · ")
+            }
+        } catch (_: Throwable) {
+            // Non-EXIF images (PNG/WebP/etc.) safely return empty metadata.
+        }
+        invoke.resolveObject(mapOf(
+            "camera" to camera,
+            "lens" to lens,
+            "exposure" to exposure,
+            "taken_at" to takenAt,
+            "lat" to null,
+            "lon" to null
+        ))
     }
 
     private fun decodeSoftwareBitmap(uri: Uri, maxEdge: Int): Bitmap =
@@ -411,5 +521,8 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
         private val QUALCOMM_PREFIX_MARKERS = listOf("sm8", "sm7", "sm6", "sdm")
         private val NEVER_PENDING = if (Build.VERSION.SDK_INT >= 30)
             "is_pending = 0 AND is_trashed = 0" else "is_pending = 0"
+        private val SUPPORTED_MEDIA =
+            "$NEVER_PENDING AND (${Media.MIME_TYPE} IS NULL OR LOWER(${Media.MIME_TYPE}) <> 'image/svg+xml') " +
+                "AND LOWER(COALESCE(${Media.DISPLAY_NAME}, '')) NOT LIKE '%.svg'"
     }
 }

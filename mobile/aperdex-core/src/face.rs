@@ -592,6 +592,7 @@ pub mod ort_face {
         rec: Mutex<(Session, AccelBackend)>,
         det_input_name: String,
         rec_input_name: String,
+        context_cached: bool,
     }
 
     impl OrtFaceEngine {
@@ -610,7 +611,7 @@ pub mod ort_face {
                 AccelBackend::Cpu => AccelBackend::Cpu,
                 _ => AccelBackend::XnnpackCpu,
             };
-            let (mut det, mut det_actual, _) = build_mobile_session_with_options(
+            let (mut det, mut det_actual, mut det_cached) = build_mobile_session_with_options(
                 det_path,
                 face_backend,
                 cache_dir,
@@ -627,7 +628,7 @@ pub mod ort_face {
                     eprintln!(
                         "[aperdex-face] QNN detector probe failed ({err}); falling back to XNNPACK/CPU"
                     );
-                    let (fb_det, fb_backend, _) = build_mobile_session_with_options(
+                    let (fb_det, fb_backend, fb_cached) = build_mobile_session_with_options(
                         det_path,
                         AccelBackend::XnnpackCpu,
                         None,
@@ -636,10 +637,11 @@ pub mod ort_face {
                     )?;
                     det = fb_det;
                     det_actual = fb_backend;
+                    det_cached = fb_cached;
                 }
             }
 
-            let (mut rec, mut rec_actual, _) = build_mobile_session_with_options(
+            let (mut rec, mut rec_actual, mut rec_cached) = build_mobile_session_with_options(
                 rec_path,
                 face_backend,
                 cache_dir,
@@ -656,7 +658,7 @@ pub mod ort_face {
                     eprintln!(
                         "[aperdex-face] QNN recognizer probe failed ({err}); falling back to XNNPACK/CPU"
                     );
-                    let (fb_rec, fb_backend, _) = build_mobile_session_with_options(
+                    let (fb_rec, fb_backend, fb_cached) = build_mobile_session_with_options(
                         rec_path,
                         AccelBackend::XnnpackCpu,
                         None,
@@ -665,6 +667,7 @@ pub mod ort_face {
                     )?;
                     rec = fb_rec;
                     rec_actual = fb_backend;
+                    rec_cached = fb_cached;
                 }
             }
 
@@ -675,7 +678,32 @@ pub mod ort_face {
                 rec: Mutex::new((rec, rec_actual)),
                 det_input_name,
                 rec_input_name,
+                context_cached: det_cached && rec_cached,
             })
+        }
+
+        pub fn backend(&self) -> AccelBackend {
+            let det_b = self
+                .det
+                .lock()
+                .map(|g| g.1)
+                .unwrap_or(AccelBackend::Cpu);
+            let rec_b = self
+                .rec
+                .lock()
+                .map(|g| g.1)
+                .unwrap_or(AccelBackend::Cpu);
+            if det_b == AccelBackend::QnnHtp || rec_b == AccelBackend::QnnHtp {
+                AccelBackend::QnnHtp
+            } else if det_b == AccelBackend::XnnpackCpu || rec_b == AccelBackend::XnnpackCpu {
+                AccelBackend::XnnpackCpu
+            } else {
+                AccelBackend::Cpu
+            }
+        }
+
+        pub fn context_cached(&self) -> bool {
+            self.context_cached
         }
 
         pub fn verify_probe(&self) -> Result<(), String> {
