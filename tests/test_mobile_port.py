@@ -350,12 +350,19 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     ):
         assert f'id="{anchor_id}"' in html, f"Missing Figma UI anchor: {anchor_id}"
 
-    assert "Swipe left to delete" in html
-    assert "Swipe right to select" in html
+    assert "Swipe left to delete" not in html
+    assert 'id="triageUndoBtn"' in html
+    assert 'id="triageIndexingNotice"' in html
+    assert 'id="peopleAllGrid"' in html
+    assert 'class="overlay-screen cleanup-overlay hidden"' in html
     assert "ZOOM_LEVELS = [2, 3, 5, 20]" in js
     assert "extractQueryPill" in js
     assert "submitSearchWithMorph" in js
     assert "archiveCurrentPhotoSet" in js
+    assert "syncLayerAccessibility" in js
+    assert "undoLastTriageAction" in js
+    assert "THEME_STORAGE_KEY" in js and "LANG_STORAGE_KEY" in js
+    assert "openCleanupOverlay" in js and "closeCleanupOverlay" in js
 
     # Android WebView guards: prevent vertical chip wrap and dark-sheet nested blur contrast bugs
     assert "white-space: nowrap;" in css
@@ -372,3 +379,22 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     assert "aperdex://models-ready" in shell
 
 
+def test_android_gallery_exif_svg_filter_and_ci_gradle_cache() -> None:
+    plugin = (
+        MOBILE_DIR / "src-tauri" / "android" / "GalleryPlugin.kt"
+    ).read_text(encoding="utf-8")
+    assert "android.media.ExifInterface" in plugin
+    assert "fun readExif(" in plugin
+    assert "image/svg+xml" in plugin
+    assert "total_count" in plugin
+
+    android_bridge = (
+        MOBILE_DIR / "src-tauri" / "src" / "android_gallery.rs"
+    ).read_text(encoding="utf-8")
+    assert "fn read_asset_metadata(" in android_bridge
+    assert '"readExif"' in android_bridge
+
+    workflow = (
+        REPO_ROOT / ".github" / "workflows" / "build-mobile.yml"
+    ).read_text(encoding="utf-8")
+    assert "gradle/actions/setup-gradle@v4" in workflow
