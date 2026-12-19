@@ -8,6 +8,7 @@ pub const VISION_EDGE: u32 = 224;
 #[serde(rename_all = "snake_case")]
 pub enum AccelBackend {
     CoreMl,
+    QnnHtp,
     Nnapi,
     VulkanGpu,
     DirectMl,
@@ -19,6 +20,7 @@ impl AccelBackend {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CoreMl => "core_ml",
+            Self::QnnHtp => "qnn_htp",
             Self::Nnapi => "nnapi",
             Self::VulkanGpu => "vulkan_gpu",
             Self::DirectMl => "direct_ml",
@@ -30,6 +32,7 @@ impl AccelBackend {
     pub fn from_pref(pref: &str) -> Option<Self> {
         match pref.trim().to_ascii_lowercase().as_str() {
             "core_ml" => Some(Self::CoreMl),
+            "qnn_htp" => Some(Self::QnnHtp),
             "nnapi" => Some(Self::Nnapi),
             "vulkan_gpu" => Some(Self::VulkanGpu),
             "direct_ml" => Some(Self::DirectMl),
@@ -42,6 +45,7 @@ impl AccelBackend {
     pub fn display_zh(self) -> &'static str {
         match self {
             Self::CoreMl => "Apple 神经网络引擎",
+            Self::QnnHtp => "高通 NPU 加速",
             Self::Nnapi => "Android 端侧加速",
             Self::VulkanGpu => "移动图形加速",
             Self::DirectMl => "硬件图形加速",
@@ -53,6 +57,7 @@ impl AccelBackend {
     pub fn display_en(self) -> &'static str {
         match self {
             Self::CoreMl => "Apple Neural Engine",
+            Self::QnnHtp => "Qualcomm QNN NPU",
             Self::Nnapi => "Android On-Device Accelerator",
             Self::VulkanGpu => "Mobile GPU",
             Self::DirectMl => "DirectML GPU",
@@ -109,6 +114,12 @@ pub struct SelfCheckReport {
     pub runtime_mode_zh: String,
     pub runtime_mode_en: String,
     pub device_arch: String,
+    #[serde(default)]
+    pub soc_name: String,
+    #[serde(default)]
+    pub qnn_ready: bool,
+    #[serde(default)]
+    pub context_cached: bool,
     pub available_backends: Vec<BackendOption>,
     pub passed: bool,
     pub latency_ms: f32,
@@ -238,6 +249,8 @@ pub struct SearchParams {
     pub favorites_only: bool,
     #[serde(default)]
     pub person_id: Option<i64>,
+    #[serde(default)]
+    pub person_ids: Vec<i64>,
     #[serde(default = "default_limit")]
     pub limit: usize,
     #[serde(default)]

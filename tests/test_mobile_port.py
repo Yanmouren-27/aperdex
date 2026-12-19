@@ -118,13 +118,17 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
+    assert version == "1.6.0-beta.7"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
     assert shell["package"]["version"] == version
     for filename in ("package.json", "package-lock.json"):
-        assert json.loads((MOBILE_DIR / filename).read_text(encoding="utf-8"))["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] > 1_006_000  # beta.3
+        pkg = json.loads((MOBILE_DIR / filename).read_text(encoding="utf-8"))
+        assert pkg["version"] == version
+        if filename == "package-lock.json":
+            assert pkg["packages"][""]["version"] == version
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_007  # beta.7
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 
@@ -178,11 +182,26 @@ def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path
     res = patch_android_project(tmp_path)
     assert res["manifest_patched"] is True
     assert res["gradle_patched"] is True
+    assert res["proguard_patched"] is True
     assert res["gallery_installed"] is True
 
     updated_gradle = gradle.read_text(encoding="utf-8")
     assert "com.microsoft.onnxruntime:onnxruntime-android:1.31.1" in updated_gradle
+    assert "com.qualcomm.qti:onnxruntime-android-qnn:2.9.0" in updated_gradle
+    assert "com.qualcomm.qti:qnn-runtime:2.53.0" in updated_gradle
+    assert "useLegacyPackaging = true" in updated_gradle
     assert "**/armeabi-v7a/**" in updated_gradle
+    assert "**/x86/**" in updated_gradle
+    assert "**/libQnnDsp*.so" in updated_gradle
+    assert "**/libQnnGpu.so" in updated_gradle
+
+    proguard = (tmp_path / "app" / "proguard-rules.pro").read_text(encoding="utf-8")
+    assert "cc.yanmouren.aperdex.mobile.GalleryPlugin" in proguard
+    assert "cc.yanmouren.aperdex.mobile.MainActivity" in proguard
+    assert "@app.tauri.annotation.TauriPlugin" in proguard
+    assert "@app.tauri.annotation.Command" in proguard
+    assert "ai.onnxruntime.**" in proguard
+    assert "com.qualcomm.qti.**" in proguard
 
     updated_xml = manifest.read_text(encoding="utf-8")
     assert "android.permission.READ_MEDIA_IMAGES" in updated_xml
@@ -193,6 +212,9 @@ def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path
     assert 'android:allowBackup="false"' in updated_xml
     assert "ai.onnxruntime.TelemetryInitializer" in updated_xml
     assert 'tools:node="remove"' in updated_xml
+    assert 'android:name="libcdsprpc.so"' in updated_xml
+    assert 'android:name="libadsprpc.so"' in updated_xml
+    assert 'android:required="false"' in updated_xml
     assert (manifest_dir / "res" / "drawable-nodpi" / "aperdex_launcher.png").is_file()
 
     updated_kt = kt.read_text(encoding="utf-8")
@@ -202,17 +224,70 @@ def test_patch_android_project_installs_media_store_without_auto_prompt(tmp_path
     assert "Manifest.permission.READ_MEDIA_IMAGES" in plugin
     assert "Media.EXTERNAL_CONTENT_URI" in plugin
     assert "resolver.openFileDescriptor" in plugin
+    assert "ADSP_LIBRARY_PATH" in plugin
+    assert "ORT_QNN_EP_PATH" in plugin
+    assert "ORT_QNN_BACKEND_PATH" in plugin
+    assert "APERDEX_QNN_AVAILABLE" in plugin
+    assert "Bitmap.Config.HARDWARE" in plugin
+    hw_pos = plugin.index("Bitmap.Config.HARDWARE")
+    copy_pos = plugin.index("Bitmap.Config.ARGB_8888", hw_pos)
+    compress_pos = plugin.index("bitmap.compress(", copy_pos)
+    assert hw_pos < copy_pos < compress_pos
     assert not any(patch_android_project(tmp_path).values())
     assert manifest.read_text(encoding="utf-8") == updated_xml
+
+
+def test_patch_android_gradle_migrates_legacy_jni_block(tmp_path: Path) -> None:
+    from scripts.patch_android_project import patch_android_gradle
+
+    gradle = tmp_path / "build.gradle.kts"
+    gradle.write_text(
+        "android {\n"
+        "    buildFeatures {\n"
+        "        buildConfig = true\n"
+        "    }\n"
+        "    // aperdex: exclude unused 32-bit jniLibs\n"
+        "    packaging {\n"
+        "        jniLibs {\n"
+        '            excludes += setOf("**/armeabi-v7a/**", "**/x86/**")\n'
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "dependencies {\n"
+        '    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")\n'
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert patch_android_gradle(gradle) is True
+    migrated = gradle.read_text(encoding="utf-8")
+    assert "// aperdex: exclude unused 32-bit jniLibs" not in migrated
+    assert "useLegacyPackaging = true" in migrated
+    assert "**/libQnnDsp*.so" in migrated
+    assert "**/libQnnGpu.so" in migrated
+    assert "com.qualcomm.qti:onnxruntime-android-qnn:2.9.0" in migrated
+    assert "com.qualcomm.qti:qnn-runtime:2.53.0" in migrated
+    assert patch_android_gradle(gradle) is False
 
 
 def test_android_gallery_commands_reach_the_provider() -> None:
     shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
     js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
     assert "/storage/emulated/" not in shell
     assert "lib.index_source(&gallery" in shell
-    for command in ("gallery_access", "open_gallery_settings", "scan_device_gallery"):
+    for command in (
+        "gallery_access",
+        "open_gallery_settings",
+        "scan_device_gallery",
+        "clear_face_data",
+        "cancel_pack_download",
+    ):
         assert f'"{command}"' in js and f"fn {command}(" in shell
+    assert "/api/people/clear-faces" in js
+    assert "/cancel" in js
+    assert 'id="clearFaceDataBtn"' in html
+    assert 'id="activeFilterChip"' in html
     assert "res.has_more" in js
 
 

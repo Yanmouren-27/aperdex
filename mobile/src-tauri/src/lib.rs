@@ -34,6 +34,27 @@ impl AppState {
     }
 }
 
+fn build_response(
+    status: u16,
+    content_type: Option<&str>,
+    body: Vec<u8>,
+) -> http::Response<Vec<u8>> {
+    let mut builder = http::Response::builder().status(status);
+    if let Some(mime) = content_type {
+        builder = builder
+            .header("Content-Type", mime)
+            .header("Cache-Control", "no-store");
+    }
+    match builder.body(body) {
+        Ok(resp) => resp,
+        Err(_) => {
+            let mut fallback = http::Response::new(Vec::new());
+            *fallback.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+            fallback
+        }
+    }
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn gallery_access(
     state: State<'_, AppState>,
@@ -72,8 +93,14 @@ async fn open_gallery_settings(state: State<'_, AppState>) -> Result<(), String>
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn get_status(state: State<'_, AppState>) -> Result<LibraryStatus, String> {
-    state.lib.status_for_access(state.require_access().is_ok())
+async fn get_status(state: State<'_, AppState>) -> Result<LibraryStatus, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let has_access = state.require_access().is_ok();
+        state.lib.status_for_access(has_access)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -101,19 +128,25 @@ async fn get_similar_groups(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn list_people(state: State<'_, AppState>) -> Result<Vec<PersonSummary>, String> {
+async fn list_people(state: State<'_, AppState>) -> Result<Vec<PersonSummary>, String> {
     state.require_access()?;
-    state.lib.list_people()
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.list_people())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn get_timeline(state: State<'_, AppState>) -> Result<Vec<TimelineMonth>, String> {
+async fn get_timeline(state: State<'_, AppState>) -> Result<Vec<TimelineMonth>, String> {
     state.require_access()?;
-    state.lib.timeline_months()
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.timeline_months())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn update_cull(
+async fn update_cull(
     state: State<'_, AppState>,
     photo_id: i64,
     rating: Option<u8>,
@@ -126,12 +159,17 @@ fn update_cull(
         rejected,
         favorite,
     };
-    state.lib.update_cull(photo_id, &upd)?;
-    Ok(serde_json::json!({ "ok": true, "photo_id": photo_id }))
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.update_cull(photo_id, &upd)?;
+        Ok(serde_json::json!({ "ok": true, "photo_id": photo_id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn delete_photos(
+async fn delete_photos(
     state: State<'_, AppState>,
     ids: Vec<i64>,
     remove_files: Option<bool>,
@@ -141,25 +179,46 @@ fn delete_photos(
     if remove_files == Some(true) {
         return Err("仅支持从 Aperdex 索引移除，系统相册原片会保留".into());
     }
-    let deleted = state
-        .lib
-        .delete_photos(&ids, remove_files.unwrap_or(false))?;
-    Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
+    let remove = remove_files.unwrap_or(false);
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        let deleted = lib.delete_photos(&ids, remove)?;
+        Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn rename_person(
+async fn rename_person(
     state: State<'_, AppState>,
     person_id: i64,
     name: String,
 ) -> Result<serde_json::Value, String> {
     state.require_access()?;
-    state.lib.rename_person(person_id, &name)?;
-    Ok(serde_json::json!({ "ok": true, "person_id": person_id, "name": name }))
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.rename_person(person_id, &name)?;
+        Ok(serde_json::json!({ "ok": true, "person_id": person_id, "name": name }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn set_device_state(
+async fn clear_face_data(state: State<'_, AppState>) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let has_access = state.require_access().is_ok();
+        let deleted = state.lib.clear_face_data()?;
+        Ok(if has_access { deleted } else { 0 })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_device_state(
     state: State<'_, AppState>,
     charging: Option<bool>,
     battery_pct: Option<u8>,
@@ -167,23 +226,28 @@ fn set_device_state(
     in_foreground: Option<bool>,
     charging_only_backfill: Option<bool>,
 ) -> Result<DeviceState, String> {
-    let mut cur = state.lib.device_state();
-    if let Some(v) = charging {
-        cur.charging = v;
-    }
-    if let Some(v) = battery_pct {
-        cur.battery_pct = v;
-    }
-    if let Some(v) = thermal {
-        cur.thermal = v;
-    }
-    if let Some(v) = in_foreground {
-        cur.in_foreground = v;
-    }
-    if let Some(v) = charging_only_backfill {
-        cur.charging_only_backfill = v;
-    }
-    state.lib.set_device_state(cur)
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cur = lib.device_state();
+        if let Some(v) = charging {
+            cur.charging = v;
+        }
+        if let Some(v) = battery_pct {
+            cur.battery_pct = v;
+        }
+        if let Some(v) = thermal {
+            cur.thermal = v;
+        }
+        if let Some(v) = in_foreground {
+            cur.in_foreground = v;
+        }
+        if let Some(v) = charging_only_backfill {
+            cur.charging_only_backfill = v;
+        }
+        lib.set_device_state(cur)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -223,11 +287,25 @@ async fn recluster_people(state: State<'_, AppState>) -> Result<usize, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn start_pack_download(
+async fn start_pack_download(
     state: State<'_, AppState>,
     pack_id: String,
 ) -> Result<MobilePackSpec, String> {
-    state.lib.start_pack_download(&pack_id)
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.start_pack_download(&pack_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn cancel_pack_download(
+    state: State<'_, AppState>,
+    pack_id: String,
+) -> Result<MobilePackSpec, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.cancel_pack_download(&pack_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -247,14 +325,21 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<UpdateCheckInfo,
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn index_directory(state: State<'_, AppState>, dir: String) -> Result<IndexStats, String> {
+async fn index_directory(state: State<'_, AppState>, dir: String) -> Result<IndexStats, String> {
     #[cfg(target_os = "android")]
     {
         let _ = (state, dir);
         Err("请通过系统相册选择照片".into())
     }
     #[cfg(not(target_os = "android"))]
-    state.lib.index_directory(PathBuf::from(dir).as_path())
+    {
+        let lib = Arc::clone(&state.lib);
+        tauri::async_runtime::spawn_blocking(move || {
+            lib.index_directory(PathBuf::from(dir).as_path())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -310,18 +395,28 @@ async fn scan_device_gallery(
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command(rename_all = "snake_case")]
-fn scan_device_gallery(app: AppHandle, state: State<'_, AppState>) -> Result<ScanProgress, String> {
-    if !state.lib.try_begin_scan() {
-        return Ok(state.lib.scan_progress());
+async fn scan_device_gallery(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ScanProgress, String> {
+    let lib = Arc::clone(&state.lib);
+    if lib.scan_progress().running {
+        return Ok(lib.scan_progress());
     }
 
-    let lib = Arc::clone(&state.lib);
     let dirs = default_gallery_dirs();
     let app_handle = app.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
 
+    // Claim the scan slot inside the worker thread so a spawn failure never leaves running = true.
     std::thread::Builder::new()
         .name("aperdex-indexer".to_string())
         .spawn(move || {
+            if !lib.try_begin_scan() {
+                let _ = tx.send(Ok(lib.scan_progress()));
+                return;
+            }
+            let _ = tx.send(Ok(lib.scan_progress()));
             let _ = lib.index_directories_with_callback(&dirs, |prog| {
                 let _ = app_handle.emit("aperdex://scan-progress", prog);
             });
@@ -330,7 +425,9 @@ fn scan_device_gallery(app: AppHandle, state: State<'_, AppState>) -> Result<Sca
         })
         .map_err(|e| format!("spawn indexer thread: {e}"))?;
 
-    Ok(state.lib.scan_progress())
+    tauri::async_runtime::spawn_blocking(move || rx.recv().map_err(|e| e.to_string())?)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -451,57 +548,31 @@ pub fn run() {
                     if let Ok(face_id) = id_str.parse::<i64>() {
                         if state.require_access().is_ok() {
                             if let Ok(bytes) = fs::read(state.lib.face_avatar_path(face_id)) {
-                                return responder.respond(
-                                    http::Response::builder()
-                                        .status(200)
-                                        .header("Content-Type", "image/jpeg")
-                                        .header("Cache-Control", "no-store")
-                                        .body(bytes)
-                                        .unwrap(),
-                                );
+                                return responder.respond(build_response(
+                                    200,
+                                    Some("image/jpeg"),
+                                    bytes,
+                                ));
                             }
                         }
                     }
-                    return responder.respond(
-                        http::Response::builder()
-                            .status(404)
-                            .body(Vec::<u8>::new())
-                            .unwrap(),
-                    );
+                    return responder.respond(build_response(404, None, Vec::new()));
                 }
                 let (full, id_str) = if let Some(rest) = path.strip_prefix("/thumb/") {
                     (false, rest.trim_end_matches(".jpg"))
                 } else if let Some(rest) = path.strip_prefix("/photo/") {
                     (true, rest)
                 } else {
-                    return responder.respond(
-                        http::Response::builder()
-                            .status(404)
-                            .body(Vec::<u8>::new())
-                            .unwrap(),
-                    );
+                    return responder.respond(build_response(404, None, Vec::new()));
                 };
 
                 let Ok(photo_id) = id_str.parse::<i64>() else {
-                    return responder.respond(
-                        http::Response::builder()
-                            .status(400)
-                            .body(Vec::<u8>::new())
-                            .unwrap(),
-                    );
+                    return responder.respond(build_response(400, None, Vec::new()));
                 };
 
                 responder.respond(match load_media_bytes(&state, photo_id, full) {
-                    Ok((bytes, mime)) => http::Response::builder()
-                        .status(200)
-                        .header("Content-Type", mime)
-                        .header("Cache-Control", "no-store")
-                        .body(bytes)
-                        .unwrap(),
-                    Err(_) => http::Response::builder()
-                        .status(404)
-                        .body(Vec::new())
-                        .unwrap(),
+                    Ok((bytes, mime)) => build_response(200, Some(mime), bytes),
+                    Err(_) => build_response(404, None, Vec::new()),
                 });
             });
         })
@@ -542,12 +613,14 @@ pub fn run() {
             update_cull,
             delete_photos,
             rename_person,
+            clear_face_data,
             set_device_state,
             run_self_check,
             reload_models,
             recluster_people,
             set_accel_preference,
             start_pack_download,
+            cancel_pack_download,
             delete_pack,
             check_app_update,
             index_directory,

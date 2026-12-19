@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -16,8 +16,9 @@ use crate::face::save_face_avatar;
 #[cfg(feature = "ort-runtime")]
 use crate::inference::ort_backend::OrtMobileRunner;
 use crate::inference::{
-    cosine_similarity, evaluate_throttle, preferred_backend_order, run_startup_self_check,
-    LightweightVisionTextRunner, ThrottleDecision, VisionTextRunner,
+    cosine_similarity, current_build_fingerprint, detected_soc_name, evaluate_throttle,
+    is_qnn_npu_available, preferred_backend_order_for, run_startup_self_check_with_qnn,
+    selectable_backends_for, LightweightVisionTextRunner, ThrottleDecision, VisionTextRunner,
 };
 use crate::packs::{check_mobile_update, PackManager};
 use crate::preprocess::{
@@ -58,25 +59,94 @@ pub struct MobileLibrary {
     device_state: Mutex<DeviceState>,
     self_check: Mutex<SelfCheckReport>,
     scan_progress: Mutex<ScanProgress>,
+    scan_finished: Condvar,
     scan_cancel: AtomicBool,
+    face_data_epoch: AtomicU64,
     cached_dup_summary: Mutex<(usize, i64)>,
+}
+
+struct ScanSlotGuard<'a> {
+    lib: &'a MobileLibrary,
+    restore_phase: Option<String>,
+    disarmed: bool,
+}
+
+impl<'a> ScanSlotGuard<'a> {
+    fn new(lib: &'a MobileLibrary, restore_phase: Option<String>) -> Self {
+        Self {
+            lib,
+            restore_phase,
+            disarmed: false,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
+
+impl Drop for ScanSlotGuard<'_> {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if let Ok(mut guard) = self.lib.scan_progress.lock() {
+            guard.running = false;
+            if let Some(ref phase) = self.restore_phase {
+                guard.phase = phase.clone();
+            }
+            self.lib.scan_finished.notify_all();
+        }
+    }
 }
 
 const EMBED_VER_LIGHTWEIGHT: i64 = 0;
 const EMBED_VER_CLIP_INT8: i64 = 1;
+const META_QNN_DISABLED_FP: &str = "qnn_disabled_fingerprint";
 
-fn build_vision_text_runner(models_dir: &Path, backend: AccelBackend) -> Arc<dyn VisionTextRunner> {
+fn current_qnn_fp_key() -> String {
+    let fp = current_build_fingerprint();
+    if fp.is_empty() {
+        "default".to_string()
+    } else {
+        fp
+    }
+}
+
+fn is_qnn_blacklisted_in_db(db: &MobileDb) -> bool {
+    db.get_meta(META_QNN_DISABLED_FP)
+        .ok()
+        .flatten()
+        .map(|saved| saved == current_qnn_fp_key())
+        .unwrap_or(false)
+}
+
+fn lightweight_backend_for(requested: AccelBackend) -> AccelBackend {
+    // Never advertise hardware NPU/NNAPI acceleration when only the pure-CPU
+    // LightweightVisionTextRunner is active.
+    match requested {
+        AccelBackend::QnnHtp | AccelBackend::Nnapi => AccelBackend::Cpu,
+        other => other,
+    }
+}
+
+fn build_vision_text_runner(
+    models_dir: &Path,
+    qnn_cache_dir: &Path,
+    backend: AccelBackend,
+) -> Arc<dyn VisionTextRunner> {
     #[cfg(feature = "ort-runtime")]
     {
         let vision = models_dir.join("vision_mobile_int8.onnx");
         let text = models_dir.join("text_mobile_int8.onnx");
         let tok = models_dir.join("tokenizer.json");
         if vision.is_file() && text.is_file() && tok.is_file() {
-            match OrtMobileRunner::load(&vision, &text, &tok, backend) {
+            match OrtMobileRunner::load(&vision, &text, &tok, backend, Some(qnn_cache_dir)) {
                 Ok(ort_runner) => {
                     eprintln!(
-                        "[aperdex-ort] loaded mobile CLIP semantic runner on {:?}",
-                        ort_runner.backend()
+                        "[aperdex-ort] loaded mobile CLIP semantic runner on {:?} (context_cached={})",
+                        ort_runner.backend(),
+                        ort_runner.context_cached()
                     );
                     return Arc::new(ort_runner);
                 }
@@ -86,17 +156,25 @@ fn build_vision_text_runner(models_dir: &Path, backend: AccelBackend) -> Arc<dyn
             }
         }
     }
+    let _ = qnn_cache_dir;
     let tokenizer_path = models_dir.join("tokenizer.json");
     let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
-    Arc::new(LightweightVisionTextRunner::new(backend, tok_opt))
+    Arc::new(LightweightVisionTextRunner::new(
+        lightweight_backend_for(backend),
+        tok_opt,
+    ))
 }
 
 #[cfg(feature = "ort-runtime")]
-fn build_face_engine(models_dir: &Path, backend: AccelBackend) -> Option<Arc<OrtFaceEngine>> {
+fn build_face_engine(
+    models_dir: &Path,
+    qnn_cache_dir: &Path,
+    backend: AccelBackend,
+) -> Option<Arc<OrtFaceEngine>> {
     let det = models_dir.join("face_det_mobile.onnx");
     let rec = models_dir.join("face_rec_mobile.onnx");
     if det.is_file() && rec.is_file() {
-        match OrtFaceEngine::load(&det, &rec, backend) {
+        match OrtFaceEngine::load(&det, &rec, backend, Some(qnn_cache_dir)) {
             Ok(engine) => {
                 eprintln!("[aperdex-face] loaded YuNet + MobileFaceNet face engine");
                 Some(Arc::new(engine))
@@ -146,29 +224,20 @@ impl MobileLibrary {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "auto".to_string());
 
-        let chosen_backend = resolve_backend_for_pref(&saved_pref);
-        let runner: Arc<dyn VisionTextRunner> = if load_models_now {
-            build_vision_text_runner(&models_dir, chosen_backend)
-        } else {
-            let tokenizer_path = models_dir.join("tokenizer.json");
-            let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
-            Arc::new(LightweightVisionTextRunner::new(chosen_backend, tok_opt))
-        };
-        #[cfg(feature = "ort-runtime")]
-        let face_engine = if load_models_now {
-            build_face_engine(&models_dir, chosen_backend)
-        } else {
-            None
-        };
-        let report = run_startup_self_check(
-            runner.as_ref(),
+        let qnn_cache_dir = data_dir.join("qnn_cache");
+        let qnn_ready = is_qnn_npu_available() && !is_qnn_blacklisted_in_db(&db);
+        let chosen_backend = resolve_backend_for_pref(&saved_pref, qnn_ready);
+        let tokenizer_path = models_dir.join("tokenizer.json");
+        let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+        let safe_initial_runner: Arc<dyn VisionTextRunner> = Arc::new(
+            LightweightVisionTextRunner::new(lightweight_backend_for(chosen_backend), tok_opt),
+        );
+        let placeholder_report = run_startup_self_check_with_qnn(
+            safe_initial_runner.as_ref(),
             &saved_pref,
             packs.is_installed("mobile_core"),
+            qnn_ready,
         );
-
-        if let Ok(json) = serde_json::to_string(&report) {
-            let _ = db.set_meta("last_self_check", &json);
-        }
 
         let initial_device = db
             .get_meta("device_state")
@@ -177,22 +246,57 @@ impl MobileLibrary {
             .and_then(|s| serde_json::from_str::<DeviceState>(&s).ok())
             .unwrap_or_default();
 
-        Ok(Self {
+        let lib = Self {
             data_dir: data_dir.to_path_buf(),
             thumbs_dir,
-            models_dir,
+            models_dir: models_dir.clone(),
             db: Mutex::new(db),
-            runner: Mutex::new(runner),
+            runner: Mutex::new(Arc::clone(&safe_initial_runner)),
             #[cfg(feature = "ort-runtime")]
-            face_engine: Mutex::new(face_engine),
-            accel_pref: Mutex::new(saved_pref),
+            face_engine: Mutex::new(None),
+            accel_pref: Mutex::new(saved_pref.clone()),
             packs,
             device_state: Mutex::new(initial_device),
-            self_check: Mutex::new(report),
+            self_check: Mutex::new(placeholder_report.clone()),
             scan_progress: Mutex::new(ScanProgress::default()),
+            scan_finished: Condvar::new(),
             scan_cancel: AtomicBool::new(false),
+            face_data_epoch: AtomicU64::new(0),
             cached_dup_summary: Mutex::new((0, 0)),
-        })
+        };
+
+        let final_report = if load_models_now {
+            let candidate = build_vision_text_runner(&models_dir, &qnn_cache_dir, chosen_backend);
+            lib.verify_and_publish_candidate(candidate, &saved_pref, true)
+        } else {
+            placeholder_report
+        };
+
+        if let Ok(mut guard) = lib.self_check.lock() {
+            *guard = final_report.clone();
+        }
+        if let Ok(db) = lib.db.lock() {
+            if let Ok(json) = serde_json::to_string(&final_report) {
+                let _ = db.set_meta("last_self_check", &json);
+            }
+        }
+
+        Ok(lib)
+    }
+
+    fn qnn_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("qnn_cache")
+    }
+
+    fn is_qnn_blacklisted(&self) -> bool {
+        self.db
+            .lock()
+            .map(|db| is_qnn_blacklisted_in_db(&db))
+            .unwrap_or(false)
+    }
+
+    fn qnn_ready_for_auto(&self) -> bool {
+        is_qnn_npu_available() && !self.is_qnn_blacklisted()
     }
 
     fn current_runner(&self) -> Arc<dyn VisionTextRunner> {
@@ -216,20 +320,143 @@ impl MobileLibrary {
         }
     }
 
-    fn rebuild_runner(&self, pref: &str) -> Arc<dyn VisionTextRunner> {
-        let backend = resolve_backend_for_pref(pref);
-        let new_runner = build_vision_text_runner(&self.models_dir, backend);
+    fn publish_verified_engines(
+        &self,
+        verified_runner: Arc<dyn VisionTextRunner>,
+        reload_face: bool,
+    ) {
+        let verified_backend = verified_runner.backend();
         if let Ok(mut guard) = self.runner.lock() {
-            *guard = Arc::clone(&new_runner);
+            *guard = verified_runner;
         }
         #[cfg(feature = "ort-runtime")]
-        {
-            let new_face = build_face_engine(&self.models_dir, backend);
+        if reload_face {
+            let qnn_cache_dir = self.qnn_cache_dir();
+            let new_face = build_face_engine(&self.models_dir, &qnn_cache_dir, verified_backend);
             if let Ok(mut guard) = self.face_engine.lock() {
                 *guard = new_face;
             }
         }
-        new_runner
+        #[cfg(not(feature = "ort-runtime"))]
+        let _ = (verified_backend, reload_face);
+    }
+
+    /// Probe `candidate` BEFORE publishing it into `self.runner` so no concurrent scan can
+    /// ever read an unverified QNN/NNAPI runner and poison SQLite with zero/NaN vectors.
+    fn verify_and_publish_candidate(
+        &self,
+        candidate: Arc<dyn VisionTextRunner>,
+        pref: &str,
+        reload_face: bool,
+    ) -> SelfCheckReport {
+        let core_ready = self.packs.is_installed("mobile_core");
+        let qnn_ready = self.qnn_ready_for_auto();
+        let report =
+            run_startup_self_check_with_qnn(candidate.as_ref(), pref, core_ready, qnn_ready);
+        if report.passed {
+            if candidate.is_semantic() && candidate.backend() == AccelBackend::QnnHtp {
+                if let Ok(db) = self.db.lock() {
+                    let _ = db.delete_meta(META_QNN_DISABLED_FP);
+                }
+            }
+            self.publish_verified_engines(candidate, reload_face);
+            return report;
+        }
+
+        let failed_backend = candidate.backend();
+        let orig_reason = report.fallback_reason.clone();
+        eprintln!(
+            "[aperdex-accel] candidate self-check failed on {:?} (pref={pref}): {:?}; building verified CPU fallback before publish",
+            failed_backend, orig_reason
+        );
+
+        if failed_backend == AccelBackend::QnnHtp && pref == "auto" {
+            if let Ok(db) = self.db.lock() {
+                let _ = db.set_meta(META_QNN_DISABLED_FP, &current_qnn_fp_key());
+            }
+        }
+
+        let qnn_cache_dir = self.qnn_cache_dir();
+        let updated_qnn_ready = self.qnn_ready_for_auto();
+
+        let mut verified_runner: Option<Arc<dyn VisionTextRunner>> = None;
+        let mut verified_report: Option<SelfCheckReport> = None;
+
+        if matches!(failed_backend, AccelBackend::QnnHtp | AccelBackend::Nnapi) {
+            let xnn = build_vision_text_runner(
+                &self.models_dir,
+                &qnn_cache_dir,
+                AccelBackend::XnnpackCpu,
+            );
+            let rep =
+                run_startup_self_check_with_qnn(xnn.as_ref(), pref, core_ready, updated_qnn_ready);
+            if rep.passed {
+                verified_runner = Some(xnn);
+                verified_report = Some(rep);
+            }
+        }
+
+        if verified_runner.is_none() && failed_backend != AccelBackend::Cpu {
+            let cpu =
+                build_vision_text_runner(&self.models_dir, &qnn_cache_dir, AccelBackend::Cpu);
+            let rep =
+                run_startup_self_check_with_qnn(cpu.as_ref(), pref, core_ready, updated_qnn_ready);
+            if rep.passed {
+                verified_runner = Some(cpu);
+                verified_report = Some(rep);
+            }
+        }
+
+        if verified_runner.is_none() {
+            let tokenizer_path = self.models_dir.join("tokenizer.json");
+            let tok_opt = tokenizer_path.is_file().then_some(tokenizer_path.as_path());
+            let safe_light: Arc<dyn VisionTextRunner> =
+                Arc::new(LightweightVisionTextRunner::new(AccelBackend::Cpu, tok_opt));
+            let rep = run_startup_self_check_with_qnn(
+                safe_light.as_ref(),
+                pref,
+                core_ready,
+                updated_qnn_ready,
+            );
+            verified_runner = Some(safe_light);
+            verified_report = Some(rep);
+        }
+
+        let final_runner = verified_runner.unwrap();
+        let mut final_report = verified_report.unwrap();
+        self.publish_verified_engines(final_runner, reload_face);
+        final_report.fallback_reason = orig_reason.or(final_report.fallback_reason);
+        final_report
+    }
+
+    #[cfg(test)]
+    pub(crate) fn verify_runner_for_test(
+        &self,
+        runner: Arc<dyn VisionTextRunner>,
+        pref: &str,
+    ) -> SelfCheckReport {
+        let report = self.verify_and_publish_candidate(runner, pref, false);
+        if let Ok(mut guard) = self.self_check.lock() {
+            *guard = report.clone();
+        }
+        report
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_runner_backend(&self) -> AccelBackend {
+        self.current_runner().backend()
+    }
+
+    #[cfg(all(test, feature = "ort-runtime"))]
+    pub(crate) fn verify_face_engine_probe(&self) -> Result<(), String> {
+        let engine = self
+            .face_engine
+            .lock()
+            .map_err(|_| "face_engine mutex poisoned")?
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| "face engine not loaded".to_string())?;
+        engine.verify_probe()
     }
 
     pub fn reload_models(&self) -> Result<SelfCheckReport, String> {
@@ -259,6 +486,7 @@ impl MobileLibrary {
             let Some(face_engine) = engine else {
                 return false;
             };
+            let epoch = self.face_data_epoch.load(Ordering::SeqCst);
             let faces = match face_engine.detect_and_encode(img) {
                 Ok(f) => f,
                 Err(err) => {
@@ -266,12 +494,25 @@ impl MobileLibrary {
                     return false;
                 }
             };
-            let inserted = match self.db.lock() {
-                Ok(db) => db.replace_photo_faces(photo_id, &faces).ok(),
-                Err(_) => None,
+            let (old_faces, inserted) = match self.db.lock() {
+                Ok(db) => {
+                    if self.face_data_epoch.load(Ordering::SeqCst) != epoch {
+                        return false;
+                    }
+                    let prev = db.face_ids_for_photos(&[photo_id]).unwrap_or_default();
+                    let next = db.replace_photo_faces(photo_id, &faces).ok();
+                    (prev, next)
+                }
+                Err(_) => (Vec::new(), None),
             };
             if let Some(rows) = inserted {
+                for old_id in old_faces {
+                    let _ = fs::remove_file(self.face_avatar_path(old_id));
+                }
                 for (face_id, bbox) in rows {
+                    if self.face_data_epoch.load(Ordering::SeqCst) != epoch {
+                        break;
+                    }
                     let _ = save_face_avatar(img, bbox, &self.face_avatar_path(face_id));
                 }
                 return true;
@@ -285,13 +526,25 @@ impl MobileLibrary {
         }
     }
 
+    fn faces_need_recluster(&self) -> bool {
+        self.db
+            .lock()
+            .map(|db| db.faces_need_recluster())
+            .unwrap_or(false)
+    }
+
     pub fn recluster_people(&self) -> Result<usize, String> {
-        let (faces, prev_named) = {
+        let (epoch, faces, prev_named) = {
             let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-            (db.load_all_faces()?, db.named_person_centroids()?)
+            let epoch = self.face_data_epoch.load(Ordering::SeqCst);
+            (epoch, db.load_all_faces()?, db.named_person_centroids()?)
         };
         if faces.is_empty() {
-            return Ok(0);
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            if self.face_data_epoch.load(Ordering::SeqCst) != epoch {
+                return Ok(0);
+            }
+            return db.replace_clustered_people(&[]);
         }
         let clusters = cluster_face_embeddings(&faces, &prev_named);
         eprintln!(
@@ -300,7 +553,136 @@ impl MobileLibrary {
             clusters.len()
         );
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        if self.face_data_epoch.load(Ordering::SeqCst) != epoch {
+            return Ok(0);
+        }
         db.replace_clustered_people(&clusters)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_face_data_epoch(&self) -> u64 {
+        self.face_data_epoch.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_clustered_people_if_epoch(
+        &self,
+        expected_epoch: u64,
+        clusters: &[crate::face::ClusteredPerson],
+    ) -> Result<usize, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        if self.face_data_epoch.load(Ordering::SeqCst) != expected_epoch {
+            return Ok(0);
+        }
+        db.replace_clustered_people(clusters)
+    }
+
+    /// Delete all local face embeddings, auto-clustered people, face avatars, and reset
+    /// `photos.face_scanned = 0` so face detection can run cleanly from scratch.
+    /// Stops any active gallery scan (or rejects if it does not stop promptly) and holds
+    /// the exclusive scan slot until both DB rows and `face_*.jpg` files are removed.
+    pub fn clear_face_data(&self) -> Result<usize, String> {
+        self.clear_face_data_with_wait(Duration::from_secs(3))
+    }
+
+    pub(crate) fn clear_face_data_with_wait(&self, wait_timeout: Duration) -> Result<usize, String> {
+        // Atomically stop any running scan and claim the exclusive scan slot before
+        // touching SQLite or disk, releasing `scan_progress` before locking `self.db`.
+        let prev_phase = {
+            let mut guard = self
+                .scan_progress
+                .lock()
+                .map_err(|_| "scan progress mutex poisoned")?;
+            if guard.running {
+                self.request_scan_stop();
+                let deadline = Instant::now() + wait_timeout;
+                while guard.running {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(
+                            "相册正在扫描中，请等待扫描停止后再清除人脸数据".to_string()
+                        );
+                    }
+                    let (next_guard, wait_res) = self
+                        .scan_finished
+                        .wait_timeout(guard, deadline.saturating_duration_since(now))
+                        .map_err(|_| "scan progress mutex poisoned")?;
+                    guard = next_guard;
+                    if wait_res.timed_out() && guard.running {
+                        return Err(
+                            "相册正在扫描中，请等待扫描停止后再清除人脸数据".to_string()
+                        );
+                    }
+                }
+            }
+            let prev = if guard.phase.is_empty() {
+                "idle".to_string()
+            } else {
+                guard.phase.clone()
+            };
+            guard.running = true;
+            guard.phase = "clearing_faces".to_string();
+            prev
+        };
+        let _slot_guard = ScanSlotGuard::new(self, Some(prev_phase));
+
+        let face_ids = {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            self.face_data_epoch.fetch_add(1, Ordering::SeqCst);
+            db.clear_face_data()?
+        };
+
+        let mut first_io_err: Option<String> = None;
+        for face_id in &face_ids {
+            let path = self.face_avatar_path(*face_id);
+            if let Err(err) = fs::remove_file(&path) {
+                if err.kind() != std::io::ErrorKind::NotFound && first_io_err.is_none() {
+                    first_io_err = Some(format!("remove {}: {err}", path.display()));
+                }
+            }
+        }
+        // Also sweep any stray `face_*.jpg` files from thumbs_dir now that photo_faces is empty.
+        match fs::read_dir(&self.thumbs_dir) {
+            Ok(entries) => {
+                for entry_res in entries {
+                    match entry_res {
+                        Ok(entry) => {
+                            if let Some(name) = entry.file_name().to_str() {
+                                if name.starts_with("face_") && name.ends_with(".jpg") {
+                                    let path = entry.path();
+                                    if let Err(err) = fs::remove_file(&path) {
+                                        if err.kind() != std::io::ErrorKind::NotFound
+                                            && first_io_err.is_none()
+                                        {
+                                            first_io_err =
+                                                Some(format!("remove {}: {err}", path.display()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if first_io_err.is_none() {
+                                first_io_err = Some(format!("read thumbs dir entry: {err}"));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                if first_io_err.is_none() {
+                    first_io_err = Some(format!(
+                        "read thumbs dir {}: {err}",
+                        self.thumbs_dir.display()
+                    ));
+                }
+            }
+        }
+        if let Some(err) = first_io_err {
+            return Err(err);
+        }
+        Ok(face_ids.len())
     }
 
     pub fn get_photo_path(&self, photo_id: i64) -> Result<Option<String>, String> {
@@ -317,13 +699,16 @@ impl MobileLibrary {
 
     /// Call only with a complete snapshot of the assets the OS still exposes.
     pub fn reconcile_assets(&self, kind: &str, visible: &HashSet<String>) -> Result<(), String> {
-        let missing = self
+        let (missing, orphan_faces) = self
             .db
             .lock()
             .map_err(|_| "db mutex poisoned")?
-            .prune_missing_assets(kind, visible)?;
+            .prune_missing_assets_with_faces(kind, visible)?;
         for id in missing {
             let _ = fs::remove_file(self.thumbnail_path(id));
+        }
+        for face_id in orphan_faces {
+            let _ = fs::remove_file(self.face_avatar_path(face_id));
         }
         Ok(())
     }
@@ -334,12 +719,10 @@ impl MobileLibrary {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "auto".to_string());
-        let runner = self.rebuild_runner(&pref);
-        let report = run_startup_self_check(
-            runner.as_ref(),
-            &pref,
-            self.packs.is_installed("mobile_core"),
-        );
+        let backend = resolve_backend_for_pref(&pref, self.qnn_ready_for_auto());
+        let qnn_cache_dir = self.qnn_cache_dir();
+        let candidate = build_vision_text_runner(&self.models_dir, &qnn_cache_dir, backend);
+        let report = self.verify_and_publish_candidate(candidate, &pref, true);
         if let Ok(mut guard) = self.self_check.lock() {
             *guard = report.clone();
         }
@@ -370,8 +753,35 @@ impl MobileLibrary {
         self.packs.start_download(pack_id)
     }
 
+    pub fn cancel_pack_download(&self, pack_id: &str) -> Result<MobilePackSpec, String> {
+        self.packs.cancel_download(pack_id)
+    }
+
+    fn clear_qnn_cache_for_pack(&self, pack_id: &str) {
+        let stems = PackManager::pack_model_stems(pack_id);
+        if stems.is_empty() {
+            return;
+        }
+        let cache_dir = self.qnn_cache_dir();
+        let Ok(entries) = fs::read_dir(&cache_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            let matches_stem = stems
+                .iter()
+                .any(|stem| name.starts_with(&format!("{stem}_")));
+            if matches_stem && name.ends_with(".onnx") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
     pub fn delete_pack(&self, pack_id: &str) -> Result<MobilePackSpec, String> {
         let res = self.packs.delete_pack(pack_id)?;
+        self.clear_qnn_cache_for_pack(pack_id);
         let _ = self.run_self_check();
         Ok(res)
     }
@@ -407,7 +817,7 @@ impl MobileLibrary {
     }
 
     pub fn request_scan_stop(&self) {
-        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scan_cancel.store(true, Ordering::SeqCst);
     }
 
     /// Drop names and counts from a previous permission scope. Call after the
@@ -431,7 +841,7 @@ impl MobileLibrary {
         if guard.running {
             return false;
         }
-        self.scan_cancel.store(false, Ordering::Relaxed);
+        self.scan_cancel.store(false, Ordering::SeqCst);
         *guard = ScanProgress {
             running: true,
             phase: "discovering".to_string(),
@@ -442,7 +852,11 @@ impl MobileLibrary {
 
     fn update_scan_progress(&self, next: ScanProgress) {
         if let Ok(mut guard) = self.scan_progress.lock() {
+            let stopped = !next.running;
             *guard = next;
+            if stopped {
+                self.scan_finished.notify_all();
+            }
         }
     }
 
@@ -451,8 +865,15 @@ impl MobileLibrary {
         if !root.exists() {
             return Err(format!("directory does not exist: {}", root.display()));
         }
-        self.scan_cancel.store(false, Ordering::Relaxed);
-        self.index_directories_with_callback(&[root.to_path_buf()], |_| {})
+        if !self.try_begin_scan() {
+            return Err("photo library scan is already running".to_string());
+        }
+        let mut slot_guard = ScanSlotGuard::new(self, Some("failed".to_string()));
+        let res = self.index_directories_with_callback(&[root.to_path_buf()], |_| {});
+        if res.is_ok() {
+            slot_guard.disarm();
+        }
+        res
     }
 
     fn unchanged_asset(&self, kind: &str, asset: &PhotoAsset) -> Result<Option<i64>, String> {
@@ -583,6 +1004,7 @@ impl MobileLibrary {
         if !self.try_begin_scan() {
             return Err("photo library scan is already running".to_string());
         }
+        let mut slot_guard = ScanSlotGuard::new(self, Some("failed".to_string()));
 
         let started = Instant::now();
         let mut cursor: Option<String> = None;
@@ -603,14 +1025,14 @@ impl MobileLibrary {
 
         let mut result = (|| -> Result<(), String> {
             loop {
-                if self.scan_cancel.load(Ordering::Relaxed) {
+                if self.scan_cancel.load(Ordering::SeqCst) {
                     break;
                 }
                 let page = source.list_assets(cursor.as_deref(), 200)?;
                 progress.phase = "indexing".into();
                 progress.total_files = progress.total_files.saturating_add(page.assets.len());
                 for asset in page.assets {
-                    if self.scan_cancel.load(Ordering::Relaxed) {
+                    if self.scan_cancel.load(Ordering::SeqCst) {
                         break;
                     }
                     seen_assets.insert(asset.asset_key.clone());
@@ -655,7 +1077,7 @@ impl MobileLibrary {
                         break;
                     }
                 }
-                if paused || self.scan_cancel.load(Ordering::Relaxed) {
+                if paused || self.scan_cancel.load(Ordering::SeqCst) {
                     break;
                 }
                 match page.next_cursor {
@@ -673,7 +1095,7 @@ impl MobileLibrary {
 
         // Only reconcile after a complete visible-library snapshot. A stopped or
         // failed enumeration must never make indexed photos disappear.
-        if result.is_ok() && !paused && !self.scan_cancel.load(Ordering::Relaxed) {
+        if result.is_ok() && !paused && !self.scan_cancel.load(Ordering::SeqCst) {
             result = source.authorization_status().and_then(|current| {
                 if current != permission {
                     return Err("相册权限已更改，请重新扫描".into());
@@ -681,7 +1103,13 @@ impl MobileLibrary {
                 self.reconcile_assets(source.source_kind(), &seen_assets)
             });
         }
-        if result.is_ok() && self.face_engine_loaded() && indexed > 0 {
+        if result.is_ok()
+            && !self.scan_cancel.load(Ordering::SeqCst)
+            && self.face_engine_loaded()
+            && (indexed > 0
+                || self.faces_need_recluster()
+                || self.list_people().map(|p| p.is_empty()).unwrap_or(false))
+        {
             let _ = self.recluster_people();
         }
 
@@ -691,7 +1119,7 @@ impl MobileLibrary {
         }
         progress.phase = if paused {
             "paused".into()
-        } else if self.scan_cancel.load(Ordering::Relaxed) {
+        } else if self.scan_cancel.load(Ordering::SeqCst) {
             "stopped".into()
         } else if result.is_err() {
             "failed".into()
@@ -700,6 +1128,7 @@ impl MobileLibrary {
         };
         progress.elapsed_ms = (started.elapsed().as_secs_f32() * 1000.0).round();
         self.update_scan_progress(progress.clone());
+        slot_guard.disarm();
         on_progress(&progress);
         result?;
         Ok(IndexStats {
@@ -721,6 +1150,7 @@ impl MobileLibrary {
     where
         F: FnMut(&ScanProgress),
     {
+        let mut slot_guard = ScanSlotGuard::new(self, Some("failed".to_string()));
         let started = Instant::now();
         let mut progress = ScanProgress {
             running: true,
@@ -760,7 +1190,7 @@ impl MobileLibrary {
         let mut last_error: Option<String> = None;
 
         for (idx, (mtime_ns, size_bytes, path)) in candidates.into_iter().enumerate() {
-            if self.scan_cancel.load(Ordering::Relaxed) {
+            if self.scan_cancel.load(Ordering::SeqCst) {
                 paused = true;
                 break;
             }
@@ -938,7 +1368,12 @@ impl MobileLibrary {
             }
         }
 
-        if self.face_engine_loaded() && indexed > 0 {
+        if !self.scan_cancel.load(Ordering::SeqCst)
+            && self.face_engine_loaded()
+            && (indexed > 0
+                || self.faces_need_recluster()
+                || self.list_people().map(|p| p.is_empty()).unwrap_or(false))
+        {
             let _ = self.recluster_people();
         }
 
@@ -960,6 +1395,7 @@ impl MobileLibrary {
             elapsed_ms,
         };
         self.update_scan_progress(final_progress.clone());
+        slot_guard.disarm();
         on_progress(&final_progress);
 
         Ok(IndexStats {
@@ -980,10 +1416,19 @@ impl MobileLibrary {
         };
         let query = params.q.trim().to_string();
         let target_color = params.color.as_deref().and_then(normalize_hex);
+        let mut requested_people: Vec<i64> = Vec::new();
+        if let Some(pid) = params.person_id {
+            requested_people.push(pid);
+        }
+        for &pid in &params.person_ids {
+            if !requested_people.contains(&pid) {
+                requested_people.push(pid);
+            }
+        }
         if query.is_empty()
             && target_color.is_none()
             && !params.favorites_only
-            && params.person_id.is_none()
+            && requested_people.is_empty()
             && [&params.album, &params.orientation, &params.ym, &params.cull]
                 .iter()
                 .all(|value| value.as_deref().unwrap_or_default().is_empty())
@@ -1012,45 +1457,56 @@ impl MobileLibrary {
         let (rows, person_filter): (Vec<StoredPhotoRow>, Option<HashSet<i64>>) = {
             let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
             let rows = db.search_candidates(need_embeddings)?;
-            let pf = match params.person_id {
-                Some(pid) => Some(db.person_photo_ids(pid)?),
-                None => None,
+            let pf = if requested_people.is_empty() {
+                None
+            } else {
+                let mut iter = requested_people.iter();
+                let first = *iter.next().unwrap();
+                let mut acc = db.person_photo_ids(first)?;
+                for &pid in iter {
+                    let next_set = db.person_photo_ids(pid)?;
+                    acc.retain(|id| next_set.contains(id));
+                }
+                Some(acc)
             };
             (rows, pf)
         };
 
         let query_lower = query.to_lowercase();
         let query_color_hint = if target_color.is_none() && !query_lower.is_empty() {
-            infer_query_color_hint(&query_lower)
+            if semantic_query_emb.is_some() {
+                infer_pure_color_query_hint(&query_lower)
+            } else {
+                infer_query_color_hint(&query_lower)
+            }
         } else {
             None
         };
         let query_orient_hint = if params.orientation.is_none() && !query_lower.is_empty() {
-            infer_query_orientation_hint(&query_lower)
+            infer_query_orientation_hint(&query_lower, semantic_query_emb.is_some())
         } else {
             None
         };
 
-        // Precompute top semantic score so we can apply a clean high-confidence band.
-        let mut raw_sem_max = 0.0f32;
+        // Precompute calibrated distribution-aware semantic cutoff across ALL CLIP-indexed
+        // rows so modality offset stays accurate even under narrow person/album filters.
+        let mut row_sem_sims: Vec<f32> = Vec::with_capacity(rows.len());
+        let mut clip_scores: Vec<f32> = Vec::new();
         if let Some(ref q_emb) = semantic_query_emb {
             for row in &rows {
                 if row.embed_version >= EMBED_VER_CLIP_INT8 && row.embedding.len() == q_emb.len() {
                     let s = cosine_similarity(q_emb, &row.embedding);
-                    if s > raw_sem_max {
-                        raw_sem_max = s;
-                    }
+                    row_sem_sims.push(s);
+                    clip_scores.push(s);
+                } else {
+                    row_sem_sims.push(0.0);
                 }
             }
         }
-        let sem_cutoff = if raw_sem_max >= 0.34 {
-            (raw_sem_max - 0.085).max(0.28)
-        } else {
-            0.27
-        };
+        let sem_cutoff = compute_semantic_cutoff(&clip_scores);
 
         let mut scored: Vec<(f32, PhotoRecord)> = Vec::new();
-        for mut row in rows {
+        for (row_idx, mut row) in rows.into_iter().enumerate() {
             if let Some(ref album) = params.album {
                 if !album.is_empty() && row.record.album_name != *album {
                     continue;
@@ -1100,12 +1556,7 @@ impl MobileLibrary {
                 let hint_orient_hit = query_orient_hint
                     .map(|o| matches_orientation(o, row.record.width, row.record.height))
                     .unwrap_or(false);
-                let sem_sim = match (&semantic_query_emb, row.embed_version >= EMBED_VER_CLIP_INT8) {
-                    (Some(q_emb), true) if row.embedding.len() == q_emb.len() => {
-                        cosine_similarity(q_emb, &row.embedding)
-                    }
-                    _ => 0.0,
-                };
+                let sem_sim = row_sem_sims.get(row_idx).copied().unwrap_or(0.0);
                 let sem_hit = sem_sim >= sem_cutoff;
 
                 let matched =
@@ -1260,22 +1711,29 @@ impl MobileLibrary {
     }
 
     pub fn delete_photos(&self, ids: &[i64], remove_files: bool) -> Result<usize, String> {
-        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-        if remove_files {
-            for &id in ids {
-                if let Some((source_kind, _asset_key)) = db.get_asset_key(id)? {
-                    if source_kind != "file" {
-                        return Err("removing originals from a system photo library requires its native provider".into());
+        let (deleted, orphan_faces) = {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            if remove_files {
+                for &id in ids {
+                    if let Some((source_kind, _asset_key)) = db.get_asset_key(id)? {
+                        if source_kind != "file" {
+                            return Err("removing originals from a system photo library requires its native provider".into());
+                        }
+                    }
+                    if let Some(path) = db.get_photo_path(id)? {
+                        fs::remove_file(path).map_err(|e| format!("remove photo {id}: {e}"))?;
                     }
                 }
-                if let Some(path) = db.get_photo_path(id)? {
-                    fs::remove_file(path).map_err(|e| format!("remove photo {id}: {e}"))?;
-                }
             }
-        }
-        let deleted = db.delete_photos(ids)?;
+            let orphan_faces = db.face_ids_for_photos(ids)?;
+            let deleted = db.delete_photos(ids)?;
+            (deleted, orphan_faces)
+        };
         for &id in ids {
             let _ = fs::remove_file(self.thumbnail_path(id));
+        }
+        for face_id in orphan_faces {
+            let _ = fs::remove_file(self.face_avatar_path(face_id));
         }
         Ok(deleted)
     }
@@ -1330,16 +1788,21 @@ impl MobileLibrary {
         };
 
         let core_ready = self.packs.is_installed("mobile_core");
-        let semantic_active = self.current_runner().is_semantic();
+        let runner = self.current_runner();
+        let semantic_active = runner.is_semantic();
         let face_active = self.face_engine_loaded();
+        let qnn_ready = self.qnn_ready_for_auto();
         let mut accel = self
             .self_check
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| {
-                let runner = self.current_runner();
-                run_startup_self_check(runner.as_ref(), "auto", core_ready)
+                run_startup_self_check_with_qnn(runner.as_ref(), "auto", core_ready, qnn_ready)
             });
+        accel.soc_name = detected_soc_name();
+        accel.qnn_ready = qnn_ready;
+        accel.context_cached = accel.passed && runner.context_cached();
+        accel.available_backends = selectable_backends_for(qnn_ready);
         accel.runtime_mode_zh = match (semantic_active, face_active) {
             (true, true) => "端侧语义搜图与人物识别已就绪 · 纯离线运行".to_string(),
             (true, false) => "端侧中文语义搜图已就绪 · 可下载人物包开启认脸".to_string(),
@@ -1380,16 +1843,46 @@ impl MobileLibrary {
     }
 }
 
-fn resolve_backend_for_pref(pref: &str) -> AccelBackend {
+fn resolve_backend_for_pref(pref: &str, qnn_ready: bool) -> AccelBackend {
     if pref != "auto" {
         if let Some(b) = AccelBackend::from_pref(pref) {
             return b;
         }
     }
-    preferred_backend_order()
+    preferred_backend_order_for(qnn_ready)
         .into_iter()
         .next()
         .unwrap_or(AccelBackend::Cpu)
+}
+
+/// Distribution-aware cosine cutoff calibrated for Chinese-CLIP INT8 mobile embeddings.
+pub(crate) fn compute_semantic_cutoff(sem_scores: &[f32]) -> f32 {
+    if sem_scores.is_empty() {
+        return 1.1;
+    }
+    let mut sorted: Vec<f32> = sem_scores
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite())
+        .collect();
+    if sorted.is_empty() {
+        return 1.1;
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let max_s = *sorted.last().unwrap();
+    let median_s = sorted[sorted.len() / 2];
+    let has_sem_signal =
+        max_s >= 0.365 && (sorted.len() < 4 || max_s >= 0.40 || (max_s - median_s) >= 0.032);
+    if !has_sem_signal {
+        return 1.1;
+    }
+    let rel_floor = (max_s - 0.055).max(0.365);
+    let dist_floor = if sorted.len() >= 4 && median_s < 0.39 {
+        median_s + 0.024f32.max((max_s - median_s) * 0.52)
+    } else {
+        0.365
+    };
+    rel_floor.max(dist_floor).min(max_s)
 }
 
 fn should_skip_dir(dir: &Path, is_root: bool) -> bool {
@@ -1461,6 +1954,41 @@ fn matches_orientation(orient: &str, w: u32, h: u32) -> bool {
     }
 }
 
+/// Explicit pure-color query matching used when real CLIP semantic search is active,
+/// so scene words like "雪山", "海边", "森林", "夜景", "樱花" never pull in unrelated
+/// photos purely by palette similarity.
+fn infer_pure_color_query_hint(q: &str) -> Option<&'static str> {
+    let mut cleaned = q.trim().to_string();
+    for suffix in [
+        "照片", "图片", "相片", "色调", "色系", "颜色", "photos", "photo", "pictures", "picture",
+        "colors", "color", "tones", "tone",
+    ] {
+        cleaned = cleaned.replace(suffix, " ");
+    }
+    let norm: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    match norm.as_str() {
+        "红" | "红色" | "赤" | "赤色" | "朱" | "朱红" | "红调" | "深红" | "酒红" | "red"
+        | "crimson" => Some("#d64545"),
+        "橙" | "橙色" | "橘" | "橘色" | "暖色" | "暖调" | "暖" | "orange" | "amber" | "warm" => {
+            Some("#e07a3f")
+        }
+        "黄" | "黄色" | "金" | "金色" | "金黄" | "yellow" | "gold" | "golden" => {
+            Some("#e2a43b")
+        }
+        "绿" | "绿色" | "翠绿" | "墨绿" | "浅绿" | "草绿" | "green" => Some("#4e9a63"),
+        "青" | "青色" | "薄荷" | "薄荷绿" | "teal" | "cyan" => Some("#3b9c9c"),
+        "蓝" | "蓝色" | "深蓝" | "浅蓝" | "天蓝" | "蔚蓝" | "冷色" | "冷调" | "blue"
+        | "navy" | "cool" => Some("#2f6fd6"),
+        "紫" | "紫色" | "淡紫" | "深紫" | "purple" | "violet" | "lavender" => Some("#7c56c8"),
+        "粉" | "粉色" | "粉红" | "pink" | "rose" => Some("#d46b9a"),
+        "白" | "白色" | "纯白" | "米白" | "white" => Some("#f2efe9"),
+        "黑" | "黑色" | "纯黑" | "暗色" | "深色" | "暗调" | "black" | "dark" => {
+            Some("#1b1b1f")
+        }
+        _ => None,
+    }
+}
+
 fn infer_query_color_hint(q: &str) -> Option<&'static str> {
     if ["红", "赤", "朱", "red", "crimson"]
         .iter()
@@ -1515,11 +2043,13 @@ fn infer_query_color_hint(q: &str) -> Option<&'static str> {
     None
 }
 
-fn infer_query_orientation_hint(q: &str) -> Option<&'static str> {
-    if ["横图", "横屏", "风景", "landscape"]
-        .iter()
-        .any(|k| q.contains(k))
-    {
+fn infer_query_orientation_hint(q: &str, semantic_active: bool) -> Option<&'static str> {
+    let landscape_keys: &[&str] = if semantic_active {
+        &["横图", "横屏", "landscape"]
+    } else {
+        &["横图", "横屏", "风景", "landscape"]
+    };
+    if landscape_keys.iter().any(|k| q.contains(k)) {
         return Some("landscape");
     }
     if ["竖图", "竖屏", "portrait"].iter().any(|k| q.contains(k)) {

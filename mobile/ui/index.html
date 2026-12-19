@@ -16,6 +16,7 @@
       <header id="photosPageHeader" class="page-header photos-page-header">
         <h1 data-i18n="recent_title">最近</h1>
         <div class="header-right-actions">
+          <button id="activeFilterChip" class="glass-chip active-filter-chip hidden" type="button" aria-label="清除当前筛选"></button>
           <button id="zoomLevelPill" class="glass-chip mono hidden" type="button" aria-label="切换图库列数">2 栏</button>
           <button id="galleryAccessBtn" class="glass-chip gallery-access hidden" type="button">选择照片</button>
         </div>
@@ -29,7 +30,7 @@
             <div id="scanBannerTitle" class="scan-title">正在整理相册…</div>
             <div id="scanBannerFile" class="scan-file mono"></div>
           </div>
-          <button id="stopScanBtn" class="btn-outline sm" type="button">暂停</button>
+          <button id="stopScanBtn" class="btn-outline sm" type="button" data-i18n="pause">暂停</button>
         </div>
         <div class="pack-progress-track">
           <div id="scanBannerBar" class="pack-progress-fill" style="width: 4%"></div>
@@ -46,8 +47,8 @@
         <p id="photoEmptyTitle" class="empty-title">还没有导入手机照片</p>
         <p id="photoEmptySub" class="empty-sub"></p>
         <div class="empty-actions">
-          <button id="scanGalleryBtn" class="btn-dark" type="button">扫描本机相册</button>
-          <button id="resetFiltersBtn" class="btn-outline hidden" type="button">清除筛选</button>
+          <button id="scanGalleryBtn" class="btn-dark" type="button" data-i18n="scan_local_gallery">扫描本机相册</button>
+          <button id="resetFiltersBtn" class="btn-outline hidden" type="button" data-i18n="clear_filters">清除筛选</button>
         </div>
       </div>
     </section>
@@ -89,8 +90,8 @@
       <!-- Optional expandable cleanup drawer for rejected / burst shots -->
       <section id="cleanupDrawer" class="cleanup-drawer hidden" aria-label="清理废片与相似连拍">
         <div class="drawer-head">
-          <h2 id="cleanupDrawerTitle">清理</h2>
-          <button id="closeCleanupDrawerBtn" class="glass-chip sm" type="button">收起</button>
+          <h2 id="cleanupDrawerTitle" data-i18n="cleanup_title">清理</h2>
+          <button id="closeCleanupDrawerBtn" class="glass-chip sm" type="button" data-i18n="collapse">收起</button>
         </div>
 
         <div class="reclaim-hero">
@@ -98,7 +99,7 @@
           <div id="reclaimTotalVal" class="reclaim-val mono">0 张</div>
           <p class="card-sub" data-i18n="cleanup_note">仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。</p>
           <div class="reclaim-actions">
-            <button id="purgeRejectedBtn" class="btn-dark" type="button" disabled>从索引移除废片</button>
+            <button id="purgeRejectedBtn" class="btn-dark" type="button" data-i18n="purge_rejected" disabled>从索引移除废片</button>
           </div>
         </div>
 
@@ -108,7 +109,7 @@
         </div>
         <div id="similarList" class="similar-list"></div>
         <div id="similarEmpty" class="empty-card hidden">
-          <p>尚未发现相似连拍</p>
+          <p data-i18n="similar_empty">尚未发现相似连拍</p>
         </div>
       </section>
     </section>
@@ -149,7 +150,7 @@
 
     <div id="searchInputDock" class="search-input-dock">
       <div id="searchInputWrap" class="search-input-pill">
-        <input id="searchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索画面、地点、时间或人物…" />
+        <input id="searchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索画面、时间、相册或人物…" />
         <div id="searchInputAvatars" class="inline-avatar-stack hidden" aria-label="已选人物"></div>
         <button id="clearSearchBtn" class="icon-mini hidden" type="button" aria-label="清空搜索">×</button>
       </div>
@@ -169,7 +170,7 @@
         <img class="figma-ico" src="./assets/ico-back.svg" width="26" height="26" alt="" />
       </button>
       <div id="triageProgressPill" class="glass-chip mono hidden">1 / 1</div>
-      <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button">照片集</button>
+      <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button" data-i18n="photo_set">照片集</button>
     </div>
 
     <div id="triageDeck" class="triage-deck">
@@ -254,7 +255,7 @@
         <div class="sheet-handle"></div>
         <div class="frosted-sheet-head">
           <h2 data-i18n="detail_sheet_title">详情</h2>
-          <button id="viewerInfoCloseBtn" class="glass-chip sm" type="button">完成</button>
+          <button id="viewerInfoCloseBtn" class="glass-chip sm" type="button" data-i18n="done">完成</button>
         </div>
 
         <div class="detail-meta-body">
@@ -273,12 +274,12 @@
           <div id="viewerPalette" class="viewer-palette" aria-label="照片主色"></div>
 
           <dl class="detail-meta-list">
-            <div><dt>文件名</dt><dd id="viewerFileName" class="mono">—</dd></div>
-            <div><dt>时间</dt><dd id="viewerDateFull" class="mono">—</dd></div>
-            <div><dt>相册 / 地点</dt><dd id="viewerAlbumLoc">—</dd></div>
-            <div><dt>器材</dt><dd id="viewerGear">—</dd></div>
-            <div><dt>参数</dt><dd id="viewerExposure" class="mono">—</dd></div>
-            <div><dt>规格</dt><dd id="viewerDimensions" class="mono">—</dd></div>
+            <div><dt data-i18n="meta_filename">文件名</dt><dd id="viewerFileName" class="mono">—</dd></div>
+            <div><dt data-i18n="meta_date">时间</dt><dd id="viewerDateFull" class="mono">—</dd></div>
+            <div><dt data-i18n="meta_album">相册</dt><dd id="viewerAlbumLoc">—</dd></div>
+            <div><dt data-i18n="meta_gear">器材</dt><dd id="viewerGear">—</dd></div>
+            <div><dt data-i18n="meta_exposure">参数</dt><dd id="viewerExposure" class="mono">—</dd></div>
+            <div><dt data-i18n="meta_specs">规格</dt><dd id="viewerDimensions" class="mono">—</dd></div>
           </dl>
         </div>
       </div>
@@ -297,18 +298,18 @@
         <div class="header-tools">
           <button id="langToggleBtn" class="glass-chip sm" type="button">EN</button>
           <button id="themeToggleBtn" class="glass-chip sm" type="button" aria-label="切换浅色与暗房模式">浅色</button>
-          <button id="closeSettingsBtn" class="glass-chip sm" type="button">关闭</button>
+          <button id="closeSettingsBtn" class="glass-chip sm" type="button" data-i18n="close">关闭</button>
         </div>
       </header>
 
       <div class="settings-scroll-body">
         <article id="gallerySettings" class="studio-card hidden">
           <div class="card-row">
-            <div class="card-title">本机相册</div>
-            <button id="manageGalleryBtn" class="btn-outline sm" type="button">管理权限</button>
+            <div class="card-title" data-i18n="local_gallery">本机相册</div>
+            <button id="manageGalleryBtn" class="btn-outline sm" type="button" data-i18n="manage_access">管理权限</button>
           </div>
           <p id="gallerySettingsText" class="card-sub"></p>
-          <button id="systemSettingsBtn" class="glass-chip sm" type="button">打开系统设置</button>
+          <button id="systemSettingsBtn" class="glass-chip sm" type="button" data-i18n="system_settings">打开系统设置</button>
         </article>
 
         <article class="studio-card">
@@ -327,8 +328,8 @@
           <div class="card-footer-row">
             <span id="accelLatency" class="mono muted">自检耗时 —</span>
             <div class="header-tools">
-              <button id="settingsScanBtn" class="btn-outline sm" type="button">扫描相册</button>
-              <button id="recheckAccelBtn" class="btn-outline sm" type="button">重新自检</button>
+              <button id="settingsScanBtn" class="btn-outline sm" type="button" data-i18n="scan_gallery">扫描相册</button>
+              <button id="recheckAccelBtn" class="btn-outline sm" type="button" data-i18n="recheck_accel">重新自检</button>
             </div>
           </div>
           <div id="settingsScanStats" class="scan-stats-box hidden">
@@ -344,31 +345,40 @@
           <div class="card-row">
             <div>
               <div class="card-title" data-i18n="update_title">应用版本与更新</div>
-              <div id="updateStatusText" class="card-sub">点击检查是否有新版安装包</div>
+              <div id="updateStatusText" class="card-sub" data-i18n="update_idle">点击检查是否有新版安装包</div>
             </div>
-            <button id="checkUpdateBtn" class="btn-outline sm" type="button">检查更新</button>
+            <button id="checkUpdateBtn" class="btn-outline sm" type="button" data-i18n="check_update">检查更新</button>
           </div>
           <div id="updateActionRow" class="card-footer-row hidden">
             <span id="updateVersionMeta" class="mono muted"></span>
-            <a id="downloadApkLink" class="btn-dark sm" href="#" target="_blank" rel="noopener">下载新版</a>
+            <a id="downloadApkLink" class="btn-dark sm" href="#" target="_blank" rel="noopener" data-i18n="download_update">下载新版</a>
           </div>
         </article>
 
         <article class="studio-card">
           <div class="card-title" data-i18n="power_title">省电与温控整理</div>
           <label class="toggle-row">
-            <span>仅在充电息屏时后台补全索引</span>
+            <span data-i18n="charging_only">仅在充电息屏时后台补全索引</span>
             <input id="chargingOnlyToggle" type="checkbox" checked />
           </label>
           <div class="sim-row">
-            <span class="sim-label">设备状态</span>
+            <span class="sim-label" data-i18n="device_state">设备状态</span>
             <div class="seg-group" id="thermalSeg">
-              <button type="button" class="seg-btn active" data-thermal="nominal">正常</button>
-              <button type="button" class="seg-btn" data-thermal="fair">微热降速</button>
-              <button type="button" class="seg-btn" data-thermal="serious">过热暂停</button>
+              <button type="button" class="seg-btn active" data-thermal="nominal" data-i18n="thermal_nominal">正常</button>
+              <button type="button" class="seg-btn" data-thermal="fair" data-i18n="thermal_fair">微热降速</button>
+              <button type="button" class="seg-btn" data-thermal="serious" data-i18n="thermal_serious">过热暂停</button>
             </div>
           </div>
           <div id="throttleSummary" class="card-sub">当前策略：全速整理</div>
+        </article>
+
+        <article class="studio-card">
+          <div class="card-title" data-i18n="privacy_title">隐私与本机数据</div>
+          <p class="card-sub" data-i18n="privacy_desc">照片索引与人物聚类 100% 保存在本机，不会上传云端。可随时清除本机人脸数据，系统相册原图不受影响。</p>
+          <div class="card-footer-row">
+            <span id="privacyFaceCount" class="mono muted"></span>
+            <button id="clearFaceDataBtn" class="btn-outline sm danger-btn" type="button" data-i18n="clear_face_btn">清除本机人脸数据</button>
+          </div>
         </article>
 
         <div class="section-head">
@@ -381,13 +391,13 @@
   </div>
 
   <!-- ==================== RENAME PERSON MODAL ==================== -->
-  <div id="renameModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="renameModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="renameTitle">
     <div class="dialog-card">
-      <div class="card-title">修改人物名称</div>
+      <div class="card-title" id="renameTitle" data-i18n="rename_title">修改人物名称</div>
       <input id="renameInput" class="text-input" type="text" placeholder="输入名字…" />
       <div class="dialog-actions">
-        <button id="renameCancelBtn" class="btn-outline" type="button">取消</button>
-        <button id="renameSaveBtn" class="btn-dark" type="button">保存</button>
+        <button id="renameCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
+        <button id="renameSaveBtn" class="btn-dark" type="button" data-i18n="save">保存</button>
       </div>
     </div>
   </div>
@@ -400,6 +410,18 @@
       <div class="dialog-actions">
         <button id="removeCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
         <button id="removeConfirmBtn" class="btn-dark" type="button" data-i18n="remove_confirm">移除索引</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CLEAR FACE DATA MODAL ==================== -->
+  <div id="clearFaceModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="clearFaceTitle" aria-describedby="clearFaceNote">
+    <div class="dialog-card">
+      <div class="card-title" id="clearFaceTitle" data-i18n="clear_face_confirm_title">清除本机人脸数据？</div>
+      <p class="card-sub" id="clearFaceNote" data-i18n="clear_face_confirm_note">将删除本机所有人脸缩略图与人物分组，系统相册原图不受影响。重新扫描后可再次识别。</p>
+      <div class="dialog-actions">
+        <button id="clearFaceCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
+        <button id="clearFaceConfirmBtn" class="btn-dark danger-fill" type="button" data-i18n="clear_face_confirm_ok">确认清除</button>
       </div>
     </div>
   </div>

@@ -491,7 +491,7 @@ pub fn cluster_face_embeddings(
 
 #[cfg(feature = "ort-runtime")]
 pub mod ort_face {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     use image::imageops::FilterType;
@@ -501,7 +501,7 @@ pub mod ort_face {
 
     use super::{align_face_112_nchw, face_crop_sharpness, DetectedFace, REC_INPUT_EDGE, YUNET_INPUT_EDGE};
     use crate::inference::normalize_l2;
-    use crate::inference::ort_backend::build_mobile_session;
+    use crate::inference::ort_backend::build_mobile_session_with_options;
     use crate::types::{AccelBackend, EMBED_DIM};
 
     struct RawCandidate {
@@ -513,10 +513,83 @@ pub mod ort_face {
         kps5: [[f32; 2]; 5],
     }
 
+    fn probe_det_session(sess: &mut Session, input_name: &str) -> Result<(), String> {
+        let edge = YUNET_INPUT_EDGE as usize;
+        let plane = edge * edge;
+        let mut input_data = vec![0.0f32; 3 * plane];
+        // Non-trivial 64x64 BGR gradient patch in top-left of 640x640 letterbox canvas.
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let idx = y * edge + x;
+                input_data[idx] = ((x + y) * 2).min(255) as f32;
+                input_data[plane + idx] = (y * 4).min(255) as f32;
+                input_data[2 * plane + idx] = (x * 4).min(255) as f32;
+            }
+        }
+        let shape = [1usize, 3, edge, edge];
+        let tensor =
+            Tensor::from_array((shape, input_data)).map_err(|e| format!("det probe tensor: {e}"))?;
+        let outputs = sess
+            .run(ort::inputs![input_name => tensor])
+            .map_err(|e| format!("det probe run: {e}"))?;
+        let mut checked_any = false;
+        for key in ["cls_8", "obj_8", "bbox_8", "cls_16", "cls_32"] {
+            if let Some(val) = outputs.get(key) {
+                let (_, slice) = val
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| format!("det probe extract {key}: {e}"))?;
+                if !slice.iter().all(|v| v.is_finite()) {
+                    return Err(format!("det probe output {key} contains non-finite values"));
+                }
+                checked_any = true;
+            }
+        }
+        if !checked_any {
+            return Err("det probe produced no expected output tensors".to_string());
+        }
+        Ok(())
+    }
+
+    fn probe_rec_session(sess: &mut Session, input_name: &str) -> Result<(), String> {
+        let plane = REC_INPUT_EDGE * REC_INPUT_EDGE;
+        let mut input_data = vec![0.0f32; 3 * plane];
+        // Non-trivial 112x112 RGB gradient patch normalized to [-1, 1].
+        for y in 0..REC_INPUT_EDGE {
+            for x in 0..REC_INPUT_EDGE {
+                let idx = y * REC_INPUT_EDGE + x;
+                let r = ((x * 2).min(255) as f32 - 127.5) / 127.5;
+                let g = ((y * 2).min(255) as f32 - 127.5) / 127.5;
+                let b = (((x + y) % 256) as f32 - 127.5) / 127.5;
+                input_data[idx] = r;
+                input_data[plane + idx] = g;
+                input_data[2 * plane + idx] = b;
+            }
+        }
+        let shape = [1usize, 3, REC_INPUT_EDGE, REC_INPUT_EDGE];
+        let tensor =
+            Tensor::from_array((shape, input_data)).map_err(|e| format!("rec probe tensor: {e}"))?;
+        let outputs = sess
+            .run(ort::inputs![input_name => tensor])
+            .map_err(|e| format!("rec probe run: {e}"))?;
+        let (_, slice) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("rec probe extract: {e}"))?;
+        if slice.len() < EMBED_DIM || !slice[..EMBED_DIM].iter().all(|v| v.is_finite()) {
+            return Err("rec probe output invalid or non-finite".to_string());
+        }
+        let norm = slice[..EMBED_DIM].iter().map(|v| v * v).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm <= 0.5 {
+            return Err(format!("rec probe L2 norm too small: {norm}"));
+        }
+        Ok(())
+    }
+
     /// Pure-Rust ONNX Runtime mobile face detector (YuNet) + 512-d identity embedder (MobileFaceNet).
     pub struct OrtFaceEngine {
-        det: Mutex<Session>,
-        rec: Mutex<Session>,
+        det_path: PathBuf,
+        rec_path: PathBuf,
+        det: Mutex<(Session, AccelBackend)>,
+        rec: Mutex<(Session, AccelBackend)>,
         det_input_name: String,
         rec_input_name: String,
     }
@@ -526,31 +599,95 @@ pub mod ort_face {
             det_path: &Path,
             rec_path: &Path,
             preferred_backend: AccelBackend,
+            cache_dir: Option<&Path>,
         ) -> Result<Self, String> {
-            // YuNet uses dynamic spatial dimensions that Android's deprecated NNAPI EP
-            // miscompiles on reference drivers; run face models on XNNPACK + CPU.
+            // Attempt Qualcomm QNN HTP when requested (with static batch override for
+            // face_rec_mobile.onnx), probe any QNN session with synthetic inputs, and
+            // fall back cleanly to XNNPACK -> CPU if build or probe fails.
+            // Never route YuNet to deprecated NNAPI drivers.
             let face_backend = match preferred_backend {
+                AccelBackend::QnnHtp => AccelBackend::QnnHtp,
                 AccelBackend::Cpu => AccelBackend::Cpu,
                 _ => AccelBackend::XnnpackCpu,
             };
-            let (det, actual) = build_mobile_session(det_path, face_backend)?;
-            let (rec, _) = build_mobile_session(rec_path, actual)?;
+            let (mut det, mut det_actual, _) = build_mobile_session_with_options(
+                det_path,
+                face_backend,
+                cache_dir,
+                "balanced",
+                &[],
+            )?;
             let det_input_name = det
                 .inputs()
                 .first()
                 .map(|i| i.name().to_string())
                 .unwrap_or_else(|| "input".to_string());
+            if det_actual == AccelBackend::QnnHtp {
+                if let Err(err) = probe_det_session(&mut det, &det_input_name) {
+                    eprintln!(
+                        "[aperdex-face] QNN detector probe failed ({err}); falling back to XNNPACK/CPU"
+                    );
+                    let (fb_det, fb_backend, _) = build_mobile_session_with_options(
+                        det_path,
+                        AccelBackend::XnnpackCpu,
+                        None,
+                        "balanced",
+                        &[],
+                    )?;
+                    det = fb_det;
+                    det_actual = fb_backend;
+                }
+            }
+
+            let (mut rec, mut rec_actual, _) = build_mobile_session_with_options(
+                rec_path,
+                face_backend,
+                cache_dir,
+                "balanced",
+                &[("None", 1i64)],
+            )?;
             let rec_input_name = rec
                 .inputs()
                 .first()
                 .map(|i| i.name().to_string())
                 .unwrap_or_else(|| "input.1".to_string());
+            if rec_actual == AccelBackend::QnnHtp {
+                if let Err(err) = probe_rec_session(&mut rec, &rec_input_name) {
+                    eprintln!(
+                        "[aperdex-face] QNN recognizer probe failed ({err}); falling back to XNNPACK/CPU"
+                    );
+                    let (fb_rec, fb_backend, _) = build_mobile_session_with_options(
+                        rec_path,
+                        AccelBackend::XnnpackCpu,
+                        None,
+                        "balanced",
+                        &[("None", 1i64)],
+                    )?;
+                    rec = fb_rec;
+                    rec_actual = fb_backend;
+                }
+            }
+
             Ok(Self {
-                det: Mutex::new(det),
-                rec: Mutex::new(rec),
+                det_path: det_path.to_path_buf(),
+                rec_path: rec_path.to_path_buf(),
+                det: Mutex::new((det, det_actual)),
+                rec: Mutex::new((rec, rec_actual)),
                 det_input_name,
                 rec_input_name,
             })
+        }
+
+        pub fn verify_probe(&self) -> Result<(), String> {
+            {
+                let mut det_guard = self.det.lock().map_err(|_| "det mutex poisoned")?;
+                probe_det_session(&mut det_guard.0, &self.det_input_name)?;
+            }
+            {
+                let mut rec_guard = self.rec.lock().map_err(|_| "rec mutex poisoned")?;
+                probe_rec_session(&mut rec_guard.0, &self.rec_input_name)?;
+            }
+            Ok(())
         }
 
         pub fn detect_and_encode(&self, img: &DynamicImage) -> Result<Vec<DetectedFace>, String> {
@@ -582,16 +719,13 @@ pub mod ort_face {
             }
 
             let shape = [1usize, 3, edge, edge];
-            let det_tensor = Tensor::from_array((shape, input_data))
-                .map_err(|e| format!("yunet tensor: {e}"))?;
-
-            let mut candidates: Vec<RawCandidate> = Vec::new();
-            {
-                let mut det_guard = self.det.lock().map_err(|_| "det mutex poisoned")?;
-                let outputs = det_guard
+            let run_det = |sess: &mut Session, data: Vec<f32>| -> Result<Vec<RawCandidate>, String> {
+                let det_tensor = Tensor::from_array((shape, data))
+                    .map_err(|e| format!("yunet tensor: {e}"))?;
+                let outputs = sess
                     .run(ort::inputs![self.det_input_name.as_str() => det_tensor])
                     .map_err(|e| format!("yunet run: {e}"))?;
-
+                let mut found: Vec<RawCandidate> = Vec::new();
                 for stride in [8usize, 16, 32] {
                     let cls_key = format!("cls_{stride}");
                     let obj_key = format!("obj_{stride}");
@@ -650,7 +784,7 @@ pub mod ort_face {
                             pt[0] = (c + kps[k_off + k * 2]) * stride_f / scale;
                             pt[1] = (r + kps[k_off + k * 2 + 1]) * stride_f / scale;
                         }
-                        candidates.push(RawCandidate {
+                        found.push(RawCandidate {
                             score,
                             x0,
                             y0,
@@ -660,7 +794,35 @@ pub mod ort_face {
                         });
                     }
                 }
-            }
+                Ok(found)
+            };
+
+            let mut candidates = {
+                let mut det_guard = self.det.lock().map_err(|_| "det mutex poisoned")?;
+                let retry_buf = (det_guard.1 == AccelBackend::QnnHtp).then(|| input_data.clone());
+                match run_det(&mut det_guard.0, input_data) {
+                    Ok(found) => found,
+                    Err(err) if det_guard.1 == AccelBackend::QnnHtp => {
+                        eprintln!(
+                            "[aperdex-face] QNN yunet run failed ({err}); falling back to XNNPACK/CPU and retrying once"
+                        );
+                        let (fb_sess, fb_backend, _) = build_mobile_session_with_options(
+                            &self.det_path,
+                            AccelBackend::XnnpackCpu,
+                            None,
+                            "balanced",
+                            &[],
+                        )?;
+                        det_guard.0 = fb_sess;
+                        det_guard.1 = fb_backend;
+                        run_det(
+                            &mut det_guard.0,
+                            retry_buf.unwrap_or_else(|| vec![0.0f32; 3 * plane]),
+                        )?
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
 
             if candidates.is_empty() {
                 return Ok(Vec::new());
@@ -691,19 +853,57 @@ pub mod ort_face {
 
                 let aligned = align_face_112_nchw(&rgb, &face.kps5);
                 let rec_shape = [1usize, 3, REC_INPUT_EDGE, REC_INPUT_EDGE];
+                let mut rec_guard = self.rec.lock().map_err(|_| "rec mutex poisoned")?;
+                let retry_aligned = (rec_guard.1 == AccelBackend::QnnHtp).then(|| aligned.clone());
                 let rec_tensor = Tensor::from_array((rec_shape, aligned))
                     .map_err(|e| format!("face rec tensor: {e}"))?;
-                let mut rec_guard = self.rec.lock().map_err(|_| "rec mutex poisoned")?;
-                let rec_outs = rec_guard
-                    .run(ort::inputs![self.rec_input_name.as_str() => rec_tensor])
-                    .map_err(|e| format!("face rec run: {e}"))?;
-                let (_shape, slice) = rec_outs[0]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| format!("face rec extract: {e}"))?;
-                let mut emb = [0.0f32; EMBED_DIM];
-                let copy_len = slice.len().min(EMBED_DIM);
-                emb[..copy_len].copy_from_slice(&slice[..copy_len]);
-                normalize_l2(&mut emb);
+
+                let run_rec = |sess: &mut Session, tensor: Tensor<f32>| -> Result<[f32; EMBED_DIM], String> {
+                    let rec_outs = sess
+                        .run(ort::inputs![self.rec_input_name.as_str() => tensor])
+                        .map_err(|e| format!("face rec run: {e}"))?;
+                    let (_shape, slice) = rec_outs[0]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| format!("face rec extract: {e}"))?;
+                    if slice.len() < EMBED_DIM || !slice[..EMBED_DIM].iter().all(|v| v.is_finite()) {
+                        return Err("face rec output non-finite".to_string());
+                    }
+                    let raw_norm = slice[..EMBED_DIM].iter().map(|v| v * v).sum::<f32>().sqrt();
+                    if !raw_norm.is_finite() || raw_norm <= 1e-4 {
+                        return Err(format!("face rec zero norm ({raw_norm})"));
+                    }
+                    let mut emb = [0.0f32; EMBED_DIM];
+                    emb.copy_from_slice(&slice[..EMBED_DIM]);
+                    normalize_l2(&mut emb);
+                    Ok(emb)
+                };
+
+                let emb = match run_rec(&mut rec_guard.0, rec_tensor) {
+                    Ok(emb) => emb,
+                    Err(err) if rec_guard.1 == AccelBackend::QnnHtp => {
+                        eprintln!(
+                            "[aperdex-face] QNN face rec failed ({err}); falling back to XNNPACK/CPU and retrying once"
+                        );
+                        let (fb_sess, fb_backend, _) = build_mobile_session_with_options(
+                            &self.rec_path,
+                            AccelBackend::XnnpackCpu,
+                            None,
+                            "balanced",
+                            &[("None", 1i64)],
+                        )?;
+                        rec_guard.0 = fb_sess;
+                        rec_guard.1 = fb_backend;
+                        let retry_tensor = Tensor::from_array((
+                            rec_shape,
+                            retry_aligned.unwrap_or_else(|| {
+                                vec![-1.0f32; 3 * REC_INPUT_EDGE * REC_INPUT_EDGE]
+                            }),
+                        ))
+                        .map_err(|e| format!("face rec retry tensor: {e}"))?;
+                        run_rec(&mut rec_guard.0, retry_tensor)?
+                    }
+                    Err(err) => return Err(err),
+                };
 
                 let sharpness = face_crop_sharpness(&rgb, x0, y0, x1, y1);
                 results.push(DetectedFace {

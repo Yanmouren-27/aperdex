@@ -128,6 +128,14 @@ fn handle_api(
     match (method, path) {
         (Method::Get, "/api/status") => respond_json_result(request, lib.status()),
         (Method::Get, "/api/search") => {
+            let person_ids = query
+                .get("person_ids")
+                .map(|raw| {
+                    raw.split(',')
+                        .filter_map(|s| s.trim().parse::<i64>().ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             let params = SearchParams {
                 q: query.get("q").cloned().unwrap_or_default(),
                 album: query.get("album").cloned().filter(|s| !s.is_empty()),
@@ -140,6 +148,7 @@ fn handle_api(
                     .map(|v| v == "1" || v == "true")
                     .unwrap_or(false),
                 person_id: query.get("person_id").and_then(|v| v.parse::<i64>().ok()),
+                person_ids,
                 limit: query
                     .get("limit")
                     .and_then(|v| v.parse::<usize>().ok())
@@ -188,6 +197,12 @@ fn handle_api(
                 .map(|count| serde_json::json!({ "ok": true, "people": count }));
             respond_json_result(request, res);
         }
+        (Method::Post, "/api/people/clear-faces") => {
+            let res = lib
+                .clear_face_data()
+                .map(|deleted| serde_json::json!({ "ok": true, "deleted_faces": deleted }));
+            respond_json_result(request, res);
+        }
         (Method::Post, "/api/accel/preference") => {
             let body = read_body(&mut request);
             let res = serde_json::from_str::<AccelPrefReq>(&body)
@@ -200,6 +215,12 @@ fn handle_api(
                 .trim_start_matches("/api/packs/")
                 .trim_end_matches("/download");
             respond_json_result(request, lib.start_pack_download(pid));
+        }
+        (Method::Post, p) if p.starts_with("/api/packs/") && p.ends_with("/cancel") => {
+            let pid = p
+                .trim_start_matches("/api/packs/")
+                .trim_end_matches("/cancel");
+            respond_json_result(request, lib.cancel_pack_download(pid));
         }
         (Method::Post, p) if p.starts_with("/api/packs/") && p.ends_with("/delete") => {
             let pid = p
@@ -314,7 +335,7 @@ fn serve_static(ui_dir: &Path, path: &str, request: tiny_http::Request) {
     } else {
         path.trim_start_matches('/')
     };
-    if rel.contains("..") {
+    if rel.contains("..") || rel.contains('\\') {
         let _ = request.respond(Response::from_string("forbidden").with_status_code(StatusCode(403)));
         return;
     }
@@ -410,6 +431,15 @@ fn parse_query(qs: &str) -> HashMap<String, String> {
     map
 }
 
+fn from_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -421,9 +451,10 @@ fn percent_decode(input: &str) -> String {
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
-                let hex = &input[i + 1..i + 3];
-                if let Ok(b) = u8::from_str_radix(hex, 16) {
-                    out.push(b);
+                if let (Some(hi), Some(lo)) =
+                    (from_hex_digit(bytes[i + 1]), from_hex_digit(bytes[i + 2]))
+                {
+                    out.push((hi << 4) | lo);
                     i += 3;
                 } else {
                     out.push(bytes[i]);
@@ -459,4 +490,19 @@ fn resolve_default_ui_dir(cwd: &Path) -> PathBuf {
         }
     }
     cwd.join("mobile").join("ui")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn percent_decode_handles_malformed_multibyte_utf8_without_panicking() {
+        assert_eq!(percent_decode("%E5%B0%8F%E7%8B%97"), "小狗");
+        assert_eq!(percent_decode("hello+world"), "hello world");
+        // Previously panicked by slicing inside a 3-byte UTF-8 character after '%'.
+        assert_eq!(percent_decode("%你好"), "%你好");
+        assert_eq!(percent_decode("a%ZZb%2"), "a%ZZb%2");
+        assert_eq!(percent_decode("%E4%"), "\u{fffd}%");
+    }
 }

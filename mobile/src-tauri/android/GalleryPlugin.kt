@@ -14,17 +14,22 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore.Images.Media
 import android.provider.Settings
+import android.system.Os
+import android.util.Log
 import android.util.Size
 import android.view.View
 import android.webkit.WebView
 import androidx.annotation.Keep
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,18 +43,90 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
     private val resolver = context.contentResolver
     private val prefs = context.getSharedPreferences("gallery", Activity.MODE_PRIVATE)
-    private val workers = Executors.newFixedThreadPool(2)
+    private val workers = Executors.newFixedThreadPool(4)
     private val requesting = AtomicBoolean(false)
 
     init {
-        // Preload ONNX Runtime from the APK's native libraries before Rust's setup() opens models.
+        initOnnxAndQnnRuntime()
+    }
+
+    private fun initOnnxAndQnnRuntime() {
+        // Configure ONNX Runtime and Qualcomm QNN HTP environment before Rust's setup() opens models.
         try {
-            val ortFile = java.io.File(context.applicationInfo.nativeLibraryDir, "libonnxruntime.so")
+            val nativeDir = context.applicationInfo.nativeLibraryDir.orEmpty()
+            val ortFile = File(nativeDir, "libonnxruntime.so")
+            val qnnEpFile = File(nativeDir, "libonnxruntime_providers_qnn.so")
+            val qnnHtpFile = File(nativeDir, "libQnnHtp.so")
+
             if (ortFile.isFile) {
-                android.system.Os.setenv("ORT_DYLIB_PATH", ortFile.absolutePath, true)
+                Os.setenv("ORT_DYLIB_PATH", ortFile.absolutePath, true)
             }
+            if (qnnEpFile.isFile) {
+                Os.setenv("ORT_QNN_EP_PATH", qnnEpFile.absolutePath, true)
+            }
+            if (qnnHtpFile.isFile) {
+                Os.setenv("ORT_QNN_BACKEND_PATH", qnnHtpFile.absolutePath, true)
+            }
+
+            if (nativeDir.isNotEmpty()) {
+                val adspPath = "$nativeDir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"
+                Os.setenv("ADSP_LIBRARY_PATH", adspPath, true)
+
+                val existingLd = Os.getenv("LD_LIBRARY_PATH").orEmpty()
+                val ldEntries = existingLd.split(':').filter { it.isNotEmpty() }
+                if (nativeDir !in ldEntries) {
+                    val updatedLd = if (existingLd.isEmpty()) nativeDir else "$existingLd:$nativeDir"
+                    Os.setenv("LD_LIBRARY_PATH", updatedLd, true)
+                }
+            }
+
+            val rawSocVendor: String? = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else null
+            val rawSocModel: String? = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else null
+            val hardware = Build.HARDWARE.orEmpty()
+            val board = Build.BOARD.orEmpty()
+            val socVendor = rawSocVendor
+                ?.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
+                ?: hardware
+            val socModel = rawSocModel
+                ?.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
+                ?: board
+            val fingerprint = Build.FINGERPRINT.orEmpty()
+
+            Os.setenv("APERDEX_SOC_VENDOR", socVendor, true)
+            Os.setenv("APERDEX_SOC_MODEL", socModel, true)
+            Os.setenv("APERDEX_BUILD_FINGERPRINT", fingerprint, true)
+
+            val probeTokens = listOf(socVendor, socModel, hardware, board)
+                .joinToString(" ")
+                .lowercase(Locale.ROOT)
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotEmpty() }
+            val isQualcomm = probeTokens.any { token ->
+                token.contains("qualcomm") ||
+                    token.contains("snapdragon") ||
+                    token in QUALCOMM_EXACT_MARKERS ||
+                    QUALCOMM_PREFIX_MARKERS.any { token.startsWith(it) }
+            }
+            val hasFastRpc = File("/vendor/lib64/libcdsprpc.so").exists() ||
+                File("/vendor/lib64/libadsprpc.so").exists()
+            val qnnAvailable = isQualcomm && qnnEpFile.isFile && qnnHtpFile.isFile && hasFastRpc
+            Os.setenv("APERDEX_QNN_AVAILABLE", if (qnnAvailable) "1" else "0", true)
+
+            Log.i(
+                TAG_NPU,
+                "Runtime init: vendor=$socVendor model=$socModel hw=$hardware board=$board " +
+                    "ort=${ortFile.isFile} qnnEp=${qnnEpFile.isFile} qnnHtp=${qnnHtpFile.isFile} " +
+                    "fastRpc=$hasFastRpc isQualcomm=$isQualcomm qnnAvailable=$qnnAvailable"
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG_NPU, "Failed to initialize ORT/QNN environment: ${t.message}", t)
+        }
+
+        try {
             System.loadLibrary("onnxruntime")
-        } catch (_: Throwable) {
+            Log.i(TAG_NPU, "Preloaded libonnxruntime.so")
+        } catch (t: Throwable) {
+            Log.w(TAG_NPU, "Failed to preload libonnxruntime.so: ${t.message}", t)
         }
     }
 
@@ -93,32 +170,63 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
     fun requestGalleryPermissionIfNeeded(invoke: Invoke) {
         val host = PluginManager.activity as? MainActivity
             ?: return invoke.reject("请回到应用后重试")
+        if (host.isFinishing || host.isDestroyed) {
+            return invoke.reject("请回到应用后重试")
+        }
         if (!requesting.compareAndSet(false, true)) return invoke.reject("正在请求相册权限")
-        host.runOnUiThread {
-            try {
-                if (access() == "authorized") {
+        try {
+            host.runOnUiThread {
+                val settled = AtomicBoolean(false)
+                var destroyObserver: LifecycleEventObserver? = null
+                fun finish(error: String? = null) {
+                    if (!settled.compareAndSet(false, true)) return
+                    destroyObserver?.let { obs ->
+                        try {
+                            host.lifecycle.removeObserver(obs)
+                        } catch (_: Throwable) {
+                        }
+                    }
                     requesting.set(false)
-                    invoke.resolveObject(access())
-                    return@runOnUiThread
+                    if (error != null) invoke.reject(error) else invoke.resolveObject(access())
                 }
-                val permissions = if (Build.VERSION.SDK_INT >= 34)
-                    arrayOf(readPermission, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                else arrayOf(readPermission)
-                prefs.edit().putBoolean("asked", true).apply()
-                host.requestPermissions(permissions) {
-                    requesting.set(false)
-                    invoke.resolveObject(access())
+                try {
+                    if (host.isFinishing || host.isDestroyed) {
+                        finish("请回到应用后重试")
+                        return@runOnUiThread
+                    }
+                    if (access() == "authorized") {
+                        finish()
+                        return@runOnUiThread
+                    }
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_DESTROY) {
+                            finish("请回到应用后重试")
+                        }
+                    }
+                    destroyObserver = observer
+                    host.lifecycle.addObserver(observer)
+
+                    val permissions = if (Build.VERSION.SDK_INT >= 34)
+                        arrayOf(readPermission, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                    else arrayOf(readPermission)
+                    prefs.edit().putBoolean("asked", true).apply()
+                    host.requestPermissions(permissions) {
+                        finish()
+                    }
+                } catch (t: Throwable) {
+                    finish(t.message ?: "无法请求照片权限")
                 }
-            } catch (e: Exception) {
-                requesting.set(false)
-                invoke.reject(e.message ?: "无法请求照片权限")
             }
+        } catch (t: Throwable) {
+            requesting.set(false)
+            invoke.reject(t.message ?: "无法请求照片权限")
         }
     }
 
     @Command
     fun openGallerySettings(invoke: Invoke) {
         val host = PluginManager.activity ?: return invoke.reject("请回到应用后重试")
+        if (host.isFinishing || host.isDestroyed) return invoke.reject("请回到应用后重试")
         host.runOnUiThread {
             try {
                 host.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -158,7 +266,10 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
         val keys = mutableListOf<String>()
         resolver.query(Media.EXTERNAL_CONTENT_URI, arrayOf(Media.VOLUME_NAME, Media._ID),
             NEVER_PENDING, null, null)?.use { rows ->
-            while (rows.moveToNext()) keys.add(key(rows.getString(0), rows.getLong(1)))
+            while (rows.moveToNext()) {
+                val volume = rows.getString(0) ?: DEFAULT_VOLUME
+                keys.add(key(volume, rows.getLong(1)))
+            }
         } ?: error("相册暂时不可用")
         check(access() == "limited") { "权限已更改，请重试" }
         invoke.resolveObject(keys)
@@ -195,7 +306,7 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
                     break
                 }
                 val id = rows.getLong(0)
-                val volume = rows.getString(1)
+                val volume = rows.getString(1) ?: DEFAULT_VOLUME
                 val name = rows.getString(2) ?: "IMG_" + id
                 val album = rows.getString(3) ?: ""
                 val size = rows.getLong(4)
@@ -219,6 +330,17 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
         invoke.resolveObject(mapOf("assets" to assets, "next_cursor" to next))
     }
 
+    private fun decodeSoftwareBitmap(uri: Uri, maxEdge: Int): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            val max = maxOf(w, h)
+            if (max > maxEdge) {
+                decoder.setTargetSize(maxOf(1, w * maxEdge / max), maxOf(1, h * maxEdge / max))
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+
     @Command
     fun openImage(invoke: Invoke) = background(invoke) {
         val args = invoke.getArgs()
@@ -231,37 +353,62 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
             return@background
         }
         // Android handles EXIF rotation and HEIF here. Keep analysis off the UI thread.
-        val bitmap = if (edge in 1..400) {
-            resolver.loadThumbnail(uri, Size(edge, edge), null)
-        } else {
-            val maxEdge = if (edge == 0) 4096 else edge
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-                val w = info.size.width
-                val h = info.size.height
-                val max = maxOf(w, h)
-                if (max > maxEdge) {
-                    decoder.setTargetSize(maxOf(1, w * maxEdge / max), maxOf(1, h * maxEdge / max))
-                }
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val maxEdge = if (edge == 0) 4096 else edge
+        val rawBitmap = if (edge in 1..400) {
+            try {
+                resolver.loadThumbnail(uri, Size(edge, edge), null)
+            } catch (e: Exception) {
+                Log.w(TAG_NPU, "loadThumbnail failed for $uri, falling back to ImageDecoder: ${e.message}")
+                decodeSoftwareBitmap(uri, maxEdge)
             }
+        } else {
+            decodeSoftwareBitmap(uri, maxEdge)
         }
+        var softwareCopy: Bitmap? = null
         try {
+            // ContentResolver.loadThumbnail() on Android 10-15 returns a HARDWARE bitmap,
+            // which throws IllegalStateException if passed directly to Bitmap.compress().
+            val bitmap = if (rawBitmap.config == Bitmap.Config.HARDWARE) {
+                val copied = rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: decodeSoftwareBitmap(uri, maxEdge)
+                softwareCopy = copied
+                copied
+            } else {
+                rawBitmap
+            }
             val pipe = ParcelFileDescriptor.createPipe()
-            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
-                // Transfer ownership of the read end to Rust before writing to a bounded pipe.
-                invoke.resolveObject(mapOf("fd" to pipe[0].detachFd(), "mime" to "image/jpeg"))
-                try {
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, if (edge == 0) 95 else 89, out)
-                } catch (_: java.io.IOException) {
-                    // The viewer may close its end while navigating to another image.
+            var readDetached = false
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                    val readFd = pipe[0].detachFd()
+                    readDetached = true
+                    // Transfer ownership of the read end to Rust before writing to a bounded pipe.
+                    invoke.resolveObject(mapOf("fd" to readFd, "mime" to "image/jpeg"))
+                    try {
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, if (edge == 0) 95 else 89, out)
+                    } catch (_: java.io.IOException) {
+                        // The viewer may close its end while navigating to another image.
+                    }
+                }
+            } finally {
+                if (!readDetached) {
+                    try {
+                        pipe[0].close()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         } finally {
-            bitmap.recycle()
+            softwareCopy?.let { if (it !== rawBitmap && !it.isRecycled) it.recycle() }
+            if (!rawBitmap.isRecycled) rawBitmap.recycle()
         }
     }
 
     companion object {
+        private const val TAG_NPU = "AperdexNPU"
+        private const val DEFAULT_VOLUME = "external_primary"
+        private val QUALCOMM_EXACT_MARKERS = setOf("qti", "qcom", "kalama", "pineapple", "sun", "lanai")
+        private val QUALCOMM_PREFIX_MARKERS = listOf("sm8", "sm7", "sm6", "sdm")
         private val NEVER_PENDING = if (Build.VERSION.SDK_INT >= 30)
             "is_pending = 0 AND is_trashed = 0" else "is_pending = 0"
     }

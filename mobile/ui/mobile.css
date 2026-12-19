@@ -57,8 +57,8 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-[data-theme="dark"] html,
-[data-theme="dark"] body {
+html[data-theme="dark"],
+html[data-theme="dark"] body {
   color-scheme: dark;
 }
 
@@ -316,6 +316,11 @@ button {
   font-size: 12.5px;
 }
 
+.btn-dark.danger-fill {
+  background: var(--danger);
+  color: #ffffff;
+}
+
 .btn-outline {
   height: 38px;
   padding: 0 15px;
@@ -332,10 +337,51 @@ button {
   justify-content: center;
 }
 
+.btn-outline:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .btn-outline.sm {
   height: 30px;
   padding: 0 11px;
   font-size: 12px;
+}
+
+.btn-outline.danger-btn {
+  color: var(--danger);
+  border-color: rgba(217, 72, 72, 0.34);
+}
+
+.active-filter-chip {
+  max-width: 168px;
+  gap: 6px;
+  padding: 0 11px;
+}
+
+.filter-color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 0, 0, 0.16);
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .filter-color-dot {
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.active-filter-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-filter-x {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.72;
+  flex-shrink: 0;
 }
 
 /* ==================== SCREEN 1: 最近 PHOTO GALLERY + ZOOM + TIMELINE ==================== */
@@ -530,6 +576,11 @@ button {
   font-weight: 500;
   pointer-events: none;
   backdrop-filter: blur(8px);
+}
+
+[data-theme="dark"] .timeline-float-badge {
+  background: rgba(245, 245, 247, 0.9);
+  color: #0f0f11;
 }
 
 .timeline-rail {
@@ -882,6 +933,10 @@ button {
   align-items: center;
   gap: 12px;
   background: linear-gradient(180deg, rgba(245, 245, 245, 0) 0%, var(--bg) 32%);
+}
+
+[data-theme="dark"] .search-input-dock {
+  background: linear-gradient(180deg, rgba(15, 15, 17, 0) 0%, var(--bg) 32%);
 }
 
 .search-input-pill {
@@ -1888,6 +1943,10 @@ button {
   font-size: 14px;
 }
 
+.text-input:focus {
+  border-color: var(--ink);
+}
+
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -1914,6 +1973,12 @@ button {
   text-overflow: ellipsis;
 }
 
+[data-theme="dark"] .toast {
+  background: rgba(245, 245, 247, 0.94);
+  color: #0f0f11;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
 @media (max-width: 360px) {
   .bottom-nav {
     height: 64px;
@@ -1929,5 +1994,14 @@ button {
   }
   .archive-grid {
     gap: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

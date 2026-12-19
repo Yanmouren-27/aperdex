@@ -793,6 +793,619 @@ mod tests {
         assert!(clusters.iter().any(|c| c.name.is_empty() && c.photo_ids == vec![12, 13]));
     }
 
+    #[test]
+    fn sha256_matches_nist_vectors_and_streaming() {
+        use crate::packs::{sha256_bytes, sha256_file, Sha256};
+
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let vec448 = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        assert_eq!(
+            sha256_bytes(vec448),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        // Streaming byte-by-byte and chunked across 64-byte block boundaries must match one-shot.
+        let payload = vec![b'a'; 1000];
+        let one_shot = sha256_bytes(&payload);
+        let mut streamed = Sha256::new();
+        for chunk in payload.chunks(17) {
+            streamed.update(chunk);
+        }
+        assert_eq!(streamed.finalize_hex(), one_shot);
+
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("sample.bin");
+        std::fs::write(&file_path, vec448).unwrap();
+        assert_eq!(
+            sha256_file(&file_path).unwrap(),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+
+        // Empty or malformed expected digests must NEVER pass verification.
+        use crate::packs::{commit_staged_files, verify_expected_sha256, PackManager};
+        assert!(!verify_expected_sha256("", &one_shot));
+        assert!(!verify_expected_sha256("   ", &one_shot));
+        assert!(!verify_expected_sha256("short", &one_shot));
+        assert!(verify_expected_sha256(&one_shot, &one_shot));
+
+        // Every catalog pack file (including mobile_cutout) must have a pinned 64-hex SHA-256.
+        let digests = PackManager::catalog_file_digests();
+        assert!(digests.len() >= 6);
+        for (pack_id, fname, sha) in &digests {
+            assert_eq!(
+                sha.len(),
+                64,
+                "pack {pack_id} file {fname} must pin a 64-char SHA-256"
+            );
+            assert!(
+                sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "pack {pack_id} file {fname} sha256 must be hex"
+            );
+        }
+        assert!(digests.iter().any(|(pid, fname, sha)| {
+            *pid == "mobile_cutout"
+                && *fname == "cutout_mobile_fp16.onnx"
+                && *sha == "d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402"
+        }));
+
+        // Atomic multi-file staging commits all files together and rolls back on failure.
+        let p1 = dir.path().join("a.onnx.part.1");
+        let p2 = dir.path().join("b.onnx.part.2");
+        let d1 = dir.path().join("a.onnx");
+        let d2 = dir.path().join("b.onnx");
+        std::fs::write(&p1, b"file-1").unwrap();
+        std::fs::write(&p2, b"file-2").unwrap();
+        commit_staged_files(&[(p1.clone(), d1.clone()), (p2.clone(), d2.clone())]).unwrap();
+        assert!(d1.is_file() && d2.is_file() && !p1.exists() && !p2.exists());
+
+        // Rollback check: second file missing -> first committed file is removed and error returned.
+        let r1 = dir.path().join("c.onnx.part.3");
+        let r2 = dir.path().join("missing.onnx.part.4");
+        let c1 = dir.path().join("c.onnx");
+        let c2 = dir.path().join("missing.onnx");
+        std::fs::write(&r1, b"file-3").unwrap();
+        assert!(commit_staged_files(&[(r1.clone(), c1.clone()), (r2, c2.clone())]).is_err());
+        assert!(!r1.exists() && !c1.exists() && !c2.exists());
+    }
+
+    #[test]
+    fn qnn_cache_key_options_backend_order_and_auto_fallback_work() {
+        use std::sync::Arc;
+
+        use crate::inference::{
+            build_qnn_device_options, preferred_backend_order_for_platform, qnn_context_cache_path,
+            VisionTextRunner,
+        };
+        use crate::types::{AccelBackend, EMBED_DIM};
+
+        // 1) AccelBackend::QnnHtp contract
+        assert_eq!(AccelBackend::QnnHtp.as_str(), "qnn_htp");
+        assert_eq!(AccelBackend::from_pref("qnn_htp"), Some(AccelBackend::QnnHtp));
+        assert_eq!(AccelBackend::QnnHtp.display_zh(), "高通 NPU 加速");
+        assert_eq!(AccelBackend::QnnHtp.display_en(), "Qualcomm QNN NPU");
+
+        // 2) Deterministic QNN cache path
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("qnn_cache");
+        let p1 = qnn_context_cache_path(
+            &cache_dir,
+            Path::new("vision_mobile_int8.onnx"),
+            89_468_507,
+            "qti/pineapple/15/abc",
+        );
+        let p2 = qnn_context_cache_path(
+            &cache_dir,
+            Path::new("vision_mobile_int8.onnx"),
+            89_468_507,
+            "qti/pineapple/15/abc",
+        );
+        let p3 = qnn_context_cache_path(
+            &cache_dir,
+            Path::new("vision_mobile_int8.onnx"),
+            89_468_507,
+            "qti/pineapple/16/def",
+        );
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        let fname = p1.file_name().unwrap().to_str().unwrap();
+        assert!(fname.starts_with("vision_mobile_int8_89468507_"));
+        assert!(fname.ends_with("_qnn290_q253.ctx.onnx"));
+
+        // 3) QNN options MUST carry the "QNNExecutionProvider." prefix for ort::SessionBuilder::with_devices
+        // and MUST NOT set both `backend_path` and `backend_type` simultaneously.
+        let compile_opts = build_qnn_device_options("burst", Some("/vendor/libQnnHtp.so"), false);
+        assert!(compile_opts
+            .iter()
+            .all(|(k, _)| k.starts_with("QNNExecutionProvider.")));
+        assert!(compile_opts
+            .iter()
+            .any(|(k, v)| k == "QNNExecutionProvider.backend_path" && v == "/vendor/libQnnHtp.so"));
+        assert!(compile_opts
+            .iter()
+            .all(|(k, _)| k != "QNNExecutionProvider.backend_type"));
+        assert!(compile_opts
+            .iter()
+            .any(|(k, v)| k == "QNNExecutionProvider.htp_performance_mode" && v == "burst"));
+        assert!(compile_opts
+            .iter()
+            .all(|(k, _)| k != "QNNExecutionProvider.htp_context_init_acceleration"));
+
+        let cached_opts = build_qnn_device_options("balanced", None, true);
+        assert!(cached_opts
+            .iter()
+            .any(|(k, v)| k == "QNNExecutionProvider.backend_type" && v == "htp"));
+        assert!(cached_opts
+            .iter()
+            .all(|(k, _)| k != "QNNExecutionProvider.backend_path"));
+        assert!(cached_opts.iter().any(|(k, v)| {
+            k == "QNNExecutionProvider.htp_context_init_acceleration" && v == "1"
+        }));
+
+        // 4) Platform backend order: Android QNN ready vs fallback (no NNAPI in auto default!)
+        assert_eq!(
+            preferred_backend_order_for_platform(true, false, false, true),
+            vec![
+                AccelBackend::QnnHtp,
+                AccelBackend::XnnpackCpu,
+                AccelBackend::Cpu
+            ]
+        );
+        assert_eq!(
+            preferred_backend_order_for_platform(true, false, false, false),
+            vec![AccelBackend::XnnpackCpu, AccelBackend::Cpu]
+        );
+
+        // 5) Automatic fallback probes candidate QnnHtp runner BEFORE publishing it into `self.runner`,
+        // then publishes verified fallback and blacklists fingerprint in SQLite meta.
+        let data_dir = dir.path().join("lib_data");
+        let lib = Arc::new(MobileLibrary::open(&data_dir, None).unwrap());
+        let observed_during_probe = Arc::new(std::sync::Mutex::new(None));
+
+        struct BrokenQnnRunner {
+            lib: Arc<MobileLibrary>,
+            observed: Arc<std::sync::Mutex<Option<AccelBackend>>>,
+        }
+        impl VisionTextRunner for BrokenQnnRunner {
+            fn backend(&self) -> AccelBackend {
+                AccelBackend::QnnHtp
+            }
+            fn encode_image(&self, _img: &DynamicImage) -> Result<[f32; EMBED_DIM], String> {
+                *self.observed.lock().unwrap() = Some(self.lib.active_runner_backend());
+                Ok([f32::NAN; EMBED_DIM])
+            }
+            fn encode_text(&self, _text: &str) -> Result<[f32; EMBED_DIM], String> {
+                Ok([0.0; EMBED_DIM])
+            }
+        }
+
+        let report = lib.verify_runner_for_test(
+            Arc::new(BrokenQnnRunner {
+                lib: Arc::clone(&lib),
+                observed: Arc::clone(&observed_during_probe),
+            }),
+            "auto",
+        );
+        assert_ne!(
+            *observed_during_probe.lock().unwrap(),
+            Some(AccelBackend::QnnHtp),
+            "unverified QNN candidate must NEVER be published into self.runner before probe passes"
+        );
+        assert_ne!(report.backend, AccelBackend::QnnHtp);
+        assert_ne!(lib.active_runner_backend(), AccelBackend::QnnHtp);
+        assert!(report.passed);
+        assert!(report.fallback_reason.is_some());
+
+        let db = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        assert!(
+            db.get_meta("qnn_disabled_fingerprint").unwrap().is_some(),
+            "broken QNN in auto mode must record qnn_disabled_fingerprint"
+        );
+
+        // LightweightVisionTextRunner (without real ORT QNN session) must NOT report QnnHtp
+        // and must NOT clear `qnn_disabled_fingerprint`!
+        let light_qnn_rep = lib.set_accel_preference("qnn_htp").unwrap();
+        assert_eq!(light_qnn_rep.backend, AccelBackend::Cpu);
+        assert!(
+            db.get_meta("qnn_disabled_fingerprint").unwrap().is_some(),
+            "lightweight fallback must not clear qnn_disabled_fingerprint"
+        );
+
+        // 6) delete_pack clears matching qnn_cache .ctx.onnx files; cancel_pack_download removes .part & .part.<id>
+        let qnn_dir = data_dir.join("qnn_cache");
+        std::fs::create_dir_all(&qnn_dir).unwrap();
+        let vis_ctx = qnn_dir.join("vision_mobile_int8_1234_abcdef012345_qnn290_q253.ctx.onnx");
+        let face_ctx = qnn_dir.join("face_det_mobile_1234_abcdef012345_qnn290_q253.ctx.onnx");
+        std::fs::write(&vis_ctx, vec![1u8; 2048]).unwrap();
+        std::fs::write(&face_ctx, vec![1u8; 2048]).unwrap();
+
+        let part_file = data_dir.join("models").join("face_det_mobile.onnx.part");
+        let attempt_part_file = data_dir.join("models").join("face_det_mobile.onnx.part.42");
+        std::fs::write(&part_file, b"partial").unwrap();
+        std::fs::write(&attempt_part_file, b"partial-attempt").unwrap();
+        let canceled = lib.cancel_pack_download("mobile_face").unwrap();
+        assert!(!canceled.downloading);
+        assert!(canceled.error.is_none());
+        assert!(!part_file.exists());
+        assert!(!attempt_part_file.exists());
+
+        lib.delete_pack("mobile_core").unwrap();
+        assert!(!vis_ctx.exists(), "mobile_core delete should clear vision ctx");
+        assert!(face_ctx.exists(), "mobile_core delete must not clear face ctx");
+        lib.delete_pack("mobile_face").unwrap();
+        assert!(!face_ctx.exists(), "mobile_face delete should clear face ctx");
+    }
+
+    #[test]
+    fn sequential_unnamed_people_multi_person_search_and_clear_face_data() {
+        use crate::face::{ClusteredPerson, DetectedFace};
+        use crate::types::EMBED_DIM;
+
+        let dir = tempdir().unwrap();
+        let photos_dir = dir.path().join("pics");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        make_solid_photo(&photos_dir.join("p1.jpg"), 200, 100, 80, 120, 90, true);
+        make_solid_photo(&photos_dir.join("p2.jpg"), 100, 200, 80, 120, 90, true);
+        make_solid_photo(&photos_dir.join("p3.jpg"), 80, 100, 200, 120, 90, true);
+
+        let data_dir = dir.path().join("data");
+        let lib = MobileLibrary::open(&data_dir, None).unwrap();
+        lib.index_directory(&photos_dir).unwrap();
+        let all = lib.search(&SearchParams::default()).unwrap().results;
+        assert_eq!(all.len(), 3);
+        let (p1, p2, p3) = (all[0].id, all[1].id, all[2].id);
+
+        // Seed faces and recluster twice so AUTOINCREMENT person IDs advance past 1 & 2.
+        let db = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        let fake_face = DetectedFace {
+            det_score: 0.95,
+            bbox_norm: [0.2, 0.2, 0.5, 0.5],
+            face_size_px: 64.0,
+            sharpness: 50.0,
+            embedding: [0.1; EMBED_DIM],
+        };
+        let f1 = db
+            .replace_photo_faces(p1, std::slice::from_ref(&fake_face))
+            .unwrap()[0]
+            .0;
+        let f2 = db
+            .replace_photo_faces(p2, std::slice::from_ref(&fake_face))
+            .unwrap()[0]
+            .0;
+        let f3 = db
+            .replace_photo_faces(p3, std::slice::from_ref(&fake_face))
+            .unwrap()[0]
+            .0;
+        for fid in [f1, f2, f3] {
+            std::fs::write(lib.face_avatar_path(fid), b"fake-jpeg").unwrap();
+        }
+
+        let clusters = vec![
+            ClusteredPerson {
+                name: String::new(),
+                cover_photo_id: p1,
+                cover_face_id: f1,
+                photo_ids: vec![p1, p2],
+                rep_embedding: vec![0.1; EMBED_DIM],
+            },
+            ClusteredPerson {
+                name: String::new(),
+                cover_photo_id: p3,
+                cover_face_id: f3,
+                photo_ids: vec![p2, p3],
+                rep_embedding: vec![0.2; EMBED_DIM],
+            },
+        ];
+        db.replace_clustered_people(&clusters).unwrap();
+        db.replace_clustered_people(&clusters).unwrap();
+        drop(db);
+
+        // Unnamed people must be sequentially labeled "人物 1", "人物 2" even though SQLite IDs are 3 & 4!
+        let people = lib.list_people().unwrap();
+        assert_eq!(people.len(), 2);
+        assert!(people[0].id >= 3);
+        assert_eq!(people[0].display_name, "人物 1");
+        assert_eq!(people[1].display_name, "人物 2");
+
+        // Multi-person search (intersection): only p2 contains BOTH people!
+        let both = lib
+            .search(&SearchParams {
+                person_ids: vec![people[0].id, people[1].id],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(both.results.len(), 1);
+        assert_eq!(both.results[0].id, p2);
+
+        // Union of person_id + person_ids must also intersect both people!
+        let both_union = lib
+            .search(&SearchParams {
+                person_id: Some(people[0].id),
+                person_ids: vec![people[1].id],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(both_union.results.len(), 1);
+        assert_eq!(both_union.results[0].id, p2);
+
+        // Manual person group (rep_embedding IS NULL) survives clear_face_data.
+        let manual_id = lib.ensure_person_group("手动分组", &[p1]).unwrap();
+
+        // clear_face_data wipes all photo_faces, auto-clustered people, face_*.jpg, and resets face_scanned = 0.
+        let deleted_faces = lib.clear_face_data().unwrap();
+        assert_eq!(deleted_faces, 3);
+        assert!(!lib.face_avatar_path(f1).exists());
+        assert!(!lib.face_avatar_path(f2).exists());
+        assert!(!lib.face_avatar_path(f3).exists());
+
+        let remaining_people = lib.list_people().unwrap();
+        assert_eq!(remaining_people.len(), 1);
+        assert_eq!(remaining_people[0].id, manual_id);
+        assert_eq!(remaining_people[0].display_name, "手动分组");
+
+        let db2 = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        let (cursor, _) = db2.load_index_cursor().unwrap();
+        assert!(
+            cursor.values().all(|(_, _, _, face_scanned)| *face_scanned == 0),
+            "clear_face_data must reset photos.face_scanned to 0"
+        );
+
+        // Verify delete_photos cleans up orphaned face_<id>.jpg files too.
+        let orphan_fid = db2
+            .replace_photo_faces(p3, std::slice::from_ref(&fake_face))
+            .unwrap()[0]
+            .0;
+        drop(db2);
+        std::fs::write(lib.face_avatar_path(orphan_fid), b"orphan-jpeg").unwrap();
+        assert!(lib.face_avatar_path(orphan_fid).is_file());
+        lib.delete_photos(&[p3], false).unwrap();
+        assert!(
+            !lib.face_avatar_path(orphan_fid).exists(),
+            "delete_photos must remove orphaned face avatar file"
+        );
+    }
+
+    #[test]
+    fn clear_face_data_stops_active_scan_or_rejects_unreleased_scan_slot() {
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        use crate::face::DetectedFace;
+        use crate::types::EMBED_DIM;
+
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let lib = Arc::new(MobileLibrary::open(&data_dir, None).unwrap());
+
+        // Seed 1 indexed photo + 1 stored face + avatar file.
+        let mut source = make_memory_photo_source(dir.path());
+        lib.index_source(&source, |_| {}).unwrap();
+        let pid = lib.search(&SearchParams::default()).unwrap().results[0].id;
+        let db = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        let face = DetectedFace {
+            det_score: 0.95,
+            bbox_norm: [0.1, 0.1, 0.5, 0.5],
+            face_size_px: 64.0,
+            sharpness: 40.0,
+            embedding: [0.1; EMBED_DIM],
+        };
+        let fid = db
+            .replace_photo_faces(pid, std::slice::from_ref(&face))
+            .unwrap()[0]
+            .0;
+        drop(db);
+        std::fs::write(lib.face_avatar_path(fid), b"fake-face").unwrap();
+
+        // 1) If an active scan slot does not finish within the wait window, clear_face_data rejects cleanly.
+        assert!(lib.try_begin_scan());
+        assert!(lib.scan_progress().running);
+        let rejected = lib.clear_face_data_with_wait(Duration::from_millis(40));
+        assert!(rejected.is_err(), "expected error when scan slot stays held");
+        assert!(lib.face_avatar_path(fid).is_file(), "avatar must remain untouched on rejection");
+        // Release the synthetic slot via an empty directory scan so we can test a real concurrent scan.
+        lib.index_directories_with_callback(&[], |_| {}).unwrap();
+        assert!(!lib.scan_progress().running);
+
+        // 2) While a real background scan is active, clear_face_data stops it, waits for exit,
+        // clears DB & face_*.jpg, and leaves scan_progress.running == false!
+        struct BlockingPhotoSource {
+            inner: MemoryPhotoSource,
+            entered: Arc<(Mutex<bool>, Condvar)>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl PhotoSource for BlockingPhotoSource {
+            fn source_kind(&self) -> &'static str {
+                self.inner.source_kind()
+            }
+            fn authorization_status(&self) -> Result<PhotoPermissionStatus, String> {
+                self.inner.authorization_status()
+            }
+            fn request_authorization(&self) -> Result<PhotoPermissionStatus, String> {
+                self.inner.request_authorization()
+            }
+            fn list_assets(
+                &self,
+                cursor: Option<&str>,
+                limit: usize,
+            ) -> Result<PhotoAssetPage, String> {
+                if cursor.is_none() {
+                    let (lock, cvar) = &*self.entered;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*self.release;
+                    let guard = rlock.lock().unwrap();
+                    let _ = rcvar.wait_timeout_while(guard, Duration::from_millis(80), |ok| !*ok);
+                    let mut page = self.inner.list_assets(None, limit)?;
+                    page.next_cursor = Some("page-2".to_string());
+                    Ok(page)
+                } else {
+                    Ok(PhotoAssetPage {
+                        assets: vec![],
+                        next_cursor: None,
+                    })
+                }
+            }
+            fn read_analysis_image(&self, key: &str, edge: u32) -> Result<Vec<u8>, String> {
+                self.inner.read_analysis_image(key, edge)
+            }
+            fn read_thumbnail(&self, key: &str, edge: u32) -> Result<Vec<u8>, String> {
+                self.inner.read_thumbnail(key, edge)
+            }
+            fn read_full_image(&self, key: &str) -> Result<Vec<u8>, String> {
+                self.inner.read_full_image(key)
+            }
+            fn delete_asset(&self, key: &str) -> Result<(), String> {
+                self.inner.delete_asset(key)
+            }
+        }
+
+        source.asset.content_revision = "rev-2".into();
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let blocking_source = BlockingPhotoSource {
+            inner: source,
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        };
+
+        let lib_bg = Arc::clone(&lib);
+        let handle = std::thread::spawn(move || lib_bg.index_source(&blocking_source, |_| {}));
+
+        // Wait until the scan thread is inside `list_assets` (with `scan_progress.running == true`).
+        {
+            let (lock, cvar) = &*entered;
+            let guard = lock.lock().unwrap();
+            let _ = cvar
+                .wait_timeout_while(guard, Duration::from_secs(2), |started| !*started)
+                .unwrap();
+        }
+        assert!(lib.scan_progress().running);
+
+        // Call clear_face_data while scan is running: it must signal stop, wait for exit, clear faces,
+        // and leave `scan_progress.running == false`.
+        let cleared = lib.clear_face_data().unwrap();
+        assert_eq!(cleared, 1);
+        assert!(!lib.scan_progress().running);
+        assert!(!lib.face_avatar_path(fid).exists());
+
+        // Ensure background scan exited cleanly and did not repopulate faces.
+        let scan_res = handle.join().unwrap();
+        assert!(scan_res.is_ok());
+        assert!(!lib.scan_progress().running);
+        let db2 = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        assert!(db2.load_all_faces().unwrap().is_empty());
+    }
+
+    #[test]
+    fn faces_need_recluster_persists_and_epoch_prevents_stale_recluster() {
+        use crate::face::{ClusteredPerson, DetectedFace};
+        use crate::types::EMBED_DIM;
+
+        let dir = tempdir().unwrap();
+        let photos_dir = dir.path().join("pics");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        make_solid_photo(&photos_dir.join("a.jpg"), 200, 120, 80, 100, 100, true);
+        make_solid_photo(&photos_dir.join("b.jpg"), 180, 110, 90, 100, 100, true);
+
+        let data_dir = dir.path().join("data");
+        let lib = MobileLibrary::open(&data_dir, None).unwrap();
+        lib.index_directory(&photos_dir).unwrap();
+        let all = lib.search(&SearchParams::default()).unwrap().results;
+        let (p1, p2) = (all[0].id, all[1].id);
+
+        let db = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        assert!(!db.faces_need_recluster());
+
+        let face = DetectedFace {
+            det_score: 0.95,
+            bbox_norm: [0.2, 0.2, 0.6, 0.6],
+            face_size_px: 64.0,
+            sharpness: 50.0,
+            embedding: [0.1; EMBED_DIM],
+        };
+        let f1 = db
+            .replace_photo_faces(p1, std::slice::from_ref(&face))
+            .unwrap()[0]
+            .0;
+        let _f2 = db
+            .replace_photo_faces(p2, std::slice::from_ref(&face))
+            .unwrap()[0]
+            .0;
+        // Persists across cancelled scans until recluster_people() or clear_face_data() succeeds.
+        assert!(db.faces_need_recluster());
+
+        // Capture epoch before clear_face_data simulates an in-flight recluster computing clusters.
+        let stale_epoch = lib.current_face_data_epoch();
+        let stale_clusters = vec![ClusteredPerson {
+            name: String::new(),
+            cover_photo_id: p1,
+            cover_face_id: f1,
+            photo_ids: vec![p1, p2],
+            rep_embedding: vec![0.1; EMBED_DIM],
+        }];
+
+        // clear_face_data clears faces_need_recluster and bumps face_data_epoch.
+        assert_eq!(lib.clear_face_data().unwrap(), 2);
+        assert!(!db.faces_need_recluster());
+        assert_ne!(lib.current_face_data_epoch(), stale_epoch);
+
+        // Stale recluster commit must be skipped without re-inserting cleared people!
+        let written = lib
+            .replace_clustered_people_if_epoch(stale_epoch, &stale_clusters)
+            .unwrap();
+        assert_eq!(written, 0);
+        assert!(lib.list_people().unwrap().is_empty());
+
+        // Non-NotFound filesystem errors during face_*.jpg sweep must be reported, not swallowed.
+        let unremovable_dir = data_dir.join("thumbs").join("face_999.jpg");
+        std::fs::create_dir_all(&unremovable_dir).unwrap();
+        let err = lib.clear_face_data();
+        assert!(
+            err.is_err(),
+            "clear_face_data must surface non-NotFound removal error"
+        );
+        std::fs::remove_dir(&unremovable_dir).unwrap();
+        assert!(!lib.scan_progress().running);
+    }
+
+    #[test]
+    fn calibrated_semantic_cutoff_separates_hits_from_noise() {
+        use crate::engine::compute_semantic_cutoff;
+
+        // Unrelated queries ("火箭宇宙飞船" max ~0.318, "spaceship" max 0.343) -> no semantic hits (1.1).
+        #[allow(clippy::approx_constant)]
+        let rocket_scores = [0.318, 0.305, 0.299, 0.287, 0.275, 0.270];
+        assert!(compute_semantic_cutoff(&rocket_scores) > 1.0);
+        assert!(compute_semantic_cutoff(&[0.343, 0.331, 0.320, 0.315, 0.302, 0.295]) > 1.0);
+
+        // "pet": dogs at 0.414 & 0.395, median ~0.370 -> cutoff ~0.394 keeps both dogs and drops noise.
+        let pet_scores = [0.414, 0.395, 0.378, 0.372, 0.370, 0.362, 0.351, 0.340, 0.328, 0.315];
+        let pet_cut = compute_semantic_cutoff(&pet_scores);
+        assert!(0.395 >= pet_cut, "pet cutoff {pet_cut} should keep both dogs");
+        assert!(0.378 < pet_cut, "pet cutoff {pet_cut} should reject non-dogs");
+
+        // "可爱的小狗": dogs at 0.437 & 0.417 -> keeps both dogs and rejects <= 0.37.
+        let dog_scores = [0.437, 0.417, 0.360, 0.352, 0.341, 0.335, 0.320, 0.312, 0.304, 0.298];
+        let dog_cut = compute_semantic_cutoff(&dog_scores);
+        assert!(0.417 >= dog_cut, "dog cutoff {dog_cut} should keep both dogs");
+        assert!(0.360 < dog_cut, "dog cutoff {dog_cut} should reject non-dogs");
+
+        // Tightly clustered high scores: dist_floor (0.389 + 0.024 = 0.413) must clamp to max_s (0.400)
+        // so valid top hits are never filtered out!
+        let tight_scores = [0.380, 0.385, 0.389, 0.400];
+        let tight_cut = compute_semantic_cutoff(&tight_scores);
+        assert!(
+            0.400 >= tight_cut,
+            "tight cluster cutoff {tight_cut} must not exceed max_s 0.400"
+        );
+    }
+
     #[cfg(feature = "ort-runtime")]
     #[test]
     fn ort_real_models_semantic_search_and_face_clustering() {
@@ -811,11 +1424,13 @@ mod tests {
             "expected semantic + face engines active, got: {}",
             status_before.accel.runtime_mode_zh
         );
+        lib.verify_face_engine_probe()
+            .expect("synthetic YuNet + MobileFaceNet probe must pass");
 
         let stats = lib.index_directory(Path::new(&photos_env)).unwrap();
         assert!(stats.indexed >= 8, "expected indexed test photos, got {:?}", stats);
 
-        // Verify real Chinese semantic search finds the puppy & snowy mountain without filename match
+        // 1) Calibrated Chinese & English dog queries must match dog photos (NOT dump unrelated photos!)
         let dog_res = lib
             .search(&SearchParams {
                 q: "可爱的小狗".to_string(),
@@ -824,17 +1439,115 @@ mod tests {
             })
             .unwrap();
         assert!(
-            !dog_res.results.is_empty(),
-            "expected semantic search results for 小狗"
+            !dog_res.results.is_empty() && dog_res.results.len() <= 2,
+            "expected 1-2 dog photos for 可爱的小狗, got {:?}",
+            dog_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
         );
         assert!(
-            dog_res.results[0].filename.contains("puppy")
-                || dog_res.results[0].filename.contains("dog"),
-            "top result for 可爱的小狗 should be dog photo, got {}",
-            dog_res.results[0].filename
+            dog_res.results.iter().all(|r| r.filename.contains("puppy") || r.filename.contains("dog")),
+            "all results for 可爱的小狗 should be dog photos, got {:?}",
+            dog_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
         );
 
-        // Verify real YuNet + MobileFaceNet detected & clustered Einstein + Curie into 2 people!
+        let pet_res = lib
+            .search(&SearchParams {
+                q: "pet".to_string(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !pet_res.results.is_empty() && pet_res.results.len() <= 2,
+            "expected 1-2 dog photos for 'pet', got {:?}",
+            pet_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            pet_res.results.iter().all(|r| r.filename.contains("puppy") || r.filename.contains("dog")),
+            "all results for 'pet' should be dog photos, got {:?}",
+            pet_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+
+        // 2) Unrelated queries must return 0 results!
+        let rocket_res = lib
+            .search(&SearchParams {
+                q: "火箭宇宙飞船".to_string(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            rocket_res.results.len(),
+            0,
+            "expected 0 results for 火箭宇宙飞船, got {:?}",
+            rocket_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+
+        let spaceship_res = lib
+            .search(&SearchParams {
+                q: "spaceship".to_string(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            spaceship_res.results.len(),
+            0,
+            "expected 0 results for spaceship, got {:?}",
+            spaceship_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+
+        // 3) Scene queries ("雪山", "荷花", "ocean") must hit the right photo without color-hint false positives
+        let snow_res = lib
+            .search(&SearchParams {
+                q: "雪山".to_string(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !snow_res.results.is_empty() && snow_res.results[0].filename.contains("snowy_mountain"),
+            "expected snowy_mountain top result for 雪山, got {:?}",
+            snow_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            snow_res.results.len() <= 2,
+            "雪山 must not pull in unrelated white-palette photos, got {:?}",
+            snow_res
+                .results
+                .iter()
+                .map(|r| &r.filename)
+                .collect::<Vec<_>>()
+        );
+
+        // 4) Real YuNet + MobileFaceNet (with static batch override "None"=1) clusters Einstein & Curie!
         let people = lib.list_people().unwrap();
         assert_eq!(
             people.len(),
@@ -842,6 +1555,8 @@ mod tests {
             "expected 2 distinct clustered people (Einstein & Curie), got {:?}",
             people
         );
+        assert_eq!(people[0].display_name, "人物 1");
+        assert_eq!(people[1].display_name, "人物 2");
         for p in &people {
             assert_eq!(p.photo_count, 2, "each person should have 2 photos: {:?}", p);
             let face_id = p.cover_face_id.expect("expected cover_face_id");
@@ -850,5 +1565,17 @@ mod tests {
                 "expected cropped face avatar JPEG for face {face_id}"
             );
         }
+
+        // 5) clear_face_data wipes all face data cleanly, and re-scanning restores 2 sequential people!
+        let cleared = lib.clear_face_data().unwrap();
+        assert!(cleared >= 4, "expected at least 4 cleared faces, got {cleared}");
+        assert!(lib.list_people().unwrap().is_empty());
+
+        let rescan = lib.index_directory(Path::new(&photos_env)).unwrap();
+        assert!(rescan.indexed >= 8);
+        let people_after = lib.list_people().unwrap();
+        assert_eq!(people_after.len(), 2);
+        assert_eq!(people_after[0].display_name, "人物 1");
+        assert_eq!(people_after[1].display_name, "人物 2");
     }
 }

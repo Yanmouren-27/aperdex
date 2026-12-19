@@ -186,6 +186,29 @@ impl MobileDb {
             .map_err(|e| format!("migrate asset identity: {e}"))
     }
 
+    fn with_savepoint<T, F>(&self, name: &str, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&Connection) -> Result<T, String>,
+    {
+        self.conn
+            .execute_batch(&format!("SAVEPOINT {name};"))
+            .map_err(|e| format!("begin savepoint {name}: {e}"))?;
+        match f(&self.conn) {
+            Ok(val) => {
+                self.conn
+                    .execute_batch(&format!("RELEASE SAVEPOINT {name};"))
+                    .map_err(|e| format!("release savepoint {name}: {e}"))?;
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+                ));
+                Err(err)
+            }
+        }
+    }
+
     pub fn existing_photo_mtime(&self, path: &str) -> Result<Option<(i64, i64)>, String> {
         self.conn
             .query_row(
@@ -338,8 +361,8 @@ impl MobileDb {
         exif: &ExifMeta,
     ) -> Result<i64, String> {
         let blob = encode_f32_blob(embedding);
-        self.conn
-            .execute(
+        self.with_savepoint("sp_upsert_photo", |conn| {
+            conn.execute(
                 "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, embed_version, source_kind, asset_key, content_revision)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'file', ?13, ?14)
                  ON CONFLICT(path) DO UPDATE SET
@@ -376,25 +399,22 @@ impl MobileDb {
             )
             .map_err(|e| format!("upsert photo: {e}"))?;
 
-        let photo_id: i64 = self
-            .conn
-            .query_row(
-                "SELECT id FROM photos WHERE path = ?1",
-                params![path],
-                |r| r.get(0),
-            )
-            .map_err(|e| format!("fetch photo id: {e}"))?;
+            let photo_id: i64 = conn
+                .query_row(
+                    "SELECT id FROM photos WHERE path = ?1",
+                    params![path],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("fetch photo id: {e}"))?;
 
-        self.conn
-            .execute(
+            conn.execute(
                 "INSERT INTO photo_colors (photo_id, palette_json) VALUES (?1, ?2)
                  ON CONFLICT(photo_id) DO UPDATE SET palette_json = excluded.palette_json",
                 params![photo_id, palette_json],
             )
             .map_err(|e| format!("upsert color: {e}"))?;
 
-        self.conn
-            .execute(
+            conn.execute(
                 "INSERT INTO photo_exif (photo_id, camera, lens, exposure, lat, lon)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(photo_id) DO UPDATE SET
@@ -414,7 +434,8 @@ impl MobileDb {
             )
             .map_err(|e| format!("upsert exif: {e}"))?;
 
-        Ok(photo_id)
+            Ok(photo_id)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -437,44 +458,43 @@ impl MobileDb {
         } else {
             asset.content_revision.clone()
         };
-        self.conn.execute(
-            "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, embed_version, source_kind, asset_key, content_revision)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-             ON CONFLICT(source_kind, asset_key) WHERE asset_key <> '' DO UPDATE SET
-               path=excluded.path, album_name=excluded.album_name, filename=excluded.filename,
-               ext=excluded.ext, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
-               width=excluded.width, height=excluded.height, taken_at=excluded.taken_at,
-               sharpness=excluded.sharpness, embedding=excluded.embedding,
-               embed_version=excluded.embed_version,
-               content_revision=excluded.content_revision",
-            params![
-                format!("asset://{source_kind}/{}", asset.asset_key), asset.album_name, asset.display_name,
-                asset.ext, asset.modified_at_ns, asset.size_bytes, width as i64, height as i64,
-                taken_at, sharpness as f64, blob, embed_version, source_kind, asset.asset_key, content_revision
-            ],
-        ).map_err(|e| format!("upsert library asset: {e}"))?;
-
-        let photo_id: i64 = self
-            .conn
-            .query_row(
-                "SELECT id FROM photos WHERE source_kind=?1 AND asset_key=?2",
-                params![source_kind, asset.asset_key],
-                |r| r.get(0),
+        self.with_savepoint("sp_upsert_asset", |conn| {
+            conn.execute(
+                "INSERT INTO photos (path, album_name, filename, ext, mtime_ns, size_bytes, width, height, taken_at, sharpness, embedding, embed_version, source_kind, asset_key, content_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(source_kind, asset_key) WHERE asset_key <> '' DO UPDATE SET
+                   path=excluded.path, album_name=excluded.album_name, filename=excluded.filename,
+                   ext=excluded.ext, mtime_ns=excluded.mtime_ns, size_bytes=excluded.size_bytes,
+                   width=excluded.width, height=excluded.height, taken_at=excluded.taken_at,
+                   sharpness=excluded.sharpness, embedding=excluded.embedding,
+                   embed_version=excluded.embed_version,
+                   content_revision=excluded.content_revision",
+                params![
+                    format!("asset://{source_kind}/{}", asset.asset_key), asset.album_name, asset.display_name,
+                    asset.ext, asset.modified_at_ns, asset.size_bytes, width as i64, height as i64,
+                    taken_at, sharpness as f64, blob, embed_version, source_kind, asset.asset_key, content_revision
+                ],
             )
-            .map_err(|e| format!("fetch asset id: {e}"))?;
-        self.conn
-            .execute(
+            .map_err(|e| format!("upsert library asset: {e}"))?;
+
+            let photo_id: i64 = conn
+                .query_row(
+                    "SELECT id FROM photos WHERE source_kind=?1 AND asset_key=?2",
+                    params![source_kind, asset.asset_key],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("fetch asset id: {e}"))?;
+            conn.execute(
                 "INSERT INTO photo_colors (photo_id, palette_json) VALUES (?1, ?2)
-             ON CONFLICT(photo_id) DO UPDATE SET palette_json=excluded.palette_json",
+                 ON CONFLICT(photo_id) DO UPDATE SET palette_json=excluded.palette_json",
                 params![photo_id, palette_json],
             )
             .map_err(|e| format!("upsert asset color: {e}"))?;
-        self.conn
-            .execute(
+            conn.execute(
                 "INSERT INTO photo_exif (photo_id, camera, lens, exposure, lat, lon)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(photo_id) DO UPDATE SET camera=excluded.camera, lens=excluded.lens,
-               exposure=excluded.exposure, lat=excluded.lat, lon=excluded.lon",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(photo_id) DO UPDATE SET camera=excluded.camera, lens=excluded.lens,
+                   exposure=excluded.exposure, lat=excluded.lat, lon=excluded.lon",
                 params![
                     photo_id,
                     exif.camera,
@@ -485,7 +505,8 @@ impl MobileDb {
                 ],
             )
             .map_err(|e| format!("upsert asset exif: {e}"))?;
-        Ok(photo_id)
+            Ok(photo_id)
+        })
     }
 
     pub fn asset_revision(
@@ -514,6 +535,74 @@ impl MobileDb {
             .map_err(|e| format!("get photo asset identity: {e}"))
     }
 
+    pub fn face_ids_for_photos(&self, photo_ids: &[i64]) -> Result<Vec<i64>, String> {
+        if photo_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM photo_faces WHERE photo_id = ?1")
+            .map_err(|e| format!("prepare face_ids_for_photos: {e}"))?;
+        let mut out = Vec::new();
+        for &pid in photo_ids {
+            let rows = stmt
+                .query_map(params![pid], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("query face_ids_for_photos: {e}"))?;
+            for item in rows {
+                out.push(item.map_err(|e| format!("read face id: {e}"))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove indexed assets absent from a completed provider snapshot and return
+    /// both removed photo IDs and orphaned face IDs so the caller can remove cached files.
+    pub fn prune_missing_assets_with_faces(
+        &self,
+        source_kind: &str,
+        seen_asset_keys: &HashSet<String>,
+    ) -> Result<(Vec<i64>, Vec<i64>), String> {
+        self.with_savepoint("sp_prune_missing_assets", |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, asset_key FROM photos WHERE source_kind=?1 AND asset_key<>''")
+                .map_err(|e| format!("prepare source reconciliation: {e}"))?;
+            let rows = stmt
+                .query_map(params![source_kind], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| format!("query source reconciliation: {e}"))?;
+            let mut missing = Vec::new();
+            for row in rows {
+                let (id, key) = row.map_err(|e| format!("read source reconciliation row: {e}"))?;
+                if !seen_asset_keys.contains(&key) {
+                    missing.push(id);
+                }
+            }
+            drop(stmt);
+
+            let mut orphan_faces = Vec::new();
+            if !missing.is_empty() {
+                let mut fstmt = conn
+                    .prepare("SELECT id FROM photo_faces WHERE photo_id = ?1")
+                    .map_err(|e| format!("prepare orphan faces: {e}"))?;
+                for &id in &missing {
+                    let frows = fstmt
+                        .query_map(params![id], |r| r.get::<_, i64>(0))
+                        .map_err(|e| format!("query orphan faces: {e}"))?;
+                    for fid in frows.flatten() {
+                        orphan_faces.push(fid);
+                    }
+                }
+            }
+
+            for id in &missing {
+                conn.execute("DELETE FROM photos WHERE id=?1", params![id])
+                    .map_err(|e| format!("prune missing asset {id}: {e}"))?;
+            }
+            Ok((missing, orphan_faces))
+        })
+    }
+
     /// Remove indexed assets absent from a completed provider snapshot and return
     /// their IDs so the caller can remove cached thumbnails too.
     pub fn prune_missing_assets(
@@ -521,29 +610,9 @@ impl MobileDb {
         source_kind: &str,
         seen_asset_keys: &HashSet<String>,
     ) -> Result<Vec<i64>, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, asset_key FROM photos WHERE source_kind=?1 AND asset_key<>''")
-            .map_err(|e| format!("prepare source reconciliation: {e}"))?;
-        let rows = stmt
-            .query_map(params![source_kind], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(|e| format!("query source reconciliation: {e}"))?;
-        let mut missing = Vec::new();
-        for row in rows {
-            let (id, key) = row.map_err(|e| format!("read source reconciliation row: {e}"))?;
-            if !seen_asset_keys.contains(&key) {
-                missing.push(id);
-            }
-        }
-        drop(stmt);
-        for id in &missing {
-            self.conn
-                .execute("DELETE FROM photos WHERE id=?1", params![id])
-                .map_err(|e| format!("prune missing asset {id}: {e}"))?;
-        }
-        Ok(missing)
+        Ok(self
+            .prune_missing_assets_with_faces(source_kind, seen_asset_keys)?
+            .0)
     }
 
     pub fn load_all_photos(&self) -> Result<Vec<StoredPhotoRow>, String> {
@@ -667,58 +736,57 @@ impl MobileDb {
         rejected: Option<bool>,
         favorite: Option<bool>,
     ) -> Result<(), String> {
-        if rating.is_some() || rejected.is_some() {
-            let (cur_rating, cur_rej): (i64, i64) = self
-                .conn
-                .query_row(
-                    "SELECT rating, rejected FROM photo_cull WHERE photo_id = ?1",
-                    params![photo_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| format!("read cull: {e}"))?
-                .unwrap_or((0, 0));
+        self.with_savepoint("sp_update_cull", |conn| {
+            if rating.is_some() || rejected.is_some() {
+                let (cur_rating, cur_rej): (i64, i64) = conn
+                    .query_row(
+                        "SELECT rating, rejected FROM photo_cull WHERE photo_id = ?1",
+                        params![photo_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| format!("read cull: {e}"))?
+                    .unwrap_or((0, 0));
 
-            let new_rating = rating.map(|v| v.min(5) as i64).unwrap_or(cur_rating);
-            let new_rej = rejected.map(|v| if v { 1 } else { 0 }).unwrap_or(cur_rej);
-            self.conn
-                .execute(
+                let new_rating = rating.map(|v| v.min(5) as i64).unwrap_or(cur_rating);
+                let new_rej = rejected.map(|v| if v { 1 } else { 0 }).unwrap_or(cur_rej);
+                conn.execute(
                     "INSERT INTO photo_cull (photo_id, rating, rejected) VALUES (?1, ?2, ?3)
                      ON CONFLICT(photo_id) DO UPDATE SET rating = excluded.rating, rejected = excluded.rejected",
                     params![photo_id, new_rating, new_rej],
                 )
                 .map_err(|e| format!("write cull: {e}"))?;
-        }
-        if let Some(fav) = favorite {
-            if fav {
-                self.conn
-                    .execute(
+            }
+            if let Some(fav) = favorite {
+                if fav {
+                    conn.execute(
                         "INSERT OR IGNORE INTO photo_favorites (photo_id) VALUES (?1)",
                         params![photo_id],
                     )
                     .map_err(|e| format!("add favorite: {e}"))?;
-            } else {
-                self.conn
-                    .execute(
+                } else {
+                    conn.execute(
                         "DELETE FROM photo_favorites WHERE photo_id = ?1",
                         params![photo_id],
                     )
                     .map_err(|e| format!("remove favorite: {e}"))?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn delete_photos(&self, ids: &[i64]) -> Result<usize, String> {
-        let mut deleted = 0usize;
-        for &id in ids {
-            let n = self
-                .conn
-                .execute("DELETE FROM photos WHERE id = ?1", params![id])
-                .map_err(|e| format!("delete photo {id}: {e}"))?;
-            deleted += n;
-        }
-        Ok(deleted)
+        self.with_savepoint("sp_delete_photos", |conn| {
+            let mut deleted = 0usize;
+            for &id in ids {
+                let n = conn
+                    .execute("DELETE FROM photos WHERE id = ?1", params![id])
+                    .map_err(|e| format!("delete photo {id}: {e}"))?;
+                deleted += n;
+            }
+            Ok(deleted)
+        })
     }
 
     pub fn person_photo_ids(&self, person_id: i64) -> Result<HashSet<i64>, String> {
@@ -754,24 +822,28 @@ impl MobileDb {
                 let cover_photo_id: i64 = r.get(2)?;
                 let cover_face_raw: i64 = r.get(3)?;
                 let photo_count: usize = r.get::<_, i64>(4)?.max(0) as usize;
-                let display_name = if name.trim().is_empty() {
-                    format!("人物 {id}")
-                } else {
-                    name.clone()
-                };
-                Ok(PersonSummary {
-                    id,
-                    name,
-                    display_name,
-                    cover_photo_id,
-                    cover_face_id: (cover_face_raw > 0).then_some(cover_face_raw),
-                    photo_count,
-                })
+                Ok((id, name, cover_photo_id, cover_face_raw, photo_count))
             })
             .map_err(|e| format!("query list_people: {e}"))?;
         let mut out = Vec::new();
+        let mut unnamed_seq = 0usize;
         for item in rows {
-            out.push(item.map_err(|e| format!("read person: {e}"))?);
+            let (id, name, cover_photo_id, cover_face_raw, photo_count) =
+                item.map_err(|e| format!("read person: {e}"))?;
+            let display_name = if name.trim().is_empty() {
+                unnamed_seq += 1;
+                format!("人物 {unnamed_seq}")
+            } else {
+                name.clone()
+            };
+            out.push(PersonSummary {
+                id,
+                name,
+                display_name,
+                cover_photo_id,
+                cover_face_id: (cover_face_raw > 0).then_some(cover_face_raw),
+                photo_count,
+            });
         }
         Ok(out)
     }
@@ -781,16 +853,20 @@ impl MobileDb {
         photo_id: i64,
         faces: &[DetectedFace],
     ) -> Result<Vec<(i64, [f32; 4])>, String> {
-        self.conn
-            .execute("DELETE FROM photo_faces WHERE photo_id = ?1", params![photo_id])
-            .map_err(|e| format!("clear photo faces: {e}"))?;
-
-        let mut inserted = Vec::with_capacity(faces.len());
-        for f in faces {
-            let bbox_json = serde_json::to_string(&f.bbox_norm).unwrap_or_else(|_| "[]".into());
-            let blob = encode_f32_blob(&f.embedding);
-            self.conn
+        self.with_savepoint("sp_replace_photo_faces", |conn| {
+            let deleted = conn
                 .execute(
+                    "DELETE FROM photo_faces WHERE photo_id = ?1",
+                    params![photo_id],
+                )
+                .map_err(|e| format!("clear photo faces: {e}"))?;
+
+            let mut inserted = Vec::with_capacity(faces.len());
+            for f in faces {
+                let bbox_json =
+                    serde_json::to_string(&f.bbox_norm).unwrap_or_else(|_| "[]".into());
+                let blob = encode_f32_blob(&f.embedding);
+                conn.execute(
                     "INSERT INTO photo_faces (photo_id, det_score, bbox_json, face_size_px, sharpness, embedding)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
@@ -803,16 +879,24 @@ impl MobileDb {
                     ],
                 )
                 .map_err(|e| format!("insert photo face: {e}"))?;
-            inserted.push((self.conn.last_insert_rowid(), f.bbox_norm));
-        }
+                inserted.push((conn.last_insert_rowid(), f.bbox_norm));
+            }
 
-        self.conn
-            .execute(
+            conn.execute(
                 "UPDATE photos SET face_scanned = 1 WHERE id = ?1",
                 params![photo_id],
             )
             .map_err(|e| format!("mark face_scanned: {e}"))?;
-        Ok(inserted)
+            if !faces.is_empty() || deleted > 0 {
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('faces_need_recluster', '1')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [],
+                )
+                .map_err(|e| format!("mark faces_need_recluster: {e}"))?;
+            }
+            Ok(inserted)
+        })
     }
 
     pub fn load_all_faces(&self) -> Result<Vec<StoredFace>, String> {
@@ -867,30 +951,74 @@ impl MobileDb {
 
     pub fn replace_clustered_people(&self, clusters: &[ClusteredPerson]) -> Result<usize, String> {
         // Keep manually created groups (those with no rep_embedding) intact; replace auto-clustered rows.
-        self.conn
-            .execute("DELETE FROM persons WHERE rep_embedding IS NOT NULL", [])
-            .map_err(|e| format!("clear clustered persons: {e}"))?;
+        self.with_savepoint("sp_replace_clustered_people", |conn| {
+            conn.execute("DELETE FROM persons WHERE rep_embedding IS NOT NULL", [])
+                .map_err(|e| format!("clear clustered persons: {e}"))?;
 
-        for cl in clusters {
-            let blob = encode_f32_blob(&cl.rep_embedding);
-            self.conn
-                .execute(
+            for cl in clusters {
+                let blob = encode_f32_blob(&cl.rep_embedding);
+                conn.execute(
                     "INSERT INTO persons (name, cover_photo_id, cover_face_id, rep_embedding)
                      VALUES (?1, ?2, ?3, ?4)",
                     params![cl.name.trim(), cl.cover_photo_id, cl.cover_face_id, blob],
                 )
                 .map_err(|e| format!("insert clustered person: {e}"))?;
-            let person_id = self.conn.last_insert_rowid();
-            for &pid in &cl.photo_ids {
-                self.conn
-                    .execute(
+                let person_id = conn.last_insert_rowid();
+                for &pid in &cl.photo_ids {
+                    conn.execute(
                         "INSERT OR IGNORE INTO photo_persons (photo_id, person_id) VALUES (?1, ?2)",
                         params![pid, person_id],
                     )
                     .map_err(|e| format!("link clustered photo_person: {e}"))?;
+                }
             }
-        }
-        Ok(clusters.len())
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('faces_need_recluster', '0')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .map_err(|e| format!("clear faces_need_recluster: {e}"))?;
+            Ok(clusters.len())
+        })
+    }
+
+    pub fn faces_need_recluster(&self) -> bool {
+        self.get_meta("faces_need_recluster")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1")
+    }
+
+    pub fn clear_face_data(&self) -> Result<Vec<i64>, String> {
+        self.with_savepoint("sp_clear_face_data", |conn| {
+            let mut stmt = conn
+                .prepare("SELECT id FROM photo_faces ORDER BY id ASC")
+                .map_err(|e| format!("prepare clear_face_data: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("query clear_face_data: {e}"))?;
+            let mut face_ids = Vec::new();
+            for item in rows {
+                face_ids.push(item.map_err(|e| format!("read face id: {e}"))?);
+            }
+            drop(stmt);
+
+            conn.execute("DELETE FROM photo_faces", [])
+                .map_err(|e| format!("delete photo_faces: {e}"))?;
+            conn.execute("DELETE FROM persons WHERE rep_embedding IS NOT NULL", [])
+                .map_err(|e| format!("delete auto-clustered persons: {e}"))?;
+            conn.execute("UPDATE photos SET face_scanned = 0", [])
+                .map_err(|e| format!("reset face_scanned: {e}"))?;
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('faces_need_recluster', '0')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .map_err(|e| format!("clear faces_need_recluster: {e}"))?;
+
+            Ok(face_ids)
+        })
     }
 
     pub fn rename_person(&self, person_id: i64, name: &str) -> Result<(), String> {
@@ -907,39 +1035,38 @@ impl MobileDb {
         if photo_ids.is_empty() {
             return Err("empty photo list for person group".to_string());
         }
-        let cover = photo_ids[0];
-        let existing: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT id FROM persons WHERE name = ?1",
-                params![name.trim()],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("check person: {e}"))?;
+        self.with_savepoint("sp_ensure_person_group", |conn| {
+            let cover = photo_ids[0];
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM persons WHERE name = ?1",
+                    params![name.trim()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("check person: {e}"))?;
 
-        let person_id = match existing {
-            Some(id) => id,
-            None => {
-                self.conn
-                    .execute(
+            let person_id = match existing {
+                Some(id) => id,
+                None => {
+                    conn.execute(
                         "INSERT INTO persons (name, cover_photo_id) VALUES (?1, ?2)",
                         params![name.trim(), cover],
                     )
                     .map_err(|e| format!("insert person: {e}"))?;
-                self.conn.last_insert_rowid()
-            }
-        };
+                    conn.last_insert_rowid()
+                }
+            };
 
-        for &pid in photo_ids {
-            self.conn
-                .execute(
+            for &pid in photo_ids {
+                conn.execute(
                     "INSERT OR IGNORE INTO photo_persons (photo_id, person_id) VALUES (?1, ?2)",
                     params![pid, person_id],
                 )
                 .map_err(|e| format!("link photo_person: {e}"))?;
-        }
-        Ok(person_id)
+            }
+            Ok(person_id)
+        })
     }
 
     pub fn albums(&self) -> Result<Vec<AlbumCount>, String> {
@@ -1016,6 +1143,13 @@ impl MobileDb {
             })
             .optional()
             .map_err(|e| format!("get meta: {e}"))
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])
+            .map_err(|e| format!("delete meta: {e}"))?;
+        Ok(())
     }
 }
 
