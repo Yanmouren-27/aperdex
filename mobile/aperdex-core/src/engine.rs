@@ -340,9 +340,17 @@ impl MobileLibrary {
     fn publish_verified_engines(
         &self,
         verified_runner: Arc<dyn VisionTextRunner>,
+        pref: &str,
         reload_face: bool,
     ) {
-        let verified_backend = verified_runner.backend();
+        // When the semantic pack is missing, the lightweight runner always
+        // reports Cpu. The face engine must still follow the user's requested
+        // backend so installing only the people pack can use the NPU.
+        let verified_backend = if verified_runner.is_semantic() {
+            verified_runner.backend()
+        } else {
+            resolve_backend_for_pref(pref, self.qnn_ready_for_auto())
+        };
         if let Ok(mut guard) = self.runner.lock() {
             *guard = verified_runner;
         }
@@ -376,7 +384,7 @@ impl MobileLibrary {
                     let _ = db.delete_meta(META_QNN_DISABLED_FP);
                 }
             }
-            self.publish_verified_engines(candidate, reload_face);
+            self.publish_verified_engines(candidate, pref, reload_face);
             return report;
         }
 
@@ -441,7 +449,7 @@ impl MobileLibrary {
 
         let final_runner = verified_runner.unwrap();
         let mut final_report = verified_report.unwrap();
-        self.publish_verified_engines(final_runner, reload_face);
+        self.publish_verified_engines(final_runner, pref, reload_face);
         final_report.fallback_reason = orig_reason.or(final_report.fallback_reason);
         final_report
     }
