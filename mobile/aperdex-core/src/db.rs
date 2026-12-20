@@ -126,6 +126,15 @@ impl MobileDb {
                     path TEXT PRIMARY KEY,
                     mtime_ns INTEGER NOT NULL,
                     reason TEXT NOT NULL DEFAULT ''
+                );
+
+                -- Tombstones: photos the user removed from Aperdex. Rescans skip
+                -- these so a removed photo never silently comes back.
+                CREATE TABLE IF NOT EXISTS deleted_assets (
+                    source_kind TEXT NOT NULL,
+                    asset_key TEXT NOT NULL,
+                    deleted_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (source_kind, asset_key)
                 );",
             )
             .map_err(|e| format!("init schema: {e}"))?;
@@ -647,6 +656,22 @@ impl MobileDb {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<StoredPhotoRow>, String> {
+        self.load_rows_filtered(with_features, "", limit, offset)
+    }
+
+    /// `filter` is an internal, integer-only SQL predicate (never user text).
+    fn load_rows_filtered(
+        &self,
+        with_features: bool,
+        filter: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<StoredPhotoRow>, String> {
+        let where_clause = if filter.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {filter}")
+        };
         // Only similarity grouping needs the image feature vectors. Resolve tags
         // by photo ID so a page of 120 never loads tags for the entire library.
         let features = if with_features { "p.embedding" } else { "X''" };
@@ -665,6 +690,7 @@ impl MobileDb {
                  LEFT JOIN photo_exif pe ON pe.photo_id = p.id
                  LEFT JOIN photo_cull cu ON cu.photo_id = p.id
                  LEFT JOIN photo_favorites fav ON fav.photo_id = p.id
+                 {where_clause}
                  ORDER BY CASE WHEN p.taken_at <> '' THEN p.taken_at ELSE '0000' END DESC, p.mtime_ns DESC, p.id DESC
                  LIMIT ?1 OFFSET ?2");
         let mut stmt = self
@@ -777,9 +803,20 @@ impl MobileDb {
     }
 
     pub fn delete_photos(&self, ids: &[i64]) -> Result<usize, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         self.with_savepoint("sp_delete_photos", |conn| {
             let mut deleted = 0usize;
             for &id in ids {
+                conn.execute(
+                    "INSERT OR REPLACE INTO deleted_assets (source_kind, asset_key, deleted_at)
+                     SELECT source_kind, CASE WHEN asset_key <> '' THEN asset_key ELSE path END, ?2
+                     FROM photos WHERE id = ?1",
+                    params![id, now],
+                )
+                .map_err(|e| format!("tombstone photo {id}: {e}"))?;
                 let n = conn
                     .execute("DELETE FROM photos WHERE id = ?1", params![id])
                     .map_err(|e| format!("delete photo {id}: {e}"))?;
@@ -787,6 +824,69 @@ impl MobileDb {
             }
             Ok(deleted)
         })
+    }
+
+    /// Asset keys (or legacy paths) the user removed for one source kind.
+    pub fn deleted_asset_keys(&self, source_kind: &str) -> Result<HashSet<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT asset_key FROM deleted_assets WHERE source_kind = ?1")
+            .map_err(|e| format!("prepare deleted_assets: {e}"))?;
+        let rows = stmt
+            .query_map(params![source_kind], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("query deleted_assets: {e}"))?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn is_asset_deleted(&self, source_kind: &str, asset_key: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM deleted_assets WHERE source_kind = ?1 AND asset_key = ?2",
+                params![source_kind, asset_key],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("query tombstone: {e}"))
+    }
+
+    pub fn deleted_asset_count(&self) -> Result<usize, String> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM deleted_assets", [], |r| r.get::<_, i64>(0))
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| format!("count tombstones: {e}"))
+    }
+
+    /// Forget all removal tombstones so the next scan re-adds those photos.
+    pub fn clear_deleted_assets(&self) -> Result<usize, String> {
+        self.conn
+            .execute("DELETE FROM deleted_assets", [])
+            .map_err(|e| format!("clear tombstones: {e}"))
+    }
+
+    /// Fetch specific photos by id, preserving the caller's order. Missing ids
+    /// are silently omitted so callers can show them as "removed".
+    pub fn photos_by_ids(&self, ids: &[i64]) -> Result<Vec<PhotoRecord>, String> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(400) {
+            let list = chunk
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let rows = self.load_rows_filtered(
+                false,
+                &format!("p.id IN ({list})"),
+                chunk.len() as i64,
+                0,
+            )?;
+            let mut by_id: HashMap<i64, PhotoRecord> =
+                rows.into_iter().map(|r| (r.record.id, r.record)).collect();
+            for id in chunk {
+                if let Some(rec) = by_id.remove(id) {
+                    out.push(rec);
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn person_photo_ids(&self, person_id: i64) -> Result<HashSet<i64>, String> {

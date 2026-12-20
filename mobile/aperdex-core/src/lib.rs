@@ -191,6 +191,73 @@ mod tests {
     }
 
     #[test]
+    fn removed_photos_stay_removed_across_rescans_until_restored() {
+        let dir = tempdir().unwrap();
+        let source = make_memory_photo_source(dir.path());
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        lib.index_source(&source, |_| {}).unwrap();
+        let id = lib.search(&SearchParams::default()).unwrap().results[0].id;
+        assert_eq!(lib.photos_by_ids(&[id, 9999]).unwrap().len(), 1);
+        assert_eq!(lib.delete_photos(&[id], false).unwrap(), 1);
+        assert!(lib.photos_by_ids(&[id]).unwrap().is_empty());
+        // A rescan must not resurrect the removed photo.
+        let stats = lib.index_source(&source, |_| {}).unwrap();
+        assert_eq!(stats.indexed, 0);
+        assert_eq!(lib.status().unwrap().total_photos, 0);
+        // Explicit restore lets the next scan add it back.
+        assert_eq!(lib.restore_deleted_photos().unwrap(), 1);
+        assert_eq!(lib.index_source(&source, |_| {}).unwrap().indexed, 1);
+        assert_eq!(lib.status().unwrap().total_photos, 1);
+    }
+
+    #[test]
+    fn removed_files_stay_removed_in_directory_rescans() {
+        let dir = tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        make_solid_photo(&photos.join("keep.jpg"), 20, 120, 220, 120, 80, false);
+        make_solid_photo(&photos.join("drop.jpg"), 220, 40, 40, 120, 80, true);
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        assert_eq!(lib.index_directory(&photos).unwrap().indexed, 2);
+        let drop_id = lib
+            .search(&SearchParams::default())
+            .unwrap()
+            .results
+            .iter()
+            .find(|p| p.filename == "drop.jpg")
+            .unwrap()
+            .id;
+        lib.delete_photos(&[drop_id], false).unwrap();
+        assert_eq!(lib.index_directory(&photos).unwrap().indexed, 0);
+        let names: Vec<String> = lib
+            .search(&SearchParams::default())
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|p| p.filename)
+            .collect();
+        assert_eq!(names, vec!["keep.jpg".to_string()]);
+    }
+
+    #[test]
+    fn face_recognition_switch_persists_and_clear_turns_it_off() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("data");
+        {
+            let lib = MobileLibrary::open(&data, None).unwrap();
+            assert!(lib.face_recognition_enabled());
+            assert!(lib.status().unwrap().face_recognition_enabled);
+            lib.clear_face_data().unwrap();
+            assert!(!lib.face_recognition_enabled());
+        }
+        let lib = MobileLibrary::open(&data, None).unwrap();
+        assert!(!lib.status().unwrap().face_recognition_enabled);
+        assert!(lib.set_face_recognition_enabled(true).unwrap());
+        assert!(lib.status().unwrap().face_recognition_enabled);
+        assert!(!lib.set_face_recognition_enabled(false).unwrap());
+    }
+
+    #[test]
     fn interrupted_or_revoked_snapshot_never_prunes_the_previous_index() {
         let dir = tempdir().unwrap();
         let mut source = make_memory_photo_source(dir.path());

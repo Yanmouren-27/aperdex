@@ -13,7 +13,7 @@ use aperdex_core::PhotoPermissionStatus;
 use aperdex_core::PhotoSource;
 use aperdex_core::{
     CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, MobilePackSpec,
-    PersonSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
+    PersonSummary, PhotoRecord, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
     ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 use base64::Engine as _;
@@ -203,6 +203,34 @@ async fn rename_person(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_face_recognition(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.set_face_recognition_enabled(enabled))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn restore_deleted_photos(state: State<'_, AppState>) -> Result<usize, String> {
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.restore_deleted_photos())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn get_photos_by_ids(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+) -> Result<Vec<PhotoRecord>, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.photos_by_ids(&ids))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -614,6 +642,9 @@ pub fn run() {
             delete_photos,
             rename_person,
             clear_face_data,
+            set_face_recognition,
+            restore_deleted_photos,
+            get_photos_by_ids,
             set_device_state,
             run_self_check,
             reload_models,

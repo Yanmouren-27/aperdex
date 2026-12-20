@@ -388,6 +388,8 @@ pub struct LibraryStatus {
     pub reclaimable_duplicate_bytes: i64,
     pub rejected_summary: RejectedSummary,
     pub albums: Vec<AlbumCount>,
+    #[serde(default = "default_true")]
+    pub face_recognition_enabled: bool,
     pub accel: SelfCheckReport,
     pub device: DeviceState,
     pub packs: Vec<MobilePackSpec>,
@@ -405,4 +407,8 @@ pub struct CullUpdate {
     pub rating: Option<u8>,
     pub rejected: Option<bool>,
     pub favorite: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
 }
