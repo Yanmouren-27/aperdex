@@ -11,7 +11,7 @@ pub mod types;
 
 pub use engine::MobileLibrary;
 pub use types::{
-    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, IndexStats,
+    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, ExifMeta, IndexStats,
     LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoAssetPage,
     PhotoPermissionStatus, PhotoRecord, PhotoSource, ScanProgress, SearchParams, SearchResponse,
     SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
