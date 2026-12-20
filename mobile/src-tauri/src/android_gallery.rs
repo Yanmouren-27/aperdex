@@ -4,7 +4,9 @@ use std::io::Read;
 use std::os::fd::FromRawFd;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use aperdex_core::{MobileLibrary, PhotoAssetPage, PhotoPermissionStatus, PhotoSource};
+use aperdex_core::{
+    ExifMeta, MobileLibrary, PhotoAssetPage, PhotoPermissionStatus, PhotoSource,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -148,6 +150,10 @@ impl PhotoSource for AndroidGallery {
             "listAssets",
             json!({"cursor":cursor.unwrap_or_default(), "limit":limit}),
         )
+    }
+
+    fn read_asset_metadata(&self, key: &str) -> Result<ExifMeta, String> {
+        self.call("readExif", json!({"key": key}))
     }
 
     fn read_analysis_image(&self, key: &str, max_edge: u32) -> Result<Vec<u8>, String> {

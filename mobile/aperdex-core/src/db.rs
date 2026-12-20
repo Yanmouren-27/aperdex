@@ -289,6 +289,20 @@ impl MobileDb {
         Ok(())
     }
 
+    pub fn is_skipped_file(&self, path: &str, mtime_ns: i64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT mtime_ns FROM skipped_files WHERE path = ?1",
+                params![path],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .map(|saved| saved == mtime_ns)
+            .unwrap_or(false)
+    }
+
     /// Fast O(1)/indexed counts for status polling (never loads embeddings into RAM).
     pub fn quick_counts(&self) -> Result<(usize, usize, usize, Vec<i64>, i64), String> {
         let total_photos: usize = self
