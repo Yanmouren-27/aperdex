@@ -36,6 +36,7 @@ BANNED_UI_JARGON = (
     "SCRFD",
     "HNSW",
     "Keyframe",
+    "Logos",
 )
 
 
@@ -118,7 +119,7 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
-    assert version == "1.6.0-beta.8"
+    assert version == "1.6.0-beta.9"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
@@ -128,7 +129,7 @@ def test_mobile_release_versions_match() -> None:
         assert pkg["version"] == version
         if filename == "package-lock.json":
             assert pkg["packages"][""]["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] >= 1_006_008  # beta.8
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_009  # beta.9
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 
@@ -358,7 +359,8 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     assert "ZOOM_LEVELS = [2, 3, 5, 20]" in js
     assert "extractQueryPill" in js
     assert "submitSearchWithMorph" in js
-    assert "archiveCurrentPhotoSet" in js
+    assert "archiveCurrentPhotoSet" not in js
+    assert "openCollectionPicker" in js
     assert "syncLayerAccessibility" in js
     assert "undoLastTriageAction" in js
     assert "THEME_STORAGE_KEY" in js and "LANG_STORAGE_KEY" in js
@@ -398,3 +400,39 @@ def test_android_gallery_exif_svg_filter_and_ci_gradle_cache() -> None:
         REPO_ROOT / ".github" / "workflows" / "build-mobile.yml"
     ).read_text(encoding="utf-8")
     assert "gradle/actions/setup-gradle@v4" in workflow
+
+
+def test_mobile_ui_beta9_data_safety_contracts() -> None:
+    """Phase 1/2 redesign guards: safe removal, honest data, no blank resume."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+
+    for ctrl_id in (
+        "confirmModal",
+        "collectionModal",
+        "searchResultsGrid",
+        "triageUndoBtn",
+        "faceRecognitionToggle",
+        "restoreRemovedBtn",
+        "removePreviewGrid",
+        "newPhotosPill",
+    ):
+        assert f'id="{ctrl_id}"' in html, f"Missing beta.9 control: {ctrl_id}"
+
+    # No fake recommendation placeholders / random fallback photo sets
+    assert "slice(-24)" not in js
+    # Resume must never blank the whole page
+    assert "access-checking" not in css and "access-checking" not in js
+    # Similar groups: per-photo selection, not a blind "keep best only"
+    assert "sim-check" in js and "keep-best-btn" not in js
+    # Removal is remembered across rescans and can be undone in settings
+    assert "restore_deleted_photos" in js and "set_face_recognition" in js
+    assert "get_photos_by_ids" in js
+    # Pre-download NPU preference message (AGENTS TODO #1)
+    assert "下载语义或人物模型包后生效" in js
+
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    for cmd in ("set_face_recognition", "restore_deleted_photos", "get_photos_by_ids"):
+        assert f"async fn {cmd}" in shell
+        assert f"{cmd}," in shell or f"{cmd}\n" in shell

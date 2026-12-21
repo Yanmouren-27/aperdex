@@ -40,8 +40,9 @@
       <div id="timelineFloatBadge" class="timeline-float-badge mono hidden" aria-hidden="true"></div>
       <aside id="timelineRail" class="timeline-rail hidden" aria-label="时间线"></aside>
 
+      <button id="loadMorePhotos" class="glass-chip more-photos hidden" type="button">加载更早的照片</button>
       <div id="photoGrid" class="photo-grid zoom-2" data-zoom="2" role="list"></div>
-      <button id="loadMorePhotos" class="glass-chip more-photos hidden" type="button">加载更多</button>
+      <button id="newPhotosPill" class="glass-chip new-photos-pill hidden" type="button" aria-live="polite">有新照片</button>
 
       <div id="photoEmpty" class="empty-state hidden">
         <p id="photoEmptyTitle" class="empty-title">还没有导入手机照片</p>
@@ -192,7 +193,16 @@
         <div id="triageProgressPill" class="glass-chip mono hidden">1 / 1</div>
         <button id="triageUndoBtn" class="glass-chip sm hidden" type="button" data-i18n="undo">撤销</button>
       </div>
-      <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button" data-i18n="photo_set">照片集</button>
+      <div class="triage-top-actions">
+        <button id="triageModeBtn" class="glass-chip" type="button">快速整理</button>
+        <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button" data-i18n="photo_set">照片集</button>
+      </div>
+    </div>
+
+    <div id="searchResultsWrap" class="search-results-wrap hidden">
+      <p id="searchResultsCount" class="search-results-count mono"></p>
+      <div id="searchResultsGrid" class="search-results-grid" role="list" aria-label="搜索结果"></div>
+      <button id="searchResultsMore" class="glass-chip more-photos hidden" type="button">加载更多</button>
     </div>
 
     <div id="triageIndexingNotice" class="indexing-notice hidden" role="status" aria-live="polite">
@@ -252,9 +262,9 @@
         <span id="viewerTimeText" class="loc-time mono"></span>
       </div>
 
-      <button id="viewerArchiveBtn" class="glass-pill-btn" type="button" aria-label="归档为整理集">
+      <button id="viewerArchiveBtn" class="glass-pill-btn" type="button" aria-label="加入合集">
         <img class="figma-ico" src="./assets/ico-archive.svg" width="20" height="20" alt="" />
-        <span id="viewerArchiveLabel" class="pill-btn-label" data-i18n="archive_action">归档</span>
+        <span id="viewerArchiveLabel" class="pill-btn-label" data-i18n="archive_action">加入合集</span>
       </button>
     </header>
 
@@ -413,9 +423,17 @@
         <article class="studio-card">
           <div class="card-title" data-i18n="privacy_title">隐私与本机数据</div>
           <p class="card-sub" data-i18n="privacy_desc">照片索引与人物聚类 100% 保存在本机，不会上传云端。可随时清除本机人脸数据，系统相册原图不受影响。</p>
+          <label class="toggle-row">
+            <span data-i18n="face_recognition_toggle">人物识别</span>
+            <input id="faceRecognitionToggle" type="checkbox" checked />
+          </label>
           <div class="card-footer-row">
             <span id="privacyFaceCount" class="mono muted"></span>
             <button id="clearFaceDataBtn" class="btn-outline sm danger-btn" type="button" data-i18n="clear_face_btn">清除本机人脸数据</button>
+          </div>
+          <div class="card-footer-row">
+            <span class="mono muted" data-i18n="restore_removed_hint">移除的照片不会在重新扫描时回来</span>
+            <button id="restoreRemovedBtn" class="btn-outline sm" type="button" data-i18n="restore_removed_btn">恢复已移除照片</button>
           </div>
         </article>
 
@@ -444,7 +462,8 @@
   <div id="removeModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="removeTitle" aria-describedby="removeNote">
     <div class="dialog-card">
       <div class="card-title" id="removeTitle"></div>
-      <p class="card-sub" id="removeNote" data-i18n="remove_note">系统相册原图会保留，收藏和评分将一并移除。重新扫描后照片可能再次出现。</p>
+      <p class="card-sub" id="removeNote" data-i18n="remove_note">系统相册原图会保留，收藏和评分将一并移除。重新扫描也不会再加入，可在设置中恢复。</p>
+      <div id="removePreviewGrid" class="remove-preview-grid" aria-label="将要移除的照片"></div>
       <div class="dialog-actions">
         <button id="removeCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
         <button id="removeConfirmBtn" class="btn-dark" type="button" data-i18n="remove_confirm">移除索引</button>
@@ -460,6 +479,33 @@
       <div class="dialog-actions">
         <button id="clearFaceCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
         <button id="clearFaceConfirmBtn" class="btn-dark danger-fill" type="button" data-i18n="clear_face_confirm_ok">确认清除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== GENERIC CONFIRM MODAL ==================== -->
+  <div id="confirmModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmNote">
+    <div class="dialog-card">
+      <div class="card-title" id="confirmTitle"></div>
+      <p class="card-sub" id="confirmNote"></p>
+      <div class="dialog-actions">
+        <button id="confirmCancelBtn" class="btn-outline" type="button" data-i18n="cancel">取消</button>
+        <button id="confirmOkBtn" class="btn-dark" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ADD TO COLLECTION MODAL ==================== -->
+  <div id="collectionModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="collectionTitle">
+    <div class="dialog-card">
+      <div class="card-title" id="collectionTitle" data-i18n="add_to_collection">加入合集</div>
+      <div id="collectionList" class="collection-list" role="list"></div>
+      <div class="collection-create-row">
+        <input id="collectionNameInput" class="text-input" type="text" placeholder="新合集名称…" />
+        <button id="collectionCreateBtn" class="btn-dark" type="button" data-i18n="create_collection">新建</button>
+      </div>
+      <div class="dialog-actions">
+        <button id="collectionCancelBtn" class="btn-outline" type="button" data-i18n="close">关闭</button>
       </div>
     </div>
   </div>

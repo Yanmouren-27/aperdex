@@ -203,6 +203,34 @@ fn handle_api(
                 .map(|deleted| serde_json::json!({ "ok": true, "deleted_faces": deleted }));
             respond_json_result(request, res);
         }
+        (Method::Post, "/api/people/recognition") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<serde_json::Value>(&body)
+                .map_err(|e| format!("bad recognition json: {e}"))
+                .and_then(|v| {
+                    v.get("enabled")
+                        .and_then(|b| b.as_bool())
+                        .ok_or_else(|| "missing enabled".to_string())
+                })
+                .and_then(|enabled| lib.set_face_recognition_enabled(enabled));
+            respond_json_result(request, res);
+        }
+        (Method::Post, "/api/photos/restore-deleted") => {
+            respond_json_result(request, lib.restore_deleted_photos());
+        }
+        (Method::Post, "/api/photos/by-ids") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<serde_json::Value>(&body)
+                .map_err(|e| format!("bad ids json: {e}"))
+                .map(|v| {
+                    v.get("ids")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect::<Vec<i64>>())
+                        .unwrap_or_default()
+                })
+                .and_then(|ids| lib.photos_by_ids(&ids));
+            respond_json_result(request, res);
+        }
         (Method::Post, "/api/accel/preference") => {
             let body = read_body(&mut request);
             let res = serde_json::from_str::<AccelPrefReq>(&body)
