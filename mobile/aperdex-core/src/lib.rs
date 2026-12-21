@@ -11,7 +11,7 @@ pub mod types;
 
 pub use engine::MobileLibrary;
 pub use types::{
-    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, IndexStats,
+    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, ExifMeta, IndexStats,
     LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoAssetPage,
     PhotoPermissionStatus, PhotoRecord, PhotoSource, ScanProgress, SearchParams, SearchResponse,
     SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
@@ -90,17 +90,20 @@ mod tests {
                 return Ok(PhotoAssetPage {
                     assets: vec![],
                     next_cursor: None,
+                    total_count: None,
                 });
             }
             if !self.visible {
                 return Ok(PhotoAssetPage {
                     assets: vec![],
                     next_cursor: None,
+                    total_count: Some(0),
                 });
             }
             Ok(PhotoAssetPage {
                 assets: vec![self.asset.clone()],
                 next_cursor: None,
+                total_count: Some(1),
             })
         }
         fn read_analysis_image(&self, asset_key: &str, _max_edge: u32) -> Result<Vec<u8>, String> {
@@ -1387,6 +1390,7 @@ mod tests {
                     Ok(PhotoAssetPage {
                         assets: vec![],
                         next_cursor: None,
+                        total_count: None,
                     })
                 }
             }
@@ -1716,5 +1720,284 @@ mod tests {
         assert_eq!(people_after.len(), 2);
         assert_eq!(people_after[0].display_name, "人物 1");
         assert_eq!(people_after[1].display_name, "人物 2");
+    }
+
+    #[test]
+    fn face_only_npu_target_uses_requested_backend_not_lightweight_cpu() {
+        use crate::engine::resolved_face_target_backend;
+        use crate::types::AccelBackend;
+
+        // When mobile_core is absent, LightweightVisionTextRunner reports Cpu even if user requested QnnHtp.
+        // Face engine MUST receive requested QnnHtp so face-only installs still accelerate on NPU!
+        assert_eq!(
+            resolved_face_target_backend(false, AccelBackend::Cpu, AccelBackend::QnnHtp),
+            AccelBackend::QnnHtp
+        );
+        // When mobile_core IS active and verified on XnnpackCpu (e.g. after QNN fallback), face follows verified backend.
+        assert_eq!(
+            resolved_face_target_backend(true, AccelBackend::XnnpackCpu, AccelBackend::QnnHtp),
+            AccelBackend::XnnpackCpu
+        );
+    }
+
+    #[test]
+    fn date_queries_and_gibberish_guard_prevent_false_search_hits() {
+        use crate::engine::{
+            compute_semantic_cutoff, extract_query_date_filter, is_gibberish_ascii_query,
+        };
+
+        let p1 = extract_query_date_filter("2026年10月");
+        assert_eq!(p1.date_prefix.as_deref(), Some("2026-10"));
+        assert!(p1.remaining_query.is_empty());
+
+        let p2 = extract_query_date_filter("2026年10月5日 海边");
+        assert_eq!(p2.date_prefix.as_deref(), Some("2026-10-05"));
+        assert_eq!(p2.remaining_query, "海边");
+
+        let p3 = extract_query_date_filter("Oct 2026 sunset");
+        assert_eq!(p3.date_prefix.as_deref(), Some("2026-10"));
+        assert_eq!(p3.remaining_query, "sunset");
+
+        let p4 = extract_query_date_filter("10月");
+        assert_eq!(p4.date_prefix, None);
+        assert_eq!(p4.month_only.as_deref(), Some("-10"));
+
+        // Gibberish keyboard-mash detection
+        assert!(is_gibberish_ascii_query("qxzvbnm"));
+        assert!(is_gibberish_ascii_query("asdfghjk"));
+        assert!(is_gibberish_ascii_query("zxcvbnm"));
+        assert!(!is_gibberish_ascii_query("cat"));
+        assert!(!is_gibberish_ascii_query("pet"));
+        assert!(!is_gibberish_ascii_query("rhythm"));
+        assert!(!is_gibberish_ascii_query("strengths"));
+        assert!(!is_gibberish_ascii_query("spaceship"));
+        assert!(!is_gibberish_ascii_query("可爱的小狗"));
+
+        // Large-library Gaussian tail noise (200 photos centered ~0.30, tail max ~0.395) -> rejected!
+        let mut noise: Vec<f32> = (0..199)
+            .map(|i| 0.25 + (i as f32 / 199.0) * 0.105)
+            .collect();
+        noise.push(0.395);
+        assert!(
+            compute_semantic_cutoff(&noise) > 1.0,
+            "large-library noise tail must return > 1.0 cutoff"
+        );
+
+        // Large library with true semantic hits (0.45..0.48 above p90=0.345) -> keeps true hits only!
+        let mut signal: Vec<f32> = (0..195)
+            .map(|i| 0.25 + (i as f32 / 195.0) * 0.10)
+            .collect();
+        signal.extend([0.445, 0.458, 0.471, 0.482, 0.491]);
+        let cut = compute_semantic_cutoff(&signal);
+        assert!(cut <= 0.445 && cut > 0.36, "expected cutoff keeping 0.445..0.491, got {cut}");
+
+        // End-to-end date query: "2026年10月" must only match Oct 2026 photos, never Aug 2026!
+        let dir = tempdir().unwrap();
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+        let p_aug = dir.path().join("aug.jpg");
+        let p_oct = dir.path().join("oct.jpg");
+        make_solid_photo(&p_aug, 180, 120, 80, 120, 90, true);
+        make_solid_photo(&p_oct, 90, 150, 210, 120, 90, true);
+        let aug_bytes = std::fs::read(&p_aug).unwrap();
+        let oct_bytes = std::fs::read(&p_oct).unwrap();
+
+        let make_asset = |key: &str, name: &str, taken: &str| PhotoAsset {
+            asset_key: key.into(),
+            display_name: name.into(),
+            album_name: "Camera".into(),
+            ext: "jpg".into(),
+            modified_at_ns: 1_780_000_000_000_000_000,
+            content_revision: "r1".into(),
+            size_bytes: 1024,
+            width: 120,
+            height: 90,
+            orientation: 1,
+            captured_at: Some(taken.into()),
+            metadata: ExifMeta::default(),
+        };
+        lib.index_asset("media_store", &make_asset("v:1", "aug.jpg", "2026-08-08 10:00:00"), &aug_bytes)
+            .unwrap();
+        lib.index_asset("media_store", &make_asset("v:2", "oct.jpg", "2026-10-12 18:30:00"), &oct_bytes)
+            .unwrap();
+
+        let oct_res = lib
+            .search(&SearchParams {
+                q: "2026年10月".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(oct_res.results.len(), 1);
+        assert_eq!(oct_res.results[0].filename, "oct.jpg");
+
+        let nov_res = lib
+            .search(&SearchParams {
+                q: "2026年11月".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(nov_res.results.is_empty(), "non-existent month must return 0 photos");
+    }
+
+    #[test]
+    fn media_store_scan_uses_upfront_total_resumes_from_cursor_merges_exif_and_skips_bad_files() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct MultiPageMediaStore {
+            assets: Vec<(PhotoAsset, Result<Vec<u8>, String>, ExifMeta)>,
+            reads: AtomicUsize,
+            exif_reads: AtomicUsize,
+        }
+
+        impl PhotoSource for MultiPageMediaStore {
+            fn source_kind(&self) -> &'static str {
+                "media_store"
+            }
+            fn authorization_status(&self) -> Result<PhotoPermissionStatus, String> {
+                Ok(PhotoPermissionStatus::Authorized)
+            }
+            fn request_authorization(&self) -> Result<PhotoPermissionStatus, String> {
+                Ok(PhotoPermissionStatus::Authorized)
+            }
+            fn list_assets(
+                &self,
+                cursor: Option<&str>,
+                _limit: usize,
+            ) -> Result<PhotoAssetPage, String> {
+                let start = match cursor {
+                    None => 0,
+                    Some(c) => self
+                        .assets
+                        .iter()
+                        .position(|(a, _, _)| a.asset_key == c)
+                        .map(|i| i + 1)
+                        .unwrap_or(self.assets.len()),
+                };
+                let slice: Vec<PhotoAsset> = self.assets[start..]
+                    .iter()
+                    .take(2)
+                    .map(|(a, _, _)| a.clone())
+                    .collect();
+                let next_cursor = if start + slice.len() < self.assets.len() {
+                    slice.last().map(|a| a.asset_key.clone())
+                } else {
+                    None
+                };
+                Ok(PhotoAssetPage {
+                    assets: slice,
+                    next_cursor,
+                    total_count: cursor.is_none().then_some(self.assets.len()),
+                })
+            }
+            fn read_asset_metadata(&self, asset_key: &str) -> Result<ExifMeta, String> {
+                self.exif_reads.fetch_add(1, Ordering::Relaxed);
+                self.assets
+                    .iter()
+                    .find(|(a, _, _)| a.asset_key == asset_key)
+                    .map(|(_, _, m)| m.clone())
+                    .ok_or_else(|| "missing".into())
+            }
+            fn read_analysis_image(&self, asset_key: &str, _max_edge: u32) -> Result<Vec<u8>, String> {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.assets
+                    .iter()
+                    .find(|(a, _, _)| a.asset_key == asset_key)
+                    .map(|(_, b, _)| b.clone())
+                    .unwrap_or_else(|| Err("missing".into()))
+            }
+            fn read_thumbnail(&self, asset_key: &str, max_edge: u32) -> Result<Vec<u8>, String> {
+                self.read_analysis_image(asset_key, max_edge)
+            }
+            fn read_full_image(&self, asset_key: &str) -> Result<Vec<u8>, String> {
+                self.read_analysis_image(asset_key, 0)
+            }
+            fn delete_asset(&self, _asset_key: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let img_path = dir.path().join("sample.jpg");
+        make_solid_photo(&img_path, 200, 130, 70, 160, 120, true);
+        let good_bytes = std::fs::read(&img_path).unwrap();
+
+        let mk = |id: u32, name: &str| PhotoAsset {
+            asset_key: format!("external_primary:{id}"),
+            display_name: name.into(),
+            album_name: "Camera".into(),
+            ext: "jpg".into(),
+            modified_at_ns: 1_780_000_000_000_000_000 + id as i64,
+            content_revision: format!("rev-{id}"),
+            size_bytes: 2048,
+            width: 160,
+            height: 120,
+            orientation: 1,
+            captured_at: Some("2026-10-15 12:00:00".into()),
+            metadata: ExifMeta::default(),
+        };
+        let exif = ExifMeta {
+            camera: "HONOR PPG-AN00".into(),
+            lens: "24mm Main".into(),
+            exposure: "24mm · f/1.6 · 1/120s · ISO 100".into(),
+            ..Default::default()
+        };
+
+        let source = MultiPageMediaStore {
+            assets: vec![
+                (mk(4, "p4.jpg"), Ok(good_bytes.clone()), exif.clone()),
+                (mk(3, "broken.svg"), Err("Failed to create image decoder".into()), ExifMeta::default()),
+                (mk(2, "p2.jpg"), Ok(good_bytes.clone()), exif.clone()),
+                (mk(1, "p1.jpg"), Ok(good_bytes.clone()), exif.clone()),
+            ],
+            reads: AtomicUsize::new(0),
+            exif_reads: AtomicUsize::new(0),
+        };
+
+        let lib = MobileLibrary::open(&dir.path().join("data"), None).unwrap();
+
+        // 1) Pause right after item 2 -> total_files must already be 4 (upfront), last_error must NOT leak raw SVG decoder error, and can_resume must be true.
+        let mut observed_totals = Vec::new();
+        let _ = lib
+            .index_source(&source, |p| {
+                if p.processed > 0 {
+                    observed_totals.push(p.total_files);
+                }
+                if p.processed == 2 {
+                    lib.request_scan_stop();
+                }
+            })
+            .unwrap();
+        assert!(observed_totals.iter().all(|&t| t == 4), "upfront total must stay 4: {observed_totals:?}");
+        let paused = lib.scan_progress();
+        assert_eq!(paused.phase, "paused");
+        assert!(paused.can_resume);
+        assert_eq!(paused.processed, 2);
+        assert_eq!(paused.failed, 1);
+        assert_eq!(paused.last_error, None, "per-file decode errors must not pollute last_error");
+
+        // 2) Resume scan -> must pick up at item 3 & 4 without re-reading items 1 & 2!
+        let reads_before_resume = source.reads.load(Ordering::Relaxed);
+        let stats = lib.index_source(&source, |_| {}).unwrap();
+        let done_prog = lib.scan_progress();
+        assert_eq!((done_prog.processed, done_prog.indexed, done_prog.failed), (4, 3, 1));
+        assert_eq!((stats.indexed, stats.failed), (3, 1));
+        assert_eq!(
+            source.reads.load(Ordering::Relaxed) - reads_before_resume,
+            2,
+            "resume must only read remaining 2 items"
+        );
+        assert!(!done_prog.can_resume);
+        assert_eq!(done_prog.phase, "complete");
+
+        // 3) Verify EXIF metadata from read_asset_metadata was persisted!
+        let photos = lib.search(&SearchParams::default()).unwrap().results;
+        assert_eq!(photos.len(), 3);
+        assert!(photos.iter().all(|p| p.camera == "HONOR PPG-AN00" && p.exposure.contains("ISO 100")));
+
+        // 4) Subsequent full rescan must skip broken.svg without calling read_analysis_image again!
+        let reads_before_full = source.reads.load(Ordering::Relaxed);
+        let rescan = lib.index_source(&source, |_| {}).unwrap();
+        assert_eq!(rescan.skipped, 4);
+        assert_eq!(rescan.failed, 0);
+        assert_eq!(source.reads.load(Ordering::Relaxed), reads_before_full);
     }
 }

@@ -54,7 +54,7 @@
       </div>
     </section>
 
-    <!-- ==================== SCREEN 5: 人物 (PEOPLE ORBIT CANVAS) ==================== -->
+    <!-- ==================== SCREEN 5: 人物 (PEOPLE ORBIT CANVAS + FULL LIST) ==================== -->
     <section id="tabPeople" class="tab-panel" aria-label="人物">
       <div class="top-bleed" aria-hidden="true"></div>
       <header class="page-header">
@@ -71,8 +71,21 @@
         <div id="peopleOrbitNodes" class="orbit-nodes"></div>
       </div>
 
+      <p id="peopleGestureHint" class="subtle-hint-line hidden" data-i18n="people_gesture_hint">点按人物查看照片 · 长按可重命名</p>
+
+      <div id="peopleAllSection" class="people-all-section hidden">
+        <div class="section-head people-all-head">
+          <h2 id="peopleAllTitle" data-i18n="people_all_title">全部人物</h2>
+          <span id="peopleAllBadge" class="count-pill mono"></span>
+        </div>
+        <div id="peopleAllGrid" class="people-all-grid" role="list" aria-label="全部人物列表"></div>
+        <div id="peopleAllActions" class="people-all-actions hidden">
+          <button id="peopleShowMoreBtn" class="glass-chip" type="button"></button>
+        </div>
+      </div>
+
       <div id="peopleEmpty" class="people-empty-note hidden">
-        <p data-i18n="people_empty_hint">暂未识别到人物分组</p>
+        <p id="peopleEmptyText" data-i18n="people_empty_hint">暂未识别到人物分组</p>
       </div>
     </section>
 
@@ -87,32 +100,6 @@
       </header>
 
       <div id="archiveGrid" class="archive-grid" role="list" aria-label="归档整理集"></div>
-
-      <!-- Optional expandable cleanup drawer for rejected / burst shots -->
-      <section id="cleanupDrawer" class="cleanup-drawer hidden" aria-label="清理废片与相似连拍">
-        <div class="drawer-head">
-          <h2 id="cleanupDrawerTitle" data-i18n="cleanup_title">清理</h2>
-          <button id="closeCleanupDrawerBtn" class="glass-chip sm" type="button" data-i18n="collapse">收起</button>
-        </div>
-
-        <div class="reclaim-hero">
-          <div class="reclaim-label" data-i18n="reclaim_label">已标记的废片</div>
-          <div id="reclaimTotalVal" class="reclaim-val mono">0 张</div>
-          <p class="card-sub" data-i18n="cleanup_note">仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。</p>
-          <div class="reclaim-actions">
-            <button id="purgeRejectedBtn" class="btn-dark" type="button" data-i18n="purge_rejected" disabled>从索引移除废片</button>
-          </div>
-        </div>
-
-        <div class="section-head">
-          <h3 data-i18n="burst_title">相似连拍</h3>
-          <span id="similarCountBadge" class="count-pill mono">0 组</span>
-        </div>
-        <div id="similarList" class="similar-list"></div>
-        <div id="similarEmpty" class="empty-card hidden">
-          <p data-i18n="similar_empty">尚未发现相似连拍</p>
-        </div>
-      </section>
     </section>
 
     <!-- ==================== BOTTOM FLOATING NAV (3 + 1) ==================== -->
@@ -120,23 +107,55 @@
       <div class="nav-pill" role="tablist">
         <div id="navActiveThumb" class="nav-active-thumb pos-center" aria-hidden="true"></div>
         <button class="nav-btn" data-tab="tabCleanup" data-pos="left" type="button" role="tab" aria-label="整理" aria-selected="false">
-          <img class="nav-ico ico-default" src="./assets/nav-archive.svg" width="26" height="26" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-archive-active.svg" width="26" height="26" alt="" />
+          <img class="nav-ico ico-default" src="./assets/nav-archive.svg" width="24" height="24" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-archive-active.svg" width="24" height="24" alt="" />
+          <span class="nav-label" data-i18n="organize_title">整理</span>
         </button>
         <button class="nav-btn active" data-tab="tabPhotos" data-pos="center" type="button" role="tab" aria-label="最近" aria-selected="true">
-          <img class="nav-ico ico-default" src="./assets/nav-photos.svg" width="26" height="26" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-photos-active.svg" width="26" height="26" alt="" />
+          <img class="nav-ico ico-default" src="./assets/nav-photos.svg" width="24" height="24" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-photos-active.svg" width="24" height="24" alt="" />
+          <span class="nav-label" data-i18n="recent_title">最近</span>
         </button>
         <button class="nav-btn" data-tab="tabPeople" data-pos="right" type="button" role="tab" aria-label="人物" aria-selected="false">
-          <img class="nav-ico ico-default" src="./assets/nav-people.svg" width="27" height="28" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-people-active.svg" width="27" height="28" alt="" />
+          <img class="nav-ico ico-default" src="./assets/nav-people.svg" width="24" height="25" alt="" />
+          <img class="nav-ico ico-active" src="./assets/nav-people-active.svg" width="24" height="25" alt="" />
+          <span class="nav-label" data-i18n="people_title">人物</span>
         </button>
       </div>
       <button id="openSearchBtn" class="search-nav-btn" type="button" aria-label="搜索">
-        <img class="figma-ico" src="./assets/ico-search.svg" width="28" height="28" alt="" />
+        <img class="figma-ico" src="./assets/ico-search.svg" width="24" height="24" alt="" />
+        <span class="nav-label search-nav-label" data-i18n="search_title">搜索</span>
       </button>
     </nav>
   </div>
+
+  <!-- ==================== CLEANUP FULL-SCREEN OVERLAY (FROM SCREEN 6) ==================== -->
+  <section id="cleanupDrawer" class="overlay-screen cleanup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cleanupDrawerTitle">
+    <header class="page-header cleanup-overlay-head">
+      <h2 id="cleanupDrawerTitle" data-i18n="cleanup_title">清理</h2>
+      <button id="closeCleanupDrawerBtn" class="glass-chip sm" type="button" data-i18n="collapse">收起</button>
+    </header>
+
+    <div class="cleanup-scroll-body">
+      <div class="reclaim-hero">
+        <div class="reclaim-label" data-i18n="reclaim_label">已标记的废片</div>
+        <div id="reclaimTotalVal" class="reclaim-val mono">0 张</div>
+        <p class="card-sub" data-i18n="cleanup_note">仅移除本机索引，系统相册原图会保留。重新扫描后照片可能再次出现。</p>
+        <div class="reclaim-actions">
+          <button id="purgeRejectedBtn" class="btn-dark" type="button" data-i18n="purge_rejected" disabled>从索引移除废片</button>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h3 data-i18n="burst_title">相似连拍</h3>
+        <span id="similarCountBadge" class="count-pill mono">0 组</span>
+      </div>
+      <div id="similarList" class="similar-list"></div>
+      <div id="similarEmpty" class="empty-card hidden">
+        <p data-i18n="similar_empty">尚未发现相似连拍</p>
+      </div>
+    </div>
+  </section>
 
   <!-- ==================== SCREEN 2: 搜索 (SEARCH OVERLAY) ==================== -->
   <section id="searchOverlay" class="overlay-screen search-overlay hidden" role="dialog" aria-modal="true" aria-label="搜索">
@@ -164,15 +183,17 @@
   <!-- Morphing pill transition element (Search -> Triage/Detail) -->
   <div id="morphPill" class="morph-pill hidden" aria-hidden="true"></div>
 
-  <!-- ==================== SCREEN 3: 筛选 (SWIPE TRIAGE VIEW) ==================== -->
-  <section id="triageOverlay" class="overlay-screen triage-overlay hidden" role="dialog" aria-modal="true" aria-label="筛选">
+  <!-- ==================== SCREEN 3: 筛选 (SEARCH RESULTS & SAFE TRIAGE VIEW) ==================== -->
+  <section id="triageOverlay" class="overlay-screen triage-overlay hidden" role="dialog" aria-modal="true" aria-label="搜索结果">
     <div class="triage-top">
       <button id="triageBackBtn" class="glass-circle-btn" type="button" aria-label="返回">
         <img class="figma-ico" src="./assets/ico-back.svg" width="26" height="26" alt="" />
       </button>
-      <div id="triageProgressPill" class="glass-chip mono hidden">1 / 1</div>
+      <div class="triage-top-center">
+        <div id="triageProgressPill" class="glass-chip mono hidden">1 / 1</div>
+        <button id="triageUndoBtn" class="glass-chip sm hidden" type="button" data-i18n="undo">撤销</button>
+      </div>
       <div class="triage-top-actions">
-        <button id="triageUndoBtn" class="glass-chip hidden" type="button" data-i18n="undo">撤销</button>
         <button id="triageModeBtn" class="glass-chip" type="button">快速整理</button>
         <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button" data-i18n="photo_set">照片集</button>
       </div>
@@ -182,6 +203,11 @@
       <p id="searchResultsCount" class="search-results-count mono"></p>
       <div id="searchResultsGrid" class="search-results-grid" role="list" aria-label="搜索结果"></div>
       <button id="searchResultsMore" class="glass-chip more-photos hidden" type="button">加载更多</button>
+    </div>
+
+    <div id="triageIndexingNotice" class="indexing-notice hidden" role="status" aria-live="polite">
+      <span id="triageIndexingText"></span>
+      <button id="triageRefreshBtn" class="glass-chip sm" type="button" data-i18n="refresh">刷新</button>
     </div>
 
     <div id="triageDeck" class="triage-deck">
@@ -197,16 +223,19 @@
         <img id="triageBackImg" src="" alt="" />
       </div>
 
-      <div id="triageCardFront" class="triage-card triage-card-front hidden" role="button" tabindex="0" aria-label="左滑标为废片，右滑保留，长按查看大图">
+      <div id="triageCardFront" class="triage-card triage-card-front hidden" role="button" tabindex="0" aria-label="左滑标为待清理（不删原图），右滑收藏保留，点按或长按查看照片详情">
         <img id="triageFrontImg" src="" alt="" />
-        <div id="swipeHintLeft" class="swipe-hint-pill hint-left">← 标为废片</div>
-        <div id="swipeHintRight" class="swipe-hint-pill hint-right">保留 →</div>
+        <div id="swipeHintLeft" class="swipe-hint-pill hint-left">左滑标为待清理（不删原图）</div>
+        <div id="swipeHintRight" class="swipe-hint-pill hint-right">右滑收藏保留</div>
       </div>
     </div>
 
+    <p id="triageGestureHint" class="triage-gesture-hint" data-i18n="triage_gesture_hint">左滑标为待清理（原图保留） · 右滑收藏 · 点按/长按看详情</p>
+
     <div class="triage-bottom-bar">
-      <button id="triageDeleteBtn" class="figma-circle-btn" type="button" aria-label="标为废片">
-        <img class="figma-btn-img" src="./assets/btn-delete.svg" width="49" height="48" alt="" />
+      <button id="triageDeleteBtn" class="triage-action-btn" type="button" aria-label="标为待清理（不删原图）">
+        <img class="figma-btn-img" src="./assets/btn-delete.svg" width="44" height="44" alt="" />
+        <span class="action-btn-label" data-i18n="flag_cleanup">待清理</span>
       </button>
 
       <button id="triageSearchPill" class="search-interactive-pill" type="button" aria-label="修改搜索条件">
@@ -214,8 +243,9 @@
         <span id="triageAvatars" class="inline-avatar-stack"></span>
       </button>
 
-      <button id="triageSelectBtn" class="figma-circle-btn" type="button" aria-label="保留">
-        <img class="figma-btn-img" src="./assets/btn-check.svg" width="49" height="48" alt="" />
+      <button id="triageSelectBtn" class="triage-action-btn" type="button" aria-label="收藏保留">
+        <img class="figma-btn-img" src="./assets/btn-check.svg" width="44" height="44" alt="" />
+        <span class="action-btn-label" data-i18n="keep_fav">收藏</span>
       </button>
     </div>
   </section>
@@ -232,8 +262,9 @@
         <span id="viewerTimeText" class="loc-time mono"></span>
       </div>
 
-      <button id="viewerArchiveBtn" class="glass-circle-btn" type="button" aria-label="加入合集">
-        <img class="figma-ico" src="./assets/ico-archive.svg" width="26" height="26" alt="" />
+      <button id="viewerArchiveBtn" class="glass-pill-btn" type="button" aria-label="加入合集">
+        <img class="figma-ico" src="./assets/ico-archive.svg" width="20" height="20" alt="" />
+        <span id="viewerArchiveLabel" class="pill-btn-label" data-i18n="archive_action">加入合集</span>
       </button>
     </header>
 
@@ -246,8 +277,13 @@
     </div>
 
     <footer class="detail-bottom-bar">
-      <button id="viewerShareBtn" class="glass-circle-btn" type="button" aria-label="分享">
-        <img class="figma-ico" src="./assets/ico-arrow-up-right.svg" width="28" height="28" alt="" />
+      <button id="viewerShareBtn" class="glass-pill-btn" type="button" aria-label="分享照片">
+        <svg class="inline-action-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+          <polyline points="16 6 12 2 8 6" />
+          <line x1="12" y1="2" x2="12" y2="15" />
+        </svg>
+        <span class="pill-btn-label" data-i18n="share_action">分享</span>
       </button>
 
       <button id="viewerSearchPill" class="search-interactive-pill" type="button" aria-label="搜索关键词">
@@ -255,8 +291,9 @@
         <span id="viewerAvatars" class="inline-avatar-stack"></span>
       </button>
 
-      <button id="viewerInfoBtn" class="glass-circle-btn" type="button" aria-label="详细详情">
-        <img class="figma-ico" src="./assets/ico-info.svg" width="26" height="26" alt="" />
+      <button id="viewerInfoBtn" class="glass-pill-btn" type="button" aria-label="查看照片信息">
+        <img class="figma-ico" src="./assets/ico-info.svg" width="20" height="20" alt="" />
+        <span class="pill-btn-label" data-i18n="detail_sheet_title">详情</span>
       </button>
     </footer>
 
@@ -473,7 +510,10 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toastText"></span><button id="toastActionBtn" class="toast-action hidden" type="button"></button></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <span id="toastText" class="toast-text"></span>
+    <button id="toastActionBtn" class="toast-action-btn hidden" type="button"></button>
+  </div>
 
   <script src="./mobile.js"></script>
 </body>

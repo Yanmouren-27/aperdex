@@ -351,15 +351,20 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     ):
         assert f'id="{anchor_id}"' in html, f"Missing Figma UI anchor: {anchor_id}"
 
-    # Swipe sorting never "deletes": left = mark as rejected (undoable), right = keep
     assert "Swipe left to delete" not in html
-    assert "Swipe right to select" not in html
-    assert "标为废片" in html
+    assert 'id="triageUndoBtn"' in html
+    assert 'id="triageIndexingNotice"' in html
+    assert 'id="peopleAllGrid"' in html
+    assert 'class="overlay-screen cleanup-overlay hidden"' in html
     assert "ZOOM_LEVELS = [2, 3, 5, 20]" in js
     assert "extractQueryPill" in js
     assert "submitSearchWithMorph" in js
     assert "archiveCurrentPhotoSet" not in js
     assert "openCollectionPicker" in js
+    assert "syncLayerAccessibility" in js
+    assert "undoLastTriageAction" in js
+    assert "THEME_STORAGE_KEY" in js and "LANG_STORAGE_KEY" in js
+    assert "openCleanupOverlay" in js and "closeCleanupOverlay" in js
 
     # Android WebView guards: prevent vertical chip wrap and dark-sheet nested blur contrast bugs
     assert "white-space: nowrap;" in css
@@ -374,6 +379,27 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
     assert "open_deferred(" in shell
     assert "aperdex://models-ready" in shell
+
+
+def test_android_gallery_exif_svg_filter_and_ci_gradle_cache() -> None:
+    plugin = (
+        MOBILE_DIR / "src-tauri" / "android" / "GalleryPlugin.kt"
+    ).read_text(encoding="utf-8")
+    assert "android.media.ExifInterface" in plugin
+    assert "fun readExif(" in plugin
+    assert "image/svg+xml" in plugin
+    assert "total_count" in plugin
+
+    android_bridge = (
+        MOBILE_DIR / "src-tauri" / "src" / "android_gallery.rs"
+    ).read_text(encoding="utf-8")
+    assert "fn read_asset_metadata(" in android_bridge
+    assert '"readExif"' in android_bridge
+
+    workflow = (
+        REPO_ROOT / ".github" / "workflows" / "build-mobile.yml"
+    ).read_text(encoding="utf-8")
+    assert "gradle/actions/setup-gradle@v4" in workflow
 
 
 def test_mobile_ui_beta9_data_safety_contracts() -> None:
@@ -403,7 +429,6 @@ def test_mobile_ui_beta9_data_safety_contracts() -> None:
     # Removal is remembered across rescans and can be undone in settings
     assert "restore_deleted_photos" in js and "set_face_recognition" in js
     assert "get_photos_by_ids" in js
-    assert "undoTriageSwipe" in js
     # Pre-download NPU preference message (AGENTS TODO #1)
     assert "下载语义或人物模型包后生效" in js
 

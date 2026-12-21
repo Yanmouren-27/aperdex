@@ -1,11 +1,27 @@
 (() => {
   const isTauri = Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
   const ARCHIVES_STORAGE_KEY = "aperdex.mobile.archives.v1";
+  const THEME_STORAGE_KEY = "aperdex.mobile.theme.v1";
+  const LANG_STORAGE_KEY = "aperdex.mobile.lang.v1";
   const ZOOM_LEVELS = [2, 3, 5, 20];
 
+  function loadStoredPref(key, allowed, fallback) {
+    try {
+      const val = localStorage.getItem(key);
+      if (val && allowed.includes(val)) return val;
+    } catch (_) {}
+    return fallback;
+  }
+
+  function saveStoredPref(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (_) {}
+  }
+
   const state = {
-    lang: "zh",
-    theme: "light",
+    lang: loadStoredPref(LANG_STORAGE_KEY, ["zh", "en"], "zh"),
+    theme: loadStoredPref(THEME_STORAGE_KEY, ["light", "dark"], "light"),
     activeTab: "tabPhotos",
     zoomLevel: 2,
     initialBottomScrolled: false,
@@ -31,6 +47,7 @@
     photoLoadError: "",
     totalInScope: 0,
     people: [],
+    peopleVisibleLimit: 60,
     similarGroups: [],
     timeline: [],
     status: null,
@@ -39,16 +56,23 @@
     pendingRescanAfterCurrent: false,
     archives: loadStoredArchives(),
 
+    // Cleanup full-screen overlay state
+    cleanupOpen: false,
+
     // Screen 2 Search state
     searchOpen: false,
     searchSelectedPeople: [],
     searchSubmitting: false,
+    searchReturnContext: null,
 
     // Screen 3 Triage state
     triageOpen: false,
+    triageSuspended: false,
+    triageOpenedFromSearch: false,
     triagePhotos: [],
     triageIndex: 0,
     triageSelectedIds: [],
+    triageHistory: [],
     triageQueryRaw: "",
     triageKeyword: "",
     triagePeople: [],
@@ -56,7 +80,6 @@
     triageAnimating: false,
     // Search results open as a grid; card triage is an opt-in "快速整理" mode.
     triageMode: "grid",
-    triageHistory: [],
     searchParams: null,
     searchHasMore: false,
     searchTotal: 0,
@@ -70,6 +93,7 @@
 
     // Screen 4 Detail Viewer state
     viewerOpen: false,
+    viewerSuspended: false,
     viewerPhotosList: [],
     viewerIndex: -1,
     viewerKeyword: "",
@@ -89,13 +113,26 @@
     zh: {
       recent_title: "最近",
       people_title: "人物",
+      people_all_title: "全部人物",
       people_empty_hint: "暂未识别到人物分组",
+      people_gesture_hint: "点按人物查看照片 · 长按可重命名",
       organize_title: "整理",
       search_title: "搜索",
       detail_sheet_title: "详情",
       cleanup_title: "清理",
       collapse: "收起",
       pause: "暂停",
+      resume: "继续",
+      undo: "撤销",
+      refresh: "刷新",
+      flag_cleanup: "待清理",
+      keep_fav: "收藏",
+      archive_action: "加入合集",
+      archived_action: "已在合集",
+      share_action: "分享",
+      triage_gesture_hint: "左滑标为待清理（原图保留） · 右滑收藏 · 点按/长按看详情",
+      swipe_hint_left: "左滑标为待清理（不删原图）",
+      swipe_hint_right: "右滑收藏保留",
       scan_local_gallery: "扫描本机相册",
       clear_filters: "清除筛选",
       reclaim_label: "已标记的废片",
@@ -157,18 +194,31 @@
     en: {
       recent_title: "Recent",
       people_title: "People",
+      people_all_title: "All People",
       people_empty_hint: "No people grouped yet",
+      people_gesture_hint: "Tap a person to view photos · Hold to rename",
       organize_title: "Organize",
       search_title: "Search",
-      detail_sheet_title: "Details",
+      detail_sheet_title: "Info",
       cleanup_title: "Cleanup",
       collapse: "Close",
       pause: "Pause",
+      resume: "Resume",
+      undo: "Undo",
+      refresh: "Refresh",
+      flag_cleanup: "Flag",
+      keep_fav: "Keep",
+      archive_action: "Add to",
+      archived_action: "In collection",
+      share_action: "Share",
+      triage_gesture_hint: "Swipe left: flag for cleanup (keeps original) · Right: keep · Tap/hold: detail",
+      swipe_hint_left: "Swipe left to flag (keeps original)",
+      swipe_hint_right: "Swipe right to keep",
       scan_local_gallery: "Scan local gallery",
       clear_filters: "Clear filters",
-      reclaim_label: "Rejected photos",
+      reclaim_label: "Flagged photos",
       cleanup_note: "Only index entries are removed. Originals stay in your gallery and will not be re-added by later scans.",
-      purge_rejected: "Remove rejected photos from index",
+      purge_rejected: "Remove flagged photos from index",
       similar_empty: "No similar bursts found yet",
       photo_set: "Photo set",
       done: "Done",
@@ -223,6 +273,13 @@
       create_collection: "Create",
     },
   };
+
+  function applyThemeVisual() {
+    document.documentElement.setAttribute("data-theme", state.theme);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) themeMeta.setAttribute("content", state.theme === "dark" ? "#0f0f11" : "#f5f5f5");
+  }
+  applyThemeVisual();
 
   function loadStoredArchives() {
     try {
@@ -358,27 +415,189 @@
   }
 
   let toastTimer = null;
-  // `action` = { label, onClick } renders an inline button (e.g. 撤销).
-  function showToast(msg, action = null) {
+  function hideToast() {
+    const el = document.getElementById("toast");
+    const actionBtn = document.getElementById("toastActionBtn");
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    if (el) {
+      el.classList.add("hidden");
+      el.classList.remove("has-action");
+    }
+    if (actionBtn) {
+      actionBtn.classList.add("hidden");
+      actionBtn.onclick = null;
+    }
+  }
+
+  function showToast(msg, opts = null) {
     const el = document.getElementById("toast");
     if (!el) return;
     const textEl = document.getElementById("toastText");
     const actionBtn = document.getElementById("toastActionBtn");
-    if (textEl) textEl.textContent = msg;
-    else el.textContent = msg;
-    if (actionBtn) {
-      actionBtn.classList.toggle("hidden", !action);
-      actionBtn.textContent = action ? action.label : "";
-      actionBtn.onclick = action
-        ? () => {
-            el.classList.add("hidden");
-            action.onClick();
-          }
-        : null;
+    if (textEl) {
+      textEl.textContent = msg;
+    } else {
+      el.textContent = msg;
     }
+    const hasAction = Boolean(opts && opts.actionLabel && typeof opts.onAction === "function" && actionBtn);
+    if (actionBtn) {
+      if (hasAction) {
+        actionBtn.textContent = opts.actionLabel;
+        actionBtn.classList.remove("hidden");
+        actionBtn.onclick = () => {
+          hideToast();
+          opts.onAction();
+        };
+      } else {
+        actionBtn.classList.add("hidden");
+        actionBtn.onclick = null;
+      }
+    }
+    el.classList.toggle("has-action", hasAction);
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), action ? 4200 : 2200);
+    const duration = (opts && Number(opts.duration)) || (hasAction ? 4200 : 2400);
+    toastTimer = setTimeout(hideToast, duration);
+  }
+
+  function pluralPhotos(n) {
+    const num = Math.max(0, Number(n) || 0);
+    if (state.lang === "zh") return `${num} 张`;
+    return num === 1 ? "1 photo" : `${num} photos`;
+  }
+
+  function pluralGroups(n) {
+    const num = Math.max(0, Number(n) || 0);
+    if (state.lang === "zh") return `${num} 组`;
+    return num === 1 ? "1 group" : `${num} groups`;
+  }
+
+  function pluralPeople(n) {
+    const num = Math.max(0, Number(n) || 0);
+    if (state.lang === "zh") return `${num} 位`;
+    return num === 1 ? "1 person" : `${num} people`;
+  }
+
+  function formatPersonName(person) {
+    if (!person) return "";
+    const custom = String(person.name || "").trim();
+    if (custom) return custom;
+    const raw = String(person.display_name || "").trim();
+    if (state.lang === "en") {
+      const m = raw.match(/^人物\s*(\d+)$/);
+      if (m) return `Person ${m[1]}`;
+      if (!raw) return `Person ${person.id}`;
+      return raw;
+    }
+    return raw || `人物 ${person.id}`;
+  }
+
+  function formatArchLabel(raw) {
+    const text = String(raw || "").trim();
+    if (!text || state.lang === "zh") return text;
+    return text.replace(/(\d+)\s*核/g, "$1 cores").replace(/多核/g, "Multi-core");
+  }
+
+  function formatEta(secs) {
+    const n = Number(secs);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    const s = Math.max(1, Math.round(n));
+    if (s < 60) {
+      return state.lang === "zh" ? `约剩 ${s} 秒` : `~${s}s left`;
+    }
+    if (s < 3600) {
+      const m = Math.ceil(s / 60);
+      return state.lang === "zh" ? `约剩 ${m} 分钟` : `~${m}m left`;
+    }
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    if (state.lang === "zh") {
+      return m > 0 ? `约剩 ${h} 小时 ${m} 分` : `约剩 ${h} 小时`;
+    }
+    return m > 0 ? `~${h}h ${m}m left` : `~${h}h left`;
+  }
+
+  function setLayerInert(el, shouldHide) {
+    if (!el) return;
+    if (shouldHide) {
+      el.setAttribute("aria-hidden", "true");
+      el.inert = true;
+    } else {
+      el.removeAttribute("aria-hidden");
+      el.inert = false;
+    }
+  }
+
+  function syncLayerAccessibility(focusTarget = null) {
+    const app = document.getElementById("app");
+    const confirmM = document.getElementById("confirmModal");
+    const collection = document.getElementById("collectionModal");
+    const clearFace = document.getElementById("clearFaceModal");
+    const remove = document.getElementById("removeModal");
+    const rename = document.getElementById("renameModal");
+    const settings = document.getElementById("settingsBackdrop");
+    const viewer = document.getElementById("viewerModal");
+    const viewerInfo = document.getElementById("viewerInfoBackdrop");
+    const triage = document.getElementById("triageOverlay");
+    const search = document.getElementById("searchOverlay");
+    const cleanup = document.getElementById("cleanupDrawer");
+
+    const overlays = [confirmM, collection, clearFace, remove, rename, settings, viewer, triage, search, cleanup].filter(Boolean);
+    const topOverlay = overlays.find((el) => !el.classList.contains("hidden")) || null;
+
+    setLayerInert(app, Boolean(topOverlay));
+    overlays.forEach((el) => {
+      setLayerInert(el, el !== topOverlay);
+    });
+
+    // Isolate inactive root tabs inside #app so TalkBack/screen readers only inspect the active tab
+    document.querySelectorAll("#app > .tab-panel").forEach((panel) => {
+      const inactive = Boolean(topOverlay) || panel.id !== state.activeTab;
+      setLayerInert(panel, inactive);
+    });
+
+    // Isolate Viewer main chrome when the Detail Info bottom sheet is open on top of it
+    let activeScope = topOverlay || document.getElementById(state.activeTab) || app;
+    if (viewer && viewerInfo) {
+      const infoOpen = topOverlay === viewer && !viewerInfo.classList.contains("hidden");
+      Array.from(viewer.children).forEach((child) => {
+        if (child === viewerInfo) {
+          setLayerInert(child, !infoOpen);
+        } else {
+          setLayerInert(child, topOverlay !== viewer || infoOpen);
+        }
+      });
+      if (infoOpen) activeScope = viewerInfo;
+    }
+
+    const activeEl = document.activeElement;
+    const focusStranded = Boolean(
+      activeEl &&
+        activeEl !== document.body &&
+        activeEl.closest &&
+        activeEl.closest("[inert], [aria-hidden='true'], .hidden")
+    );
+
+    let nextFocus = focusTarget;
+    if (
+      nextFocus &&
+      (nextFocus.closest?.("[inert], [aria-hidden='true'], .hidden") || nextFocus.disabled)
+    ) {
+      nextFocus = null;
+    }
+    if (!nextFocus && focusStranded && activeScope) {
+      nextFocus = activeScope.querySelector(
+        "button:not([disabled]):not(.hidden), input:not([disabled]):not(.hidden), [tabindex='0']:not(.hidden)"
+      );
+    }
+    if (nextFocus && typeof nextFocus.focus === "function") {
+      try {
+        nextFocus.focus({ preventScroll: true });
+      } catch (_) {
+        nextFocus.focus();
+      }
+    }
   }
 
   // Promise-based confirmation for every destructive action (D-07).
@@ -393,7 +612,7 @@
     okBtn.textContent = ok || (state.lang === "zh" ? "确定" : "OK");
     okBtn.classList.toggle("danger-fill", Boolean(danger));
     modal.classList.remove("hidden");
-    document.getElementById("confirmCancelBtn").focus();
+    syncLayerAccessibility(document.getElementById("confirmCancelBtn"));
     return new Promise((resolve) => {
       confirmResolver = resolve;
     });
@@ -401,6 +620,7 @@
 
   function closeConfirmDialog(result) {
     document.getElementById("confirmModal").classList.add("hidden");
+    syncLayerAccessibility();
     const resolve = confirmResolver;
     confirmResolver = null;
     if (resolve) resolve(Boolean(result));
@@ -449,7 +669,7 @@
   }
 
   // Figma Annotations 7 & 8:
-  // Extract crisp semantic keywords (not full sentence), strip person names from text
+  // Extract crisp search keywords (not full sentence), strip person names from text
   // and move both user-selected & query-extracted people into the circular avatar stack.
   function extractQueryPill(rawQuery, selectedPeople) {
     let working = String(rawQuery || "").trim();
@@ -461,7 +681,7 @@
     const candidateNames = [];
     (state.people || []).forEach((person) => {
       const seen = new Set();
-      [person.name, person.display_name].forEach((n) => {
+      [person.name, person.display_name, formatPersonName(person)].forEach((n) => {
         const trimmed = String(n || "").trim();
         if (trimmed.length >= 2 && !seen.has(trimmed.toLowerCase())) {
           seen.add(trimmed.toLowerCase());
@@ -512,16 +732,17 @@
     container.innerHTML = "";
     container.classList.toggle("hidden", list.length === 0);
     list.forEach((person) => {
+      const label = formatPersonName(person);
       const dot = document.createElement("span");
       dot.className = "inline-avatar-dot";
-      dot.title = person.display_name || person.name || "";
+      dot.title = label;
       if (person.cover_face_id != null || person.cover_photo_id != null) {
         const img = document.createElement("img");
-        img.alt = person.display_name || "";
+        img.alt = label;
         setPersonAvatarImg(img, person);
         dot.appendChild(img);
       } else {
-        dot.textContent = String(person.display_name || person.name || "人").slice(0, 1);
+        dot.textContent = String(label || (state.lang === "zh" ? "人" : "P")).slice(0, 1);
       }
       container.appendChild(dot);
     });
@@ -1292,7 +1513,9 @@
     // Annotation 3 + Prototype Link 2: Click 推荐归档集 -> NAVIGATE_TO Screen 4 详情 (with photo set)
     buildRecommendedCollections().forEach((item) => {
       const card = createArchiveUnitCard(item, async () => {
-        closeSearchOverlay();
+        if (state.viewerSuspended) closeViewer();
+        if (state.triageSuspended) closeTriageOverlay({ returnToSearch: false });
+        closeSearchOverlay({ clearReturnContext: true });
         let list = [];
         try {
           list = await resolveArchivePhotos(item);
@@ -1320,22 +1543,23 @@
     const peopleToShow = state.people.slice(0, 8);
     if (peopleToShow.length > 0) {
       peopleToShow.forEach((person) => {
+        const label = formatPersonName(person);
         const selected = state.searchSelectedPeople.some((sp) => sp.id === person.id);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `rec-person-btn${selected ? " selected" : ""}`;
-        btn.setAttribute("aria-label", person.display_name || `人物 ${person.id}`);
+        btn.setAttribute("aria-label", label);
         btn.setAttribute("aria-pressed", selected ? "true" : "false");
 
         if (person.cover_face_id != null || person.cover_photo_id != null) {
           const img = document.createElement("img");
-          img.alt = person.display_name || "";
+          img.alt = label;
           setPersonAvatarImg(img, person);
           btn.appendChild(img);
         } else {
           const fb = document.createElement("span");
           fb.className = "rec-person-fallback";
-          fb.textContent = String(person.display_name || "人").slice(0, 2);
+          fb.textContent = String(label || (state.lang === "zh" ? "人" : "P")).slice(0, 2);
           btn.appendChild(fb);
         }
         if (selected) {
@@ -1380,7 +1604,8 @@
     clearBtn.classList.toggle("hidden", !hasQuery && !hasPeople);
   }
 
-  function openSearchOverlay(prefill = null) {
+  function openSearchOverlay(prefill = null, opts = null) {
+    state.searchReturnContext = (opts && opts.returnTo) || null;
     state.searchOpen = true;
     const input = document.getElementById("searchInput");
     if (prefill) {
@@ -1394,18 +1619,45 @@
     renderSearchRecommend();
     document.getElementById("searchOverlay").classList.remove("hidden");
     syncBottomNavVisibility();
+    syncLayerAccessibility(input);
     requestAnimationFrame(() => input.focus());
   }
 
-  function closeSearchOverlay() {
+  function closeSearchOverlay(opts = null) {
+    const clearReturn = Boolean(opts && opts.clearReturnContext);
+    const returnTo = clearReturn ? null : state.searchReturnContext;
+    state.searchReturnContext = null;
     state.searchOpen = false;
     document.getElementById("searchInput").blur();
+    document.getElementById("searchOverlay").style.height = "";
     document.getElementById("searchOverlay").classList.add("hidden");
+
+    if (returnTo === "viewer" && state.viewerSuspended) {
+      state.viewerSuspended = false;
+      document.getElementById("viewerModal").classList.remove("hidden");
+      syncBottomNavVisibility();
+      syncLayerAccessibility(document.getElementById("viewerSearchPill"));
+      return;
+    }
+    if (returnTo === "triage" && state.triageSuspended) {
+      state.triageSuspended = false;
+      document.getElementById("triageOverlay").classList.remove("hidden");
+      syncBottomNavVisibility();
+      syncLayerAccessibility(document.getElementById("triageSearchPill"));
+      return;
+    }
+
     syncBottomNavVisibility();
+    syncLayerAccessibility();
   }
 
   function syncBottomNavVisibility() {
-    const hide = state.searchOpen || state.triageOpen || state.viewerOpen || state.settingsOpen;
+    const hide =
+      state.cleanupOpen ||
+      state.searchOpen ||
+      state.triageOpen ||
+      state.viewerOpen ||
+      state.settingsOpen;
     document.getElementById("bottomNav").classList.toggle("hidden", hide);
     const rail = document.getElementById("timelineRail");
     if (rail && hide) {
@@ -1418,6 +1670,49 @@
 
   let morphTimer = null;
   let triageSwipeTimer = null;
+
+  async function executeTriageQuery(rawQuery, selectedPeople) {
+    const extracted = extractQueryPill(rawQuery, selectedPeople);
+    let matched = [];
+    const personIds = extracted.people.map((p) => p.id);
+    const primaryPersonId = personIds.length === 1 ? personIds[0] : null;
+    state.searchParams = { q: extracted.searchQuery, person_id: primaryPersonId, person_ids: personIds };
+    state.searchHasMore = false;
+    state.searchTotal = 0;
+    try {
+      const res = await queryPhotosBackend(state.searchParams, 0, 120);
+      matched = res.results || [];
+      state.searchHasMore = Boolean(res.has_more && matched.length);
+      state.searchTotal = res.total_in_scope == null ? matched.length : res.total_in_scope;
+    } catch (err) {
+      // Never silently swap in a different data source (e.g. filename match).
+      showToast(state.lang === "zh" ? `搜索失败：${errorText(err)}` : `Search failed: ${errorText(err)}`);
+      matched = [];
+    }
+    return { extracted, matched };
+  }
+
+  async function refreshActiveTriageQuery() {
+    if (!state.triageOpen || state.searchSubmitting) return;
+    const currentId = state.triagePhotos[state.triageIndex]?.id ?? null;
+    const { matched } = await executeTriageQuery(
+      state.triageQueryRaw || state.triageKeyword,
+      state.triagePeople
+    );
+    state.triagePhotos = matched;
+    if (currentId != null) {
+      const keptIdx = matched.findIndex((p) => p.id === currentId);
+      state.triageIndex = keptIdx >= 0 ? keptIdx : Math.min(state.triageIndex, Math.max(0, matched.length - 1));
+    } else {
+      state.triageIndex = 0;
+    }
+    setTriageMode(state.triageMode);
+    showToast(
+      state.lang === "zh"
+        ? `已刷新结果（共 ${matched.length} 张）`
+        : `Refreshed (${pluralPhotos(matched.length)})`
+    );
+  }
 
   // Figma Annotation 5: Search Enter -> smooth slide-down morph into bottom "搜索交互组件"
   async function submitSearchWithMorph() {
@@ -1435,13 +1730,26 @@
     state.triageAnimating = false;
 
     try {
-      const extracted = extractQueryPill(rawQuery, state.searchSelectedPeople);
+      // If Search was opened from a suspended Detail viewer, drop that previous viewer before loading new results
+      if (state.viewerSuspended) {
+        state.viewerSuspended = false;
+        state.viewerOpen = false;
+        state.viewerInfoOpen = false;
+        state.viewerPhotosList = [];
+        state.viewerIndex = -1;
+        document.getElementById("viewerModal").classList.add("hidden");
+        document.getElementById("viewerInfoBackdrop").classList.add("hidden");
+      }
+      state.searchReturnContext = null;
+
       const fromRect = document.getElementById("searchInputWrap").getBoundingClientRect();
       const hadSoftKeyboard = Boolean(
         window.visualViewport && window.innerHeight - window.visualViewport.height > 120
       );
       // Start dismissing soft keyboard early while the query runs in parallel
       input.blur();
+
+      const { extracted, matched } = await executeTriageQuery(rawQuery, state.searchSelectedPeople);
 
       // Prepare Screen 3 underneath so we know the exact destination rect
       const triageEl = document.getElementById("triageOverlay");
@@ -1451,10 +1759,10 @@
       state.triageIndex = 0;
       state.triageSelectedIds = [];
       state.triageHistory = [];
-      state.triagePhotos = [];
+      state.triagePhotos = matched;
+      state.triageSuspended = false;
+      state.triageOpenedFromSearch = true;
       state.triageMode = "grid";
-      state.searchHasMore = false;
-      state.searchTotal = 0;
 
       syncInteractivePill(
         document.getElementById("triageKeywordText"),
@@ -1462,31 +1770,6 @@
         extracted.keyword,
         extracted.people
       );
-
-      // Fetch matching photos (if offline/static preview, filter local state.photos gracefully)
-      let matched = [];
-      const personIds = extracted.people.map((p) => p.id);
-      const primaryPersonId = personIds.length === 1 ? personIds[0] : null;
-      state.searchParams = { q: extracted.searchQuery, person_id: primaryPersonId, person_ids: personIds };
-      try {
-        const res = await queryPhotosBackend(state.searchParams, 0, 120);
-        matched = res.results || [];
-        state.searchHasMore = Boolean(res.has_more && matched.length);
-        state.searchTotal = res.total_in_scope == null ? matched.length : res.total_in_scope;
-      } catch (err) {
-        if (extracted.people.length > 0) {
-          showToast(errorText(err));
-          matched = [];
-        } else {
-          // Fallback local substring match when backend is unavailable
-          const kw = (extracted.searchQuery || "").toLowerCase();
-          matched = state.photos.filter((p) => {
-            const hay = `${p.filename || ""} ${p.album_name || ""} ${p.taken_at || ""}`.toLowerCase();
-            return !kw || hay.includes(kw);
-          });
-        }
-      }
-      state.triagePhotos = matched;
 
       // Wait briefly for Android soft keyboard collapse before measuring full-screen target rect
       if (hadSoftKeyboard && window.visualViewport && window.innerHeight - window.visualViewport.height > 120) {
@@ -1560,6 +1843,11 @@
 
       setTriageMode("grid");
       syncBottomNavVisibility();
+      syncLayerAccessibility(
+        matched.length > 0
+          ? document.getElementById("triageBackBtn")
+          : document.getElementById("triageRetrySearchBtn")
+      );
     } finally {
       state.searchSubmitting = false;
     }
@@ -1651,12 +1939,40 @@
   }
 
   // ==================== SCREEN 3: 筛选 SWIPE TRIAGE ====================
+  // ==================== SCREEN 3: 筛选 SAFE SEARCH RESULTS & TRIAGE ====================
+  function renderTriageIndexingNotice() {
+    const notice = document.getElementById("triageIndexingNotice");
+    const text = document.getElementById("triageIndexingText");
+    if (!notice || !text) return;
+    const p = state.scanProgress;
+    const show = Boolean(state.triageOpen && !state.triageSuspended && p && p.running);
+    notice.classList.toggle("hidden", !show);
+    if (!show) return;
+
+    if (p.phase === "clustering") {
+      text.textContent =
+        state.lang === "zh"
+          ? "正在整理人物分组，搜索结果可能尚未完整"
+          : "Grouping people… results may be incomplete";
+      return;
+    }
+    const total = Math.max(0, Number(p.total_files) || 0);
+    const processed = Math.max(0, Number(p.processed) || 0);
+    const pct = total > 0 ? Math.min(99, Math.round((processed / total) * 100)) : 0;
+    text.textContent =
+      state.lang === "zh"
+        ? `相册正在索引中${total > 0 ? `（${pct}%）` : ""}，结果可能不完整`
+        : `Indexing gallery${total > 0 ? ` (${pct}%)` : ""} — results may be incomplete`;
+  }
+
   function renderTriageStack() {
     const front = document.getElementById("triageCardFront");
     const back = document.getElementById("triageCardBack");
     const empty = document.getElementById("triageEmpty");
     const progress = document.getElementById("triageProgressPill");
+    const undoBtn = document.getElementById("triageUndoBtn");
     const openDetailBtn = document.getElementById("triageOpenDetailBtn");
+    const gestureHint = document.getElementById("triageGestureHint");
     const hintLeft = document.getElementById("swipeHintLeft");
     const hintRight = document.getElementById("swipeHintRight");
 
@@ -1671,23 +1987,28 @@
     back.style.top = "";
     back.style.height = "";
     back.style.opacity = "";
+    hintLeft.textContent = I18N[state.lang].swipe_hint_left;
+    hintRight.textContent = I18N[state.lang].swipe_hint_right;
     hintLeft.classList.remove("is-hot-left");
     hintRight.classList.remove("is-hot-right");
     hintLeft.classList.toggle("is-faded", state.triageHintsDismissed);
     hintRight.classList.toggle("is-faded", state.triageHintsDismissed);
+    syncTriageUndoButton();
+    renderTriageIndexingNotice();
 
     if (!current) {
       front.classList.add("hidden");
       back.classList.add("hidden");
       progress.classList.add("hidden");
+      if (gestureHint) gestureHint.classList.add("hidden");
       openDetailBtn.classList.toggle("hidden", state.triageSelectedIds.length === 0 && list.length === 0);
       empty.classList.remove("hidden");
       if (list.length > 0 && idx >= list.length) {
         document.getElementById("triageEmptyTitle").textContent =
           state.triageSelectedIds.length > 0
             ? (state.lang === "zh"
-                ? `已保留 ${state.triageSelectedIds.length} 张照片`
-                : `Kept ${state.triageSelectedIds.length} photos`)
+                ? `已收藏 ${state.triageSelectedIds.length} 张照片`
+                : `Saved ${pluralPhotos(state.triageSelectedIds.length)}`)
             : (state.lang === "zh" ? "本组照片已全部浏览完" : "All photos reviewed");
         document.getElementById("triageEmptySub").textContent =
           state.lang === "zh"
@@ -1714,6 +2035,7 @@
     front.classList.remove("hidden");
     progress.classList.remove("hidden");
     progress.textContent = `${idx + 1} / ${list.length}`;
+    if (gestureHint) gestureHint.classList.remove("hidden");
     openDetailBtn.classList.remove("hidden");
 
     const fImg = document.getElementById("triageFrontImg");
@@ -1741,6 +2063,17 @@
     state.triageAnimating = true;
     state.triageHintsDismissed = true;
 
+    const historyEntry = {
+      photoId: current.id,
+      index: state.triageIndex,
+      direction,
+      prevRejected: Boolean(current.rejected),
+      prevFavorite: Boolean(current.is_favorite),
+      wasInSelected: state.triageSelectedIds.includes(current.id),
+    };
+    state.triageHistory.push(historyEntry);
+    if (state.triageHistory.length > 50) state.triageHistory.shift();
+
     const front = document.getElementById("triageCardFront");
     const back = document.getElementById("triageCardBack");
     const flyX = direction === "left" ? -480 : 480;
@@ -1754,31 +2087,54 @@
       back.style.opacity = "1";
     }
 
-    const entry = {
-      index: state.triageIndex,
-      id: current.id,
-      direction,
-      prevRejected: Boolean(current.rejected),
-    };
-    state.triageHistory.push(entry);
-    if (direction === "right") {
-      // Right = keep for this session only. Nothing is written, so a swipe
-      // can never silently change favorites.
-      if (!state.triageSelectedIds.includes(current.id)) state.triageSelectedIds.push(current.id);
-    } else {
-      // Left = mark as 废片 (reversible). Photos are only removed later after
-      // an explicit preview + confirm in Organize.
-      writeTriageReject(current, true).catch((err) => {
-        state.triageHistory = state.triageHistory.filter((h) => h !== entry);
-        if (state.triageOpen && state.triageIndex === entry.index + 1) {
-          state.triageIndex = entry.index;
+    const patch = direction === "left" ? { rejected: true } : { favorite: true, rejected: false };
+    if (direction === "right" && !state.triageSelectedIds.includes(current.id)) {
+      state.triageSelectedIds.push(current.id);
+    }
+    if (patch.rejected !== undefined) current.rejected = patch.rejected;
+    if (patch.favorite !== undefined) current.is_favorite = patch.favorite;
+
+    // Persist cull decision safely (never deletes OS original!)
+    bridgeCall("update_cull", "POST", `/api/cull/${current.id}`, {
+      photo_id: current.id,
+      ...patch,
+    })
+      .then(() => {
+        const local = state.photos.find((p) => p.id === current.id);
+        if (local) {
+          if (patch.rejected !== undefined) local.rejected = patch.rejected;
+          if (patch.favorite !== undefined) local.is_favorite = patch.favorite;
+          updateGalleryTile(local);
+        }
+        refreshStatus().catch(() => {});
+      })
+      .catch((err) => {
+        // Write failed: put the card back and drop the history entry.
+        current.rejected = historyEntry.prevRejected;
+        current.is_favorite = historyEntry.prevFavorite;
+        if (direction === "right" && !historyEntry.wasInSelected) {
+          state.triageSelectedIds = state.triageSelectedIds.filter((id) => id !== current.id);
+        }
+        state.triageHistory = state.triageHistory.filter((h) => h !== historyEntry);
+        if (state.triageOpen && state.triageIndex === historyEntry.index + 1) {
+          state.triageIndex = historyEntry.index;
           renderTriageStack();
         }
         syncTriageUndoButton();
         showToast(state.lang === "zh" ? `未能标记，已恢复：${errorText(err)}` : `Could not mark, restored: ${errorText(err)}`);
       });
-    }
     syncTriageUndoButton();
+
+    showToast(
+      direction === "left"
+        ? (state.lang === "zh" ? "已标为待清理（不删原图）" : "Flagged for cleanup (original kept)")
+        : (state.lang === "zh" ? "已收藏保留" : "Saved to Favorites"),
+      {
+        actionLabel: I18N[state.lang].undo,
+        onAction: undoLastTriageAction,
+        duration: 4200,
+      }
+    );
 
     clearTimeout(triageSwipeTimer);
     triageSwipeTimer = setTimeout(() => {
@@ -1790,32 +2146,38 @@
     }, 220);
   }
 
-  async function writeTriageReject(photo, rejected) {
-    await bridgeCall("update_cull", "POST", `/api/cull/${photo.id}`, { photo_id: photo.id, rejected });
-    photo.rejected = rejected;
-    const local = state.photos.find((p) => p.id === photo.id);
-    if (local) {
-      local.rejected = rejected;
-      updateGalleryTile(local);
-    }
-    refreshStatus().catch(() => {});
-  }
-
-  async function undoTriageSwipe() {
-    if (state.triageAnimating) return;
+  async function undoLastTriageAction() {
+    if (state.triageAnimating || !state.triageHistory.length) return;
     const entry = state.triageHistory.pop();
     if (!entry) return;
-    state.triageIndex = entry.index;
-    if (entry.direction === "right") {
-      state.triageSelectedIds = state.triageSelectedIds.filter((id) => id !== entry.id);
-    } else {
-      const photo = state.triagePhotos.find((p) => p.id === entry.id);
-      if (photo) {
-        writeTriageReject(photo, entry.prevRejected).catch((err) => showToast(errorText(err)));
-      }
+
+    state.triageIndex = Math.max(0, Math.min(entry.index, Math.max(0, state.triagePhotos.length - 1)));
+    if (entry.direction === "right" && !entry.wasInSelected) {
+      state.triageSelectedIds = state.triageSelectedIds.filter((id) => id !== entry.photoId);
+    }
+    const target = state.triagePhotos.find((p) => p.id === entry.photoId);
+    if (target) {
+      target.rejected = entry.prevRejected;
+      target.is_favorite = entry.prevFavorite;
+    }
+    const local = state.photos.find((p) => p.id === entry.photoId);
+    if (local) {
+      local.rejected = entry.prevRejected;
+      local.is_favorite = entry.prevFavorite;
     }
     renderTriageStack();
-    syncTriageUndoButton();
+    try {
+      await bridgeCall("update_cull", "POST", `/api/cull/${entry.photoId}`, {
+        photo_id: entry.photoId,
+        rejected: entry.prevRejected,
+        favorite: entry.prevFavorite,
+      });
+      refreshStatus().catch(() => {});
+      renderPhotoGrid();
+      showToast(state.lang === "zh" ? "已撤销上一步操作" : "Undid last action");
+    } catch (err) {
+      showToast(errorText(err));
+    }
   }
 
   function openDetailFromTriage(preferSelectedOnly = false) {
@@ -1833,14 +2195,26 @@
     });
   }
 
-  function closeTriageOverlay() {
+  function closeTriageOverlay(opts = null) {
     clearTimeout(triageSwipeTimer);
     triageSwipeTimer = null;
     state.triageAnimating = false;
+    const returnToSearch = Boolean(opts && opts.returnToSearch && state.triageOpenedFromSearch);
+    const savedQuery = state.triageQueryRaw || state.triageKeyword;
+    const savedPeople = state.triagePeople.slice();
+
     state.triageOpen = false;
+    state.triageSuspended = false;
+    state.triageOpenedFromSearch = false;
     document.getElementById("triageOverlay").classList.add("hidden");
     closeCollectionPicker();
+
+    if (returnToSearch) {
+      openSearchOverlay({ keyword: savedQuery, people: savedPeople }, { returnTo: null });
+      return;
+    }
     syncBottomNavVisibility();
+    syncLayerAccessibility();
   }
 
   function bindTriageCardGestures() {
@@ -1895,7 +2269,7 @@
       hintRight.classList.toggle("is-hot-right", dx > 42);
     });
 
-    const endDrag = () => {
+    const endDrag = (ev) => {
       clearTimeout(longTimer);
       card.classList.remove("is-pressing");
       if (!active) return;
@@ -1910,11 +2284,26 @@
       } else {
         card.classList.remove("dragging");
         card.style.transform = "";
+        if (ev && ev.type === "pointerup" && Math.hypot(dx, dy) < 10) {
+          openDetailFromTriage(false);
+        }
       }
     };
 
     card.addEventListener("pointerup", endDrag);
     card.addEventListener("pointercancel", endDrag);
+    card.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openDetailFromTriage(false);
+      } else if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        commitTriageSwipe("left");
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        commitTriageSwipe("right");
+      }
+    });
     card.addEventListener("contextmenu", (ev) => ev.preventDefault());
   }
 
@@ -1925,6 +2314,7 @@
   function openDetailViewer({ photos, index = 0, keyword = "", people = [], sourceLabel = "", archiveId = null }) {
     if (!photos || !photos.length) return;
     state.viewerOpen = true;
+    state.viewerSuspended = false;
     state.viewerPhotosList = photos.slice();
     state.viewerIndex = Math.max(0, Math.min(index, state.viewerPhotosList.length - 1));
     state.viewerKeyword = keyword || "";
@@ -1939,10 +2329,12 @@
 
     renderDetailFilmstrip();
     renderDetailCurrent(true);
+    syncLayerAccessibility(document.getElementById("viewerCloseBtn"));
   }
 
   function closeViewer() {
     state.viewerOpen = false;
+    state.viewerSuspended = false;
     state.viewerInfoOpen = false;
     document.getElementById("viewerModal").classList.add("hidden");
     document.getElementById("viewerInfoBackdrop").classList.add("hidden");
@@ -1953,6 +2345,7 @@
     state.viewerIndex = -1;
     state.viewerPhotosList = [];
     syncBottomNavVisibility();
+    syncLayerAccessibility();
     if (state.refreshAfterViewer) {
       state.refreshAfterViewer = false;
       refreshPhotos();
@@ -2031,7 +2424,15 @@
 
     // Highlight the collection button when this photo already belongs to one
     const inCollection = state.archives.some((a) => (a.photoIds || []).includes(p.id));
-    document.getElementById("viewerArchiveBtn").classList.toggle("is-archived", inCollection);
+    const archiveBtn = document.getElementById("viewerArchiveBtn");
+    const archiveLabel = document.getElementById("viewerArchiveLabel");
+    archiveBtn.classList.toggle("is-archived", inCollection);
+    if (archiveLabel) {
+      archiveLabel.textContent = inCollection
+        ? (state.lang === "zh" ? "已在合集" : "In collection")
+        : (state.lang === "zh" ? "加入合集" : "Add to");
+    }
+    archiveBtn.setAttribute("aria-label", state.lang === "zh" ? "加入合集" : "Add to collection");
 
     syncFilmstripActiveClass();
     if (scrollStrip) {
@@ -2052,8 +2453,8 @@
     const rejBtn = document.getElementById("viewerRejectBtn");
     rejBtn.classList.toggle("danger", Boolean(p.rejected));
     rejBtn.textContent = p.rejected
-      ? (state.lang === "zh" ? "取消废片" : "Unreject")
-      : (state.lang === "zh" ? "废片" : "Reject");
+      ? (state.lang === "zh" ? "取消待清理" : "Unflag")
+      : (state.lang === "zh" ? "待清理" : "Flag");
 
     const pal = document.getElementById("viewerPalette");
     pal.innerHTML = "";
@@ -2065,7 +2466,8 @@
       btn.setAttribute("aria-label", hex);
       btn.onclick = () => {
         closeViewer();
-        if (state.triageOpen) closeTriageOverlay();
+        if (state.triageOpen) closeTriageOverlay({ returnToSearch: false });
+        if (state.cleanupOpen) closeCleanupOverlay();
         state.filters.color = hex;
         state.photosScrollY = 0;
         renderActiveFilterChip();
@@ -2092,11 +2494,13 @@
     renderCollectionPicker();
     document.getElementById("collectionNameInput").value = "";
     document.getElementById("collectionModal").classList.remove("hidden");
+    syncLayerAccessibility(document.getElementById("collectionNameInput"));
   }
 
   function closeCollectionPicker() {
     state.collectionTargetIds = [];
     document.getElementById("collectionModal").classList.add("hidden");
+    syncLayerAccessibility();
   }
 
   function renderCollectionPicker() {
@@ -2183,11 +2587,13 @@
   function openDetailInfoSheet() {
     state.viewerInfoOpen = true;
     document.getElementById("viewerInfoBackdrop").classList.remove("hidden");
+    syncLayerAccessibility(document.getElementById("viewerInfoCloseBtn"));
   }
 
   function closeDetailInfoSheet() {
     state.viewerInfoOpen = false;
     document.getElementById("viewerInfoBackdrop").classList.add("hidden");
+    syncLayerAccessibility(document.getElementById("viewerInfoBtn"));
   }
 
   async function mutateCurrentPhoto(patch) {
@@ -2215,10 +2621,10 @@
     updateGalleryTile(p);
     if (mainPhoto) updateGalleryTile(mainPhoto);
     refreshStatus().catch(() => {});
-    if (state.activeTab === "tabCleanup") refreshCleanup().catch(() => {});
+    if (state.activeTab === "tabCleanup" || state.cleanupOpen) refreshCleanup().catch(() => {});
   }
 
-  // ==================== SCREEN 5: 人物 ORBITAL RELATIONSHIP CANVAS ====================
+  // ==================== SCREEN 5: 人物 ORBITAL RELATIONSHIP CANVAS + FULL GRID ====================
   // Exact Figma concentric geometry: center 主角 + 3 orbits + 4 corner 孤岛人物
   const ORBIT_SLOTS = [
     { x: 50, y: 50, size: 72, role: "center" },     // 主角
@@ -2242,7 +2648,7 @@
       el.textContent = !canRead()
         ? (state.lang === "zh" ? "本机独立存储" : "Stored on device")
         : count > 0
-          ? (state.lang === "zh" ? `当前已识别 ${count} 位人物` : `${count} people grouped`)
+          ? (state.lang === "zh" ? `当前已识别 ${count} 位人物` : `${pluralPeople(count)} grouped`)
           : (state.lang === "zh" ? "暂无人脸分组" : "No people grouped");
     }
     if (btn) {
@@ -2250,15 +2656,85 @@
     }
   }
 
+  async function openPersonPhotos(person) {
+    if (!person) return;
+    try {
+      const res = await queryPhotosBackend({ person_id: person.id }, 0, 120);
+      const list = res.results || [];
+      if (!list.length) {
+        showToast(state.lang === "zh" ? "该人物暂无照片" : "No photos for this person");
+        return;
+      }
+      openDetailViewer({
+        photos: list,
+        index: 0,
+        keyword: "",
+        people: [person],
+        sourceLabel: formatPersonName(person),
+      });
+    } catch (err) {
+      showToast(errorText(err));
+    }
+  }
+
   function renderPeopleOrbit() {
     const container = document.getElementById("peopleOrbitNodes");
     const emptyNote = document.getElementById("peopleEmpty");
+    const emptyText = document.getElementById("peopleEmptyText");
     const sub = document.getElementById("peopleSubtitle");
+    const gestureHint = document.getElementById("peopleGestureHint");
+    const allSection = document.getElementById("peopleAllSection");
+    const allBadge = document.getElementById("peopleAllBadge");
+    const allGrid = document.getElementById("peopleAllGrid");
+    const allActions = document.getElementById("peopleAllActions");
+    const showMoreBtn = document.getElementById("peopleShowMoreBtn");
+
     container.innerHTML = "";
+    if (allGrid) allGrid.innerHTML = "";
     renderPrivacyFaceCount();
 
     if (!state.people.length) {
-      sub.textContent = "";
+      if (gestureHint) gestureHint.classList.add("hidden");
+      if (allSection) allSection.classList.add("hidden");
+      if (allActions) allActions.classList.add("hidden");
+
+      const prog = state.scanProgress;
+      const facePackInstalled =
+        !nativeGallery ||
+        Boolean(
+          state.status &&
+            (state.status.packs || []).some((pk) => pk.id === "mobile_face" && pk.installed)
+        );
+
+      if (prog && prog.running && prog.phase === "clustering") {
+        sub.textContent = state.lang === "zh" ? "聚类中…" : "Grouping…";
+        if (emptyText) {
+          emptyText.textContent =
+            state.lang === "zh"
+              ? "正在聚类人物分组，请稍候…"
+              : "Grouping detected faces, please wait…";
+        }
+      } else if (prog && prog.running) {
+        sub.textContent = state.lang === "zh" ? "识别中…" : "Scanning…";
+        if (emptyText) {
+          emptyText.textContent =
+            state.lang === "zh"
+              ? "正在扫描相册并识别人脸，完成后将自动生成人物分组…"
+              : "Scanning gallery and detecting faces; people groups will appear when ready…";
+        }
+      } else if (nativeGallery && state.status && !facePackInstalled) {
+        sub.textContent = "";
+        if (emptyText) {
+          emptyText.textContent =
+            state.lang === "zh"
+              ? "在「设置」下载人物识别包后，可自动按人物分组照片"
+              : "Download the People pack in Settings to group photos by person";
+        }
+      } else {
+        sub.textContent = "";
+        if (emptyText) emptyText.textContent = I18N[state.lang].people_empty_hint;
+      }
+
       emptyNote.classList.remove("hidden");
       // Render calm Figma orbital placeholder circles
       ORBIT_SLOTS.forEach((slot) => {
@@ -2275,11 +2751,22 @@
     }
 
     emptyNote.classList.add("hidden");
-    sub.textContent = state.lang === "zh" ? `${state.people.length} 位` : `${state.people.length}`;
+    const sorted = state.people
+      .slice()
+      .sort((a, b) => Number(b.photo_count || 0) - Number(a.photo_count || 0));
 
-    const sorted = state.people.slice().sort((a, b) => Number(b.photo_count || 0) - Number(a.photo_count || 0));
+    sub.textContent =
+      sorted.length > ORBIT_SLOTS.length
+        ? (state.lang === "zh"
+            ? `${pluralPeople(sorted.length)} · 向下看全部`
+            : `${pluralPeople(sorted.length)} · scroll for all`)
+        : pluralPeople(sorted.length);
+
+    if (gestureHint) gestureHint.classList.remove("hidden");
+
     sorted.slice(0, ORBIT_SLOTS.length).forEach((person, idx) => {
       const slot = ORBIT_SLOTS[idx];
+      const label = formatPersonName(person);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "orbit-node";
@@ -2287,61 +2774,127 @@
       btn.style.top = `${slot.y}%`;
       btn.style.width = `${slot.size}px`;
       btn.style.height = `${slot.size}px`;
-      btn.setAttribute("aria-label", person.display_name || `人物 ${person.id}`);
+      btn.setAttribute("aria-label", `${label}, ${pluralPhotos(person.photo_count)}`);
 
       const wrap = document.createElement("span");
       wrap.className = "orbit-node-img-wrap";
       if (person.cover_face_id != null || person.cover_photo_id != null) {
         const img = document.createElement("img");
-        img.alt = person.display_name || "";
+        img.alt = label;
         setPersonAvatarImg(img, person);
         wrap.appendChild(img);
       }
       btn.appendChild(wrap);
 
       if (slot.size >= 46) {
-        const label = document.createElement("span");
-        label.className = "orbit-node-label";
-        label.textContent = person.display_name || `人物 ${person.id}`;
-        btn.appendChild(label);
+        const labelEl = document.createElement("span");
+        labelEl.className = "orbit-node-label";
+        labelEl.textContent = label;
+        btn.appendChild(labelEl);
       }
 
       attachLongPress(btn, {
         onLongPress: () => openRenameModal(person),
-        onTap: async () => {
-          try {
-            const res = await queryPhotosBackend({ person_id: person.id }, 0, 120);
-            const list = res.results || [];
-            if (!list.length) {
-              showToast(state.lang === "zh" ? "该人物暂无照片" : "No photos for this person");
-              return;
-            }
-            openDetailViewer({
-              photos: list,
-              index: 0,
-              keyword: "",
-              people: [person],
-              sourceLabel: person.display_name || "",
-            });
-          } catch (err) {
-            showToast(errorText(err));
-          }
-        },
+        onTap: () => openPersonPhotos(person),
         delay: 420,
       });
 
       container.appendChild(btn);
     });
+
+    // Render complete browsable directory of all detected people below the orbital view
+    if (allSection && allGrid) {
+      allSection.classList.remove("hidden");
+      if (allBadge) allBadge.textContent = pluralPeople(sorted.length);
+      const limit = Math.max(60, Number(state.peopleVisibleLimit) || 60);
+      const visiblePeople = sorted.slice(0, limit);
+      const frag = document.createDocumentFragment();
+      visiblePeople.forEach((person) => {
+        const label = formatPersonName(person);
+        const countStr = pluralPhotos(person.photo_count);
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "person-grid-item";
+        item.setAttribute("role", "listitem");
+        item.setAttribute("aria-label", `${label}, ${countStr}`);
+
+        const avatar = document.createElement("span");
+        avatar.className = "person-grid-avatar";
+        if (person.cover_face_id != null || person.cover_photo_id != null) {
+          const img = document.createElement("img");
+          img.alt = label;
+          img.loading = "lazy";
+          setPersonAvatarImg(img, person);
+          avatar.appendChild(img);
+        } else {
+          const fb = document.createElement("span");
+          fb.className = "person-grid-fallback";
+          fb.textContent = String(label || (state.lang === "zh" ? "人" : "P")).slice(0, 2);
+          avatar.appendChild(fb);
+        }
+        item.appendChild(avatar);
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "person-grid-name";
+        nameEl.textContent = label;
+        item.appendChild(nameEl);
+
+        const countEl = document.createElement("span");
+        countEl.className = "person-grid-count mono";
+        countEl.textContent = countStr;
+        item.appendChild(countEl);
+
+        attachLongPress(item, {
+          onLongPress: () => openRenameModal(person),
+          onTap: () => openPersonPhotos(person),
+          delay: 420,
+        });
+        frag.appendChild(item);
+      });
+      allGrid.appendChild(frag);
+
+      const remaining = sorted.length - visiblePeople.length;
+      if (allActions && showMoreBtn) {
+        if (remaining > 0) {
+          allActions.classList.remove("hidden");
+          showMoreBtn.textContent =
+            state.lang === "zh"
+              ? `展开更多人物（剩余 ${remaining} 位）`
+              : `Show more (${remaining} left)`;
+          showMoreBtn.onclick = () => {
+            state.peopleVisibleLimit = limit + 60;
+            renderPeopleOrbit();
+          };
+        } else {
+          allActions.classList.add("hidden");
+        }
+      }
+    }
   }
 
-  // ==================== SCREEN 6: 整理 (2x2 ARCHIVE UNITS + SETTINGS SHEET) ====================
+  // ==================== SCREEN 6: 整理 (2x2 ARCHIVE UNITS + FULL-SCREEN CLEANUP + SETTINGS) ====================
+  function openCleanupOverlay() {
+    state.cleanupOpen = true;
+    const drawer = document.getElementById("cleanupDrawer");
+    drawer.classList.remove("hidden");
+    const scrollBody = drawer.querySelector(".cleanup-scroll-body");
+    if (scrollBody) scrollBody.scrollTop = 0;
+    syncBottomNavVisibility();
+    syncLayerAccessibility(document.getElementById("closeCleanupDrawerBtn"));
+    refreshCleanup().catch(() => {});
+  }
+
+  function closeCleanupOverlay() {
+    state.cleanupOpen = false;
+    document.getElementById("cleanupDrawer").classList.add("hidden");
+    syncBottomNavVisibility();
+    syncLayerAccessibility();
+  }
+
   function renderOrganizeGrid() {
     const grid = document.getElementById("archiveGrid");
     if (!grid) return;
     grid.innerHTML = "";
-
-    const photoUnit = (n) => (state.lang === "zh" ? `${n} 张` : `${n} photos`);
-    const groupUnit = (n) => (state.lang === "zh" ? `${n} 组` : `${n} groups`);
 
     const cards = [];
     // 1. User-archived collections created from Screen 4 归档 button
@@ -2354,7 +2907,7 @@
         people: arc.people || [],
         photoIds: arc.photoIds || [],
         coverPhotoId: arc.coverPhotoId,
-        countText: photoUnit((arc.photoIds || []).length),
+        countText: pluralPhotos((arc.photoIds || []).length),
       });
     });
 
@@ -2366,7 +2919,7 @@
       title: state.lang === "zh" ? "收藏" : "Favorites",
       keyword: state.lang === "zh" ? "收藏" : "Favorites",
       coverPhotoId: localFav ? localFav.id : null,
-      countText: photoUnit(favTotal),
+      countText: pluralPhotos(favTotal),
     });
 
     const burstCover = state.similarGroups.length && state.similarGroups[0].photos && state.similarGroups[0].photos[0]
@@ -2376,7 +2929,7 @@
       type: "bursts",
       title: state.lang === "zh" ? "相似连拍" : "Similar Bursts",
       coverPhotoId: burstCover,
-      countText: groupUnit(state.similarGroups.length),
+      countText: pluralGroups(state.similarGroups.length),
     });
 
     const rejSummary = (state.status && state.status.rejected_summary) || {};
@@ -2384,18 +2937,15 @@
     const rejIds = rejSummary.photo_ids || [];
     cards.push({
       type: "rejected",
-      title: state.lang === "zh" ? "待清理废片" : "Rejected",
+      title: state.lang === "zh" ? "待清理废片" : "Flagged",
       coverPhotoId: rejIds.length ? rejIds[0] : null,
-      countText: photoUnit(rejCount),
+      countText: pluralPhotos(rejCount),
     });
 
     cards.forEach((item) => {
       const onTap = async () => {
         if (item.type === "bursts" || item.type === "rejected") {
-          const drawer = document.getElementById("cleanupDrawer");
-          drawer.classList.remove("hidden");
-          drawer.scrollIntoView({ behavior: "smooth", block: "start" });
-          refreshCleanup().catch(() => {});
+          openCleanupOverlay();
           return;
         }
         let list = [];
@@ -2442,6 +2992,7 @@
     state.settingsOpen = true;
     document.getElementById("settingsBackdrop").classList.remove("hidden");
     syncBottomNavVisibility();
+    syncLayerAccessibility(document.getElementById("closeSettingsBtn"));
     refreshStatus().catch(() => {});
   }
 
@@ -2449,15 +3000,16 @@
     state.settingsOpen = false;
     document.getElementById("settingsBackdrop").classList.add("hidden");
     syncBottomNavVisibility();
+    syncLayerAccessibility(document.getElementById("openSettingsBtn"));
   }
 
   // ==================== CLEANUP & SAFE INDEX REMOVAL ====================
   function renderCleanupHeader() {
     const st = canRead() ? state.status : null;
     const rejCount = st && st.rejected_summary ? st.rejected_summary.count : 0;
-    document.getElementById("reclaimTotalVal").textContent = state.lang === "zh" ? `${rejCount} 张` : String(rejCount);
+    document.getElementById("reclaimTotalVal").textContent = pluralPhotos(rejCount);
     const purgeBtn = document.getElementById("purgeRejectedBtn");
-    purgeBtn.textContent = state.lang === "zh" ? "从索引移除废片" : "Remove rejected photos from index";
+    purgeBtn.textContent = I18N[state.lang].purge_rejected;
     purgeBtn.disabled = rejCount === 0;
   }
 
@@ -2468,7 +3020,7 @@
     removalIds = ids.slice();
     document.getElementById("removeTitle").textContent = state.lang === "zh"
       ? `从 Aperdex 索引移除 ${ids.length} 张照片？`
-      : `Remove ${ids.length} from the Aperdex index?`;
+      : `Remove ${pluralPhotos(ids.length)} from the Aperdex index?`;
     const preview = document.getElementById("removePreviewGrid");
     if (preview) {
       const shown = ids.slice(0, 60);
@@ -2476,7 +3028,7 @@
         + (ids.length > shown.length ? `<span class="remove-more">+${ids.length - shown.length}</span>` : "");
     }
     document.getElementById("removeModal").classList.remove("hidden");
-    document.getElementById("removeCancelBtn").focus();
+    syncLayerAccessibility(document.getElementById("removeCancelBtn"));
   }
 
   function closeRemoval() {
@@ -2484,6 +3036,7 @@
     const preview = document.getElementById("removePreviewGrid");
     if (preview) preview.innerHTML = "";
     document.getElementById("removeModal").classList.add("hidden");
+    syncLayerAccessibility();
   }
 
   async function removeFromIndex() {
@@ -2497,7 +3050,7 @@
         remove_files: false,
       });
       if (revision !== state.accessRevision) return;
-      showToast(state.lang === "zh" ? `已移除 ${result.deleted} 张，原图仍在系统相册，重新扫描也不会再出现` : `Removed ${result.deleted}. Originals kept; they won't return on rescan.`);
+      showToast(state.lang === "zh" ? `已移除 ${result.deleted} 张，原图仍在系统相册，重新扫描也不会再出现` : `Removed ${pluralPhotos(result.deleted)}. Originals kept; they won't return on rescan.`);
       await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos(), refreshTimeline(), refreshPeople()]);
     } catch (err) {
       showToast(errorText(err));
@@ -2507,13 +3060,12 @@
   function renderSimilarGroups() {
     const list = document.getElementById("similarList");
     const empty = document.getElementById("similarEmpty");
-    document.getElementById("similarCountBadge").textContent =
-      state.lang === "zh" ? `${state.similarGroups.length} 组` : `${state.similarGroups.length} groups`;
+    document.getElementById("similarCountBadge").textContent = pluralGroups(state.similarGroups.length);
     list.innerHTML = "";
 
     if (!state.similarGroups.length) {
       empty.querySelector("p").textContent = canRead()
-        ? (state.lang === "zh" ? "尚未发现相似连拍" : "No similar bursts found yet")
+        ? I18N[state.lang].similar_empty
         : (state.lang === "zh" ? "请先在照片页授权访问相册" : "Grant gallery access on Photos first");
       empty.classList.remove("hidden");
       return;
@@ -2529,7 +3081,9 @@
         state.similarChecked[g.group_key] = new Set(g.photos.filter((p) => p.id !== g.best_photo_id).map((p) => p.id));
       }
       const checked = state.similarChecked[g.group_key];
-      const groupTitle = state.lang === "zh" ? `${g.count} 张相似照片` : `${g.count} similar photos`;
+      const groupTitle = state.lang === "zh"
+        ? `${g.count} 张相似照片`
+        : (Number(g.count) === 1 ? "1 similar photo" : `${g.count} similar photos`);
 
       card.innerHTML = `
         <div class="sim-card-head">
@@ -2659,8 +3213,9 @@
     stopScanPolling();
     state.refreshAfterViewer = false;
     closeViewer();
-    closeTriageOverlay();
-    closeSearchOverlay();
+    closeTriageOverlay({ returnToSearch: false });
+    closeSearchOverlay({ clearReturnContext: true });
+    closeCleanupOverlay();
     closeRemoval();
     closeClearFaceModal();
     closeRenameModal();
@@ -2673,6 +3228,7 @@
     state.status = null;
     state.photos = [];
     state.people = [];
+    state.peopleVisibleLimit = 60;
     state.similarGroups = [];
     state.timeline = [];
     state.scanProgress = null;
@@ -2740,6 +3296,7 @@
     const banner = document.getElementById("scanBanner");
     const statsBox = document.getElementById("settingsScanStats");
     const scanBtn = document.getElementById("settingsScanBtn");
+    const stopBtn = document.getElementById("stopScanBtn");
 
     if (!p || (p.phase === "idle" && !p.running && p.total_files === 0)) {
       banner.classList.add("hidden");
@@ -2753,48 +3310,101 @@
     const total = Math.max(0, Number(p.total_files) || 0);
     const processed = Math.max(0, Number(p.processed) || 0);
     const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : (p.running ? 8 : 100);
+    const eta = p.running && p.phase === "indexing" ? formatEta(p.eta_seconds) : "";
+    const resumablePause = Boolean(!p.running && p.can_resume && ["paused", "stopped"].includes(p.phase));
+    const skippedNote = p.failed > 0
+      ? (state.lang === "zh"
+          ? `已跳过 ${p.failed} 个不支持或无法读取的文件`
+          : `Skipped ${p.failed} unsupported or unreadable ${p.failed === 1 ? "file" : "files"}`)
+      : "";
 
     if (p.running) {
       banner.classList.remove("hidden");
+      if (stopBtn) stopBtn.textContent = I18N[state.lang].pause;
+      if (p.phase === "discovering") {
+        document.getElementById("scanBannerTitle").textContent =
+          state.lang === "zh" ? "正在发现相册照片…" : "Discovering photos…";
+        document.getElementById("scanBannerFile").textContent = p.current_file || "";
+        document.getElementById("scanBannerBar").style.width = "8%";
+      } else if (p.phase === "clustering") {
+        document.getElementById("scanBannerTitle").textContent =
+          state.lang === "zh" ? "正在聚类人物分组…" : "Grouping people…";
+        document.getElementById("scanBannerFile").textContent =
+          state.lang === "zh"
+            ? "照片已索引完成，正在整理人物相册"
+            : "Photos indexed, organizing people groups";
+        document.getElementById("scanBannerBar").style.width = "99%";
+      } else {
+        document.getElementById("scanBannerTitle").textContent =
+          state.lang === "zh"
+            ? `正在整理相册 ${processed} / ${total}（新增 ${p.indexed}）${eta ? ` · ${eta}` : ""}`
+            : `Indexing ${processed} / ${total} (+${p.indexed})${eta ? ` · ${eta}` : ""}`;
+        document.getElementById("scanBannerFile").textContent = p.current_file || skippedNote;
+        document.getElementById("scanBannerBar").style.width = `${Math.max(4, Math.min(99, pct))}%`;
+      }
+      scanBtn.textContent = state.lang === "zh" ? "暂停扫描" : "Pause scan";
+    } else if (resumablePause) {
+      banner.classList.remove("hidden");
+      if (stopBtn) stopBtn.textContent = I18N[state.lang].resume;
       document.getElementById("scanBannerTitle").textContent =
-        p.phase === "discovering"
-          ? (state.lang === "zh" ? "正在发现相册照片…" : "Discovering photos…")
-          : (state.lang === "zh"
-              ? `正在整理相册 ${processed} / ${total}（新增 ${p.indexed}）`
-              : `Indexing ${processed} / ${total} (+${p.indexed})`);
-      document.getElementById("scanBannerFile").textContent = p.current_file || "";
+        state.lang === "zh"
+          ? `扫描已暂停 · ${processed} / ${total}`
+          : `Scan paused · ${processed} / ${total}`;
+      document.getElementById("scanBannerFile").textContent =
+        state.lang === "zh"
+          ? "点击继续将从当前进度续扫，无需重头开始"
+          : "Tap Resume to continue from current progress";
       document.getElementById("scanBannerBar").style.width = `${Math.max(4, pct)}%`;
-      scanBtn.textContent = state.lang === "zh" ? "暂停扫描" : "Pause";
+      scanBtn.textContent = state.lang === "zh" ? "继续扫描" : "Resume scan";
     } else {
       banner.classList.add("hidden");
+      if (stopBtn) stopBtn.textContent = I18N[state.lang].pause;
       scanBtn.textContent = state.lang === "zh" ? "扫描相册" : "Scan gallery";
     }
 
     statsBox.classList.remove("hidden");
     const phaseLabel =
       state.lang === "zh"
-        ? ({ paused: "已暂停", stopped: "已停止", failed: "扫描失败" }[p.phase] || "扫描完成")
-        : ({ paused: "Paused", stopped: "Stopped", failed: "Failed" }[p.phase] || "Scan complete");
+        ? ({ paused: "已暂停", stopped: "已暂停", failed: "扫描失败", clustering: "人物聚类中" }[p.phase] || "扫描完成")
+        : ({ paused: "Paused", stopped: "Paused", failed: "Failed", clustering: "Grouping people" }[p.phase] || "Scan complete");
     const line = p.running
-      ? (state.lang === "zh"
-          ? `整理进度：${processed} / ${total}（新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}）`
-          : `Progress: ${processed} / ${total} (+${p.indexed} · skipped ${p.skipped}${p.failed ? ` · failed ${p.failed}` : ""})`)
+      ? (p.phase === "clustering"
+          ? (state.lang === "zh"
+              ? `正在聚类人物分组（已处理 ${processed} / ${total}）`
+              : `Grouping people (${processed} / ${total} processed)`)
+          : (state.lang === "zh"
+              ? `整理进度：${processed} / ${total}（新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 未读取 ${p.failed}` : ""}）${eta ? ` · ${eta}` : ""}`
+              : `Progress: ${processed} / ${total} (+${p.indexed} · skipped ${p.skipped}${p.failed ? ` · unreadable ${p.failed}` : ""})${eta ? ` · ${eta}` : ""}`))
       : (state.lang === "zh"
-          ? `${phaseLabel}：共 ${total} 张 · 新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 异常跳过 ${p.failed}` : ""}`
-          : `${phaseLabel}: ${total} total · +${p.indexed} · skipped ${p.skipped}${p.failed ? ` · failed ${p.failed}` : ""}`);
+          ? `${phaseLabel}：${processed} / ${total} · 新增 ${p.indexed} · 跳过 ${p.skipped}${p.failed ? ` · 未读取 ${p.failed}` : ""}`
+          : `${phaseLabel}: ${processed} / ${total} · +${p.indexed} · skipped ${p.skipped}${p.failed ? ` · unreadable ${p.failed}` : ""}`);
     document.getElementById("settingsScanLine").textContent = line;
-    document.getElementById("settingsScanFile").textContent = p.running ? (p.current_file || "") : (p.last_error || "");
+    const settingsSub = p.running
+      ? (p.phase === "clustering"
+          ? (state.lang === "zh" ? "正在合并相似人脸分组…" : "Merging detected face groups…")
+          : (p.current_file || skippedNote))
+      : (p.phase === "failed"
+          ? (p.last_error || (state.lang === "zh" ? "扫描遇到异常，请重试" : "Scan encountered an issue"))
+          : (resumablePause
+              ? (state.lang === "zh" ? "已保存进度，点击「继续扫描」可接着整理" : "Progress saved — tap Resume scan to continue")
+              : skippedNote));
+    document.getElementById("settingsScanFile").textContent = settingsSub;
     const barWrap = document.getElementById("settingsScanBarWrap");
-    barWrap.classList.toggle("hidden", !p.running);
-    document.getElementById("settingsScanBar").style.width = `${Math.max(4, pct)}%`;
+    barWrap.classList.toggle("hidden", !(p.running || resumablePause));
+    document.getElementById("settingsScanBar").style.width = `${p.phase === "clustering" ? 99 : Math.max(4, pct)}%`;
   }
 
   function applyScanProgress(prog, isCompleteEvent) {
     if (!canRead()) return;
     const prevRunning = Boolean(state.scanProgress && state.scanProgress.running);
+    const prevPhase = state.scanProgress && state.scanProgress.phase;
     state.scanProgress = prog;
     renderScanProgressUI();
     renderGalleryAccess();
+    renderTriageIndexingNotice();
+    if (state.activeTab === "tabPeople" || (!state.people.length && prevPhase !== (prog && prog.phase))) {
+      renderPeopleOrbit();
+    }
     if (prog && prog.running) {
       if (state.photos.length === 0 && prog.indexed > 0 && !state.photosLoading) {
         state.lastIndexedRefreshCount = prog.indexed;
@@ -2815,7 +3425,7 @@
       if (prevRunning || isCompleteEvent) {
         const nearNewest = isNearGalleryBottom();
         const reloadGrid = state.activeTab !== "tabPhotos" || nearNewest || !state.photos.length || !state.pendingNewPhotos;
-        const tasks = [refreshStatus(), refreshTimeline(), refreshPeople(), state.activeTab === "tabCleanup" && refreshCleanup()];
+        const tasks = [refreshStatus(), refreshTimeline(), refreshPeople(), (state.activeTab === "tabCleanup" || state.cleanupOpen) && refreshCleanup()];
         if (reloadGrid) {
           state.lastIndexedRefreshCount = 0;
           tasks.push(refreshPhotos().then(() => { if (nearNewest) scrollGalleryToNewest(); }));
@@ -2836,13 +3446,25 @@
             );
             startIndex().catch((err) => showToast(errorText(err)));
           } else if (prog.failed) {
-            showToast(state.lang === "zh" ? `整理完成，${prog.failed} 张照片未能读取` : `Scan complete (${prog.failed} unreadable)`);
+            showToast(
+              state.lang === "zh"
+                ? `整理完成，已跳过 ${prog.failed} 个不支持或损坏的文件`
+                : `Scan complete (${prog.failed} unreadable skipped)`
+            );
           } else if (prog.indexed > 0) {
-            showToast(state.lang === "zh" ? `整理完成，新增 ${prog.indexed} 张照片` : `Scan complete, indexed ${prog.indexed} photos`);
+            showToast(
+              state.lang === "zh"
+                ? `整理完成，新增 ${prog.indexed} 张照片`
+                : `Scan complete, indexed ${pluralPhotos(prog.indexed)}`
+            );
           }
         } else if (prog && ["paused", "stopped"].includes(prog.phase)) {
           state.pendingRescanAfterCurrent = false;
-          showToast(prog.last_error || (state.lang === "zh" ? "已暂停扫描，可随时继续" : "Scan paused"));
+          showToast(
+            prog.can_resume
+              ? (state.lang === "zh" ? "已暂停扫描，可随时从当前进度继续" : "Scan paused — resume anytime")
+              : (state.lang === "zh" ? "已暂停扫描" : "Scan paused")
+          );
         }
       }
     }
@@ -2934,7 +3556,7 @@
     document.getElementById("accelRuntimeMode").textContent = accel.fallback_reason || runtimeMode || "";
     const archParts = [];
     if (accel.soc_name) archParts.push(accel.soc_name);
-    if (accel.device_arch) archParts.push(accel.device_arch);
+    if (accel.device_arch) archParts.push(formatArchLabel(accel.device_arch));
     if (accel.backend === "qnn_htp" || accel.qnn_ready) {
       if (accel.context_cached) {
         archParts.push(state.lang === "zh" ? "NPU 缓存就绪" : "NPU cache ready");
@@ -2942,8 +3564,9 @@
         archParts.push(state.lang === "zh" ? "NPU 实时编译" : "NPU compiling");
       }
     }
+    const hwPrefix = state.lang === "zh" ? "设备规格：" : "Hardware: ";
     document.getElementById("accelArchLine").textContent = archParts.length
-      ? `${state.lang === "zh" ? "设备规格" : "Hardware"}：${archParts.join(" · ")}`
+      ? `${hwPrefix}${archParts.join(" · ")}`
       : "";
     document.getElementById("accelLatency").textContent =
       state.lang === "zh"
@@ -2966,18 +3589,36 @@
         try {
           await bridgeCall("set_accel_preference", "POST", "/api/accel/preference", { mode: opt.id });
           await refreshStatus();
-          const aiReady = ((state.status && state.status.packs) || []).some(
+          const hasPacks = (state.status.packs || []).some(
             (p) => (p.id === "mobile_core" || p.id === "mobile_face") && p.installed
           );
-          showToast(
-            !aiReady
-              ? (state.lang === "zh"
-                  ? `已设为优先使用${opt.label_zh}（下载语义或人物模型包后生效）`
-                  : `${opt.label_en} preferred (takes effect after downloading a model pack)`)
-              : state.lang === "zh"
+          if (!hasPacks) {
+            if (opt.id === "qnn_htp") {
+              showToast(
+                state.lang === "zh"
+                  ? "已设为优先使用高通 NPU（下载语义或人物模型包后生效）"
+                  : "Preferred Qualcomm NPU (applies after downloading a semantic or people pack)"
+              );
+            } else if (opt.id === "auto") {
+              showToast(
+                state.lang === "zh"
+                  ? "已设为自动选择引擎（下载离线模型包后生效）"
+                  : "Set to Auto engine (applies after downloading an offline pack)"
+              );
+            } else {
+              showToast(
+                state.lang === "zh"
+                  ? `已设为优先使用：${opt.label_zh}（下载离线模型包后生效）`
+                  : `Preferred ${opt.label_en} (applies after downloading an offline pack)`
+              );
+            }
+          } else {
+            showToast(
+              state.lang === "zh"
                 ? `已切换引擎：${state.status.accel.label_zh || opt.label_zh}`
                 : `Switched to ${state.status.accel.label_en || opt.label_en}`
-          );
+            );
+          }
         } catch (err) {
           showToast(state.lang === "zh" ? `切换失败：${errorText(err)}` : `Switch failed: ${errorText(err)}`);
         }
@@ -3130,6 +3771,7 @@
       }
     });
     renderTimelineRail();
+    syncLayerAccessibility();
     if (tabId === "tabPeople") {
       renderPeopleOrbit();
       refreshPeople().catch(() => {});
@@ -3155,14 +3797,15 @@
   function openRenameModal(person) {
     state.renamePersonId = person.id;
     const input = document.getElementById("renameInput");
-    input.value = person.name || person.display_name || "";
+    input.value = person.name || formatPersonName(person) || "";
     document.getElementById("renameModal").classList.remove("hidden");
-    input.focus();
+    syncLayerAccessibility(input);
   }
 
   function closeRenameModal() {
     state.renamePersonId = null;
     document.getElementById("renameModal").classList.add("hidden");
+    syncLayerAccessibility();
   }
 
   async function saveRenameModal() {
@@ -3185,11 +3828,12 @@
   function openClearFaceModal() {
     if (state.clearingFaceData) return;
     document.getElementById("clearFaceModal").classList.remove("hidden");
-    document.getElementById("clearFaceCancelBtn").focus();
+    syncLayerAccessibility(document.getElementById("clearFaceCancelBtn"));
   }
 
   function closeClearFaceModal() {
     document.getElementById("clearFaceModal").classList.add("hidden");
+    syncLayerAccessibility(document.getElementById("clearFaceDataBtn"));
   }
 
   function pruneDeletedPeopleFromArchives() {
@@ -3248,8 +3892,17 @@
     }
   }
 
+  function setAriaLabel(selector, label) {
+    const el = document.querySelector(selector);
+    if (el) el.setAttribute("aria-label", label);
+  }
+
   function applyLanguage() {
     const dict = I18N[state.lang];
+    const isZh = state.lang === "zh";
+    document.documentElement.lang = isZh ? "zh-CN" : "en";
+    document.title = isZh ? "Aperdex · 移动相册" : "Aperdex Mobile";
+
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.dataset.i18n;
       if (dict[key]) el.textContent = dict[key];
@@ -3259,9 +3912,59 @@
     if (renameInput) renameInput.placeholder = dict.rename_placeholder;
     const zoomPill = document.getElementById("zoomLevelPill");
     if (zoomPill) {
-      zoomPill.textContent = state.lang === "zh" ? `${state.zoomLevel} 栏` : `${state.zoomLevel} cols`;
+      zoomPill.textContent = isZh ? `${state.zoomLevel} 栏` : `${state.zoomLevel} cols`;
     }
-    document.getElementById("langToggleBtn").textContent = state.lang === "zh" ? "EN" : "中";
+    const hintLeft = document.getElementById("swipeHintLeft");
+    const hintRight = document.getElementById("swipeHintRight");
+    if (hintLeft) hintLeft.textContent = dict.swipe_hint_left;
+    if (hintRight) hintRight.textContent = dict.swipe_hint_right;
+
+    // Localize all landmark & control aria-labels so English mode has zero Chinese leftovers
+    setAriaLabel("#tabPhotos", dict.recent_title);
+    setAriaLabel("#tabPeople", dict.people_title);
+    setAriaLabel("#tabCleanup", dict.organize_title);
+    setAriaLabel("#bottomNav", isZh ? "主导航" : "Main navigation");
+    setAriaLabel('.nav-btn[data-tab="tabCleanup"]', dict.organize_title);
+    setAriaLabel('.nav-btn[data-tab="tabPhotos"]', dict.recent_title);
+    setAriaLabel('.nav-btn[data-tab="tabPeople"]', dict.people_title);
+    setAriaLabel("#openSearchBtn", dict.search_title);
+    setAriaLabel("#openSettingsBtn", dict.settings_title);
+    setAriaLabel("#zoomLevelPill", isZh ? "切换图库列数" : "Switch gallery columns");
+    setAriaLabel("#timelineRail", isZh ? "时间线" : "Timeline");
+    setAriaLabel("#peopleOrbitCanvas", isZh ? "人物关系轨道画布" : "People orbit view");
+    setAriaLabel("#peopleAllGrid", isZh ? "全部人物列表" : "All people list");
+    setAriaLabel("#archiveGrid", isZh ? "归档整理集" : "Collections");
+    setAriaLabel("#searchOverlay", dict.search_title);
+    setAriaLabel("#searchRecommendRow", isZh ? "推荐归档集" : "Recommended collections");
+    setAriaLabel("#searchPeopleRow", isZh ? "推荐人物头像" : "Suggested people");
+    setAriaLabel("#searchInputAvatars", isZh ? "已选人物" : "Selected people");
+    setAriaLabel("#clearSearchBtn", isZh ? "清空搜索" : "Clear search");
+    setAriaLabel("#closeSearchBtn", isZh ? "返回" : "Back");
+    setAriaLabel("#triageOverlay", isZh ? "搜索结果" : "Search results");
+    setAriaLabel("#triageBackBtn", isZh ? "返回" : "Back");
+    setAriaLabel(
+      "#triageCardFront",
+      isZh
+        ? "左滑标为待清理（不删原图），右滑收藏保留，点按或长按查看照片详情"
+        : "Swipe left to flag for cleanup (keeps original), swipe right to keep, tap or hold for details"
+    );
+    setAriaLabel("#triageDeleteBtn", isZh ? "标为待清理（不删原图）" : "Flag for cleanup (keeps original)");
+    setAriaLabel("#triageSelectBtn", isZh ? "收藏保留" : "Keep in Favorites");
+    setAriaLabel("#triageSearchPill", isZh ? "修改搜索条件" : "Edit search query");
+    setAriaLabel("#viewerModal", dict.detail_sheet_title);
+    setAriaLabel("#viewerCloseBtn", isZh ? "返回" : "Back");
+    setAriaLabel("#viewerFilmstrip", dict.photo_set);
+    setAriaLabel("#viewerShareBtn", isZh ? "分享照片" : "Share photo");
+    setAriaLabel("#viewerSearchPill", dict.keyword_fallback);
+    setAriaLabel("#viewerInfoBtn", isZh ? "查看照片信息" : "View photo details");
+    setAriaLabel("#viewerInfoSheet", isZh ? "详细详情页" : "Photo details");
+    setAriaLabel("#viewerFavBtn", isZh ? "收藏" : "Favorite");
+    setAriaLabel("#viewerStars", isZh ? "星级" : "Rating");
+    setAriaLabel("#viewerPalette", isZh ? "照片主色" : "Dominant colors");
+    setAriaLabel("#tabSettings", dict.settings_title);
+    setAriaLabel("#themeToggleBtn", isZh ? "切换浅色与暗房模式" : "Toggle light and darkroom theme");
+
+    document.getElementById("langToggleBtn").textContent = isZh ? "EN" : "中";
     document.getElementById("themeToggleBtn").textContent =
       state.theme === "dark" ? dict.theme_light : dict.theme_dark;
     renderActiveFilterChip();
@@ -3273,9 +3976,11 @@
     renderOrganizeGrid();
     renderScanProgressUI();
     if (state.access !== null) renderGalleryAccess();
+    if (state.searchOpen) renderSearchRecommend();
     if (state.triageOpen) setTriageMode(state.triageMode);
     if (state.viewerOpen) renderDetailCurrent(false);
     renderNewPhotosPill();
+    syncLayerAccessibility();
   }
 
   // ==================== EVENT BINDINGS ====================
@@ -3343,7 +4048,15 @@
     // Floating timeline badge while scrolling Screen 1
     let scrollRaf = null;
     window.addEventListener("scroll", () => {
-      if (state.activeTab !== "tabPhotos" || state.searchOpen || state.triageOpen || state.viewerOpen) return;
+      if (
+        state.activeTab !== "tabPhotos" ||
+        state.cleanupOpen ||
+        state.searchOpen ||
+        state.triageOpen ||
+        state.viewerOpen
+      ) {
+        return;
+      }
       if (state.initialBottomScrolled && window.scrollY < 400 && state.hasMore && !state.loadingMore && !state.photosLoading) {
         refreshPhotos(true).catch(() => {});
       }
@@ -3392,6 +4105,8 @@
         ev.preventDefault();
         submitSearchWithMorph();
       } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
         closeSearchOverlay();
       }
     });
@@ -3411,27 +4126,32 @@
 
     // Screen 3 Triage actions
     bindTriageCardGestures();
-    document.getElementById("triageBackBtn").onclick = closeTriageOverlay;
+    document.getElementById("triageBackBtn").onclick = () => closeTriageOverlay({ returnToSearch: true });
+    document.getElementById("triageUndoBtn").onclick = undoLastTriageAction;
+    document.getElementById("triageRefreshBtn").onclick = refreshActiveTriageQuery;
     document.getElementById("triageDeleteBtn").onclick = () => commitTriageSwipe("left");
     document.getElementById("triageSelectBtn").onclick = () => commitTriageSwipe("right");
     document.getElementById("triageOpenDetailBtn").onclick = () => openDetailFromTriage(false);
     document.getElementById("triageModeBtn").onclick = () =>
       setTriageMode(state.triageMode === "grid" ? "swipe" : "grid");
-    document.getElementById("triageUndoBtn").onclick = () => undoTriageSwipe();
     document.getElementById("searchResultsMore").onclick = () => loadMoreSearchResults();
     document.getElementById("newPhotosPill").onclick = () => {
       refreshPhotos().then(scrollGalleryToNewest).catch((err) => showToast(errorText(err)));
     };
     document.getElementById("triageSearchPill").onclick = () => {
-      closeTriageOverlay();
-      openSearchOverlay({ keyword: state.triageQueryRaw || state.triageKeyword, people: state.triagePeople });
+      state.triageSuspended = true;
+      document.getElementById("triageOverlay").classList.add("hidden");
+      openSearchOverlay(
+        { keyword: state.triageQueryRaw || state.triageKeyword, people: state.triagePeople },
+        { returnTo: "triage" }
+      );
     };
     document.getElementById("triageRetrySearchBtn").onclick = () => {
       if (state.triageSelectedIds.length > 0 && state.triageIndex >= state.triagePhotos.length) {
         openDetailFromTriage(true);
       } else {
-        closeTriageOverlay();
-        openSearchOverlay({ keyword: state.triageQueryRaw, people: state.triagePeople });
+        state.triageOpenedFromSearch = true;
+        closeTriageOverlay({ returnToSearch: true });
       }
     };
 
@@ -3448,10 +4168,10 @@
     };
     document.getElementById("viewerSearchPill").onclick = () => {
       const kw = state.viewerKeyword;
-      const ppl = state.viewerPeople;
-      closeViewer();
-      if (state.triageOpen) closeTriageOverlay();
-      openSearchOverlay({ keyword: kw, people: ppl });
+      const ppl = state.viewerPeople.slice();
+      state.viewerSuspended = true;
+      document.getElementById("viewerModal").classList.add("hidden");
+      openSearchOverlay({ keyword: kw, people: ppl }, { returnTo: "viewer" });
     };
     document.getElementById("viewerShareBtn").onclick = async () => {
       const p = state.viewerPhotosList[state.viewerIndex];
@@ -3530,15 +4250,13 @@
       if (p) mutateCurrentPhoto({ rejected: !p.rejected });
     };
 
-    // Screen 6 Organize + Settings Frosted Sheet (Annotation 15)
+    // Screen 6 Organize + Cleanup Overlay + Settings Frosted Sheet (Annotation 15)
     document.getElementById("openSettingsBtn").onclick = openSettingsSheet;
     document.getElementById("closeSettingsBtn").onclick = closeSettingsSheet;
     document.getElementById("settingsBackdrop").onclick = (ev) => {
       if (ev.target.id === "settingsBackdrop") closeSettingsSheet();
     };
-    document.getElementById("closeCleanupDrawerBtn").onclick = () => {
-      document.getElementById("cleanupDrawer").classList.add("hidden");
-    };
+    document.getElementById("closeCleanupDrawerBtn").onclick = closeCleanupOverlay;
 
     // Cleanup & removal actions
     document.getElementById("purgeRejectedBtn").onclick = () => {
@@ -3551,7 +4269,11 @@
       if (ev.target.id === "removeModal") closeRemoval();
     };
     document.getElementById("removeModal").addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") closeRemoval();
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeRemoval();
+      }
     });
 
     // Privacy: clear on-device face data with confirmation modal
@@ -3562,7 +4284,11 @@
       if (ev.target.id === "clearFaceModal") closeClearFaceModal();
     };
     document.getElementById("clearFaceModal").addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") closeClearFaceModal();
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeClearFaceModal();
+      }
     });
 
     // People recognition master switch (turning off wipes on-device face data)
@@ -3685,11 +4411,8 @@
       window.__TAURI__.core.invoke("open_gallery_settings").catch((err) => showToast(errorText(err)));
     document.getElementById("loadMorePhotos").onclick = () => refreshPhotos(true);
     document.getElementById("settingsScanBtn").onclick = runGalleryScan;
-    document.getElementById("stopScanBtn").onclick = async () => {
-      try {
-        const prog = await bridgeCall("stop_scan", "POST", "/api/scan/stop");
-        applyScanProgress(prog, false);
-      } catch (_) {}
+    document.getElementById("stopScanBtn").onclick = () => {
+      runGalleryScan();
     };
 
     document.getElementById("recheckAccelBtn").onclick = async () => {
@@ -3760,16 +4483,34 @@
 
     document.getElementById("themeToggleBtn").onclick = () => {
       state.theme = state.theme === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", state.theme);
-      const themeMeta = document.querySelector('meta[name="theme-color"]');
-      if (themeMeta) themeMeta.setAttribute("content", state.theme === "dark" ? "#0f0f11" : "#f5f5f5");
+      saveStoredPref(THEME_STORAGE_KEY, state.theme);
+      applyThemeVisual();
       applyLanguage();
     };
 
     document.getElementById("langToggleBtn").onclick = () => {
       state.lang = state.lang === "zh" ? "en" : "zh";
+      saveStoredPref(LANG_STORAGE_KEY, state.lang);
       applyLanguage();
     };
+
+    // Global Escape dismissal for desktop/keyboard accessibility
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
+      const visible = (id) => {
+        const node = document.getElementById(id);
+        return Boolean(node && !node.classList.contains("hidden"));
+      };
+      if (visible("clearFaceModal")) closeClearFaceModal();
+      else if (visible("removeModal")) closeRemoval();
+      else if (visible("renameModal")) closeRenameModal();
+      else if (visible("settingsBackdrop")) closeSettingsSheet();
+      else if (visible("viewerInfoBackdrop")) closeDetailInfoSheet();
+      else if (visible("viewerModal")) closeViewer();
+      else if (visible("triageOverlay")) closeTriageOverlay({ returnToSearch: true });
+      else if (visible("searchOverlay")) closeSearchOverlay();
+      else if (visible("cleanupDrawer")) closeCleanupOverlay();
+    });
 
     const renameModal = document.getElementById("renameModal");
     const renameInput = document.getElementById("renameInput");
@@ -3787,6 +4528,7 @@
         saveRenameModal();
       } else if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
         closeRenameModal();
       }
     });
@@ -3808,10 +4550,10 @@
     const viewer = document.getElementById("viewerModal");
     const triage = document.getElementById("triageOverlay");
     const search = document.getElementById("searchOverlay");
+    const cleanup = document.getElementById("cleanupDrawer");
     const confirmM = document.getElementById("confirmModal");
     const collection = document.getElementById("collectionModal");
-    const cleanupDrawer = document.getElementById("cleanupDrawer");
-    const visible = (node) => !node.classList.contains("hidden");
+    const visible = (node) => Boolean(node && !node.classList.contains("hidden"));
     let listener = null;
 
     function goBack() {
@@ -3823,9 +4565,9 @@
       else if (visible(settings)) closeSettingsSheet();
       else if (visible(detailInfo)) closeDetailInfoSheet();
       else if (visible(viewer)) closeViewer();
-      else if (visible(triage)) closeTriageOverlay();
+      else if (visible(triage)) closeTriageOverlay({ returnToSearch: true });
       else if (visible(search)) closeSearchOverlay();
-      else if (visible(cleanupDrawer)) cleanupDrawer.classList.add("hidden");
+      else if (visible(cleanup)) closeCleanupOverlay();
       else switchTab("tabPhotos");
     }
 
@@ -3833,7 +4575,7 @@
       const required =
         visible(clearFace) || visible(remove) || visible(rename) || visible(settings) ||
         visible(detailInfo) || visible(viewer) || visible(triage) || visible(search) ||
-        visible(confirmM) || visible(collection) || visible(cleanupDrawer) ||
+        visible(cleanup) || visible(confirmM) || visible(collection) ||
         state.activeTab !== "tabPhotos";
       if (required && !listener) {
         listener = app.onBackButtonPress(goBack).catch(() => null);
@@ -3844,8 +4586,8 @@
     };
 
     const observer = new MutationObserver(update);
-    [clearFace, remove, rename, settings, detailInfo, viewer, triage, search, confirmM, collection, cleanupDrawer, document.getElementById("tabPhotos")].forEach((node) =>
-      observer.observe(node, { attributes: true, attributeFilter: ["class"] })
+    [clearFace, remove, rename, settings, detailInfo, viewer, triage, search, cleanup, confirmM, collection, document.getElementById("tabPhotos")].forEach((node) =>
+      node && observer.observe(node, { attributes: true, attributeFilter: ["class"] })
     );
   }
 
@@ -3854,6 +4596,7 @@
     applyLanguage();
     renderOrganizeGrid();
     renderPeopleOrbit();
+    syncLayerAccessibility();
 
     if (isTauri && window.__TAURI__.event && window.__TAURI__.event.listen) {
       await window.__TAURI__.event.listen("aperdex://scan-progress", (ev) => {
