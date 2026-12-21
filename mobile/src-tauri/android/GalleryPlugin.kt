@@ -2,6 +2,7 @@ package cc.yanmouren.aperdex.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
 import android.provider.Settings
 import android.system.Os
@@ -20,11 +22,15 @@ import android.util.Log
 import android.util.Size
 import android.view.View
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.annotation.Keep
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -46,6 +52,14 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
     private val prefs = context.getSharedPreferences("gallery", Activity.MODE_PRIVATE)
     private val workers = Executors.newFixedThreadPool(4)
     private val requesting = AtomicBoolean(false)
+    private val trashing = AtomicBoolean(false)
+    @Volatile
+    private var pendingTrashKeys: List<String> = emptyList()
+
+    override fun onDestroy(activity: AppCompatActivity) {
+        pendingTrashKeys = emptyList()
+        trashing.set(false)
+    }
 
     init {
         initOnnxAndQnnRuntime()
@@ -382,6 +396,8 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
         var lens = ""
         var exposure = ""
         var takenAt = ""
+        var lat: Double? = null
+        var lon: Double? = null
         try {
             resolver.openFileDescriptor(targetUri, "r")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
@@ -397,6 +413,12 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
                     exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                         ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
                 )
+                val latLong = FloatArray(2)
+                @Suppress("DEPRECATION")
+                if (exif.getLatLong(latLong)) {
+                    lat = latLong[0].toDouble()
+                    lon = latLong[1].toDouble()
+                }
                 val parts = mutableListOf<String>()
                 val fl35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
                 val fl = if (fl35 > 0) fl35.toDouble() else parseExifRational(exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH))
@@ -435,9 +457,181 @@ class GalleryPlugin(activity: Activity) : Plugin(activity) {
             "lens" to lens,
             "exposure" to exposure,
             "taken_at" to takenAt,
-            "lat" to null,
-            "lon" to null
+            "lat" to lat,
+            "lon" to lon
         ))
+    }
+
+    @Command
+    fun shareAssets(invoke: Invoke) = background(invoke) {
+        val args = invoke.getArgs()
+        val arr = args.optJSONArray("keys")
+        val keys = mutableListOf<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotEmpty()) keys.add(item)
+            }
+        }
+        if (keys.isEmpty()) {
+            invoke.reject("没有可分享的照片")
+            return@background
+        }
+        val title = args.optString("title", "分享照片")
+        val uris = ArrayList<Uri>(keys.size)
+        for (k in keys) {
+            uris.add(uri(k))
+        }
+        val host = PluginManager.activity ?: return@background invoke.reject("请回到应用后重试")
+        if (host.isFinishing || host.isDestroyed) {
+            invoke.reject("请回到应用后重试")
+            return@background
+        }
+        val intent = if (uris.size == 1) {
+            val mime = resolver.getType(uris[0]) ?: "image/*"
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uris[0])
+                clipData = ClipData.newRawUri("photo", uris[0])
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                val clip = ClipData.newRawUri("photos", uris[0])
+                for (i in 1 until uris.size) {
+                    clip.addItem(ClipData.Item(uris[i]))
+                }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        host.runOnUiThread {
+            try {
+                host.startActivity(chooser)
+                invoke.resolveObject(mapOf("shared" to uris.size))
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: "无法打开系统分享")
+            }
+        }
+    }
+
+    @Command
+    fun trashAssets(invoke: Invoke) = background(invoke) {
+        val args = invoke.getArgs()
+        val arr = args.optJSONArray("keys")
+        val keys = mutableListOf<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotEmpty()) keys.add(item)
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            invoke.resolveObject(
+                mapOf(
+                    "supported" to false,
+                    "trashed" to false,
+                    "canceled" to false,
+                    "mode" to "index_only",
+                    "keys" to emptyList<String>()
+                )
+            )
+            return@background
+        }
+        if (keys.isEmpty()) {
+            invoke.resolveObject(
+                mapOf(
+                    "supported" to true,
+                    "trashed" to false,
+                    "canceled" to false,
+                    "mode" to "system_trash",
+                    "keys" to emptyList<String>()
+                )
+            )
+            return@background
+        }
+        val existingUris = mutableListOf<Uri>()
+        for (k in keys) {
+            val u = uri(k)
+            val exists = try {
+                resolver.query(u, arrayOf(Media._ID), null, null, null)?.use { it.moveToFirst() } == true
+            } catch (_: Throwable) {
+                false
+            }
+            if (exists) existingUris.add(u)
+        }
+        if (existingUris.isEmpty()) {
+            invoke.resolveObject(
+                mapOf(
+                    "supported" to true,
+                    "trashed" to true,
+                    "canceled" to false,
+                    "mode" to "system_trash",
+                    "keys" to keys
+                )
+            )
+            return@background
+        }
+        val host = PluginManager.activity ?: return@background invoke.reject("请回到应用后重试")
+        if (host.isFinishing || host.isDestroyed) {
+            invoke.reject("请回到应用后重试")
+            return@background
+        }
+        if (!trashing.compareAndSet(false, true)) {
+            invoke.reject("正在处理系统回收站请求，请稍候")
+            return@background
+        }
+        pendingTrashKeys = keys
+        try {
+            val pi = MediaStore.createTrashRequest(resolver, existingUris, true)
+            val req = IntentSenderRequest.Builder(pi.intentSender).build()
+            host.runOnUiThread {
+                try {
+                    startIntentSenderForResult(invoke, req, "onTrashAssetsResult")
+                } catch (t: Throwable) {
+                    pendingTrashKeys = emptyList()
+                    trashing.set(false)
+                    invoke.reject(t.message ?: "无法调用系统回收站")
+                }
+            }
+        } catch (t: Throwable) {
+            pendingTrashKeys = emptyList()
+            trashing.set(false)
+            invoke.reject(t.message ?: "无法创建系统回收站请求")
+        }
+    }
+
+    @ActivityCallback
+    fun onTrashAssetsResult(invoke: Invoke, result: ActivityResult) {
+        val keys = pendingTrashKeys
+        pendingTrashKeys = emptyList()
+        trashing.set(false)
+        if (result.resultCode == Activity.RESULT_OK) {
+            invoke.resolveObject(
+                mapOf(
+                    "supported" to true,
+                    "trashed" to true,
+                    "canceled" to false,
+                    "mode" to "system_trash",
+                    "keys" to keys
+                )
+            )
+        } else {
+            invoke.resolveObject(
+                mapOf(
+                    "supported" to true,
+                    "trashed" to false,
+                    "canceled" to true,
+                    "mode" to "system_trash",
+                    "keys" to emptyList<String>()
+                )
+            )
+        }
     }
 
     private fun decodeSoftwareBitmap(uri: Uri, maxEdge: Int): Bitmap =

@@ -99,6 +99,7 @@ PROGUARD_RULES = (
     "-keep @app.tauri.annotation.TauriPlugin class * { *; }\n"
     "-keepclassmembers class * {\n"
     "    @app.tauri.annotation.Command <methods>;\n"
+    "    @app.tauri.annotation.ActivityCallback <methods>;\n"
     "}\n"
     "-keep class ai.onnxruntime.** { *; }\n"
     "-keep class com.qualcomm.qti.** { *; }\n"

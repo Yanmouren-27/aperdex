@@ -1,8 +1,10 @@
 (() => {
   const isTauri = Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
   const ARCHIVES_STORAGE_KEY = "aperdex.mobile.archives.v1";
+  const ARCHIVES_MIGRATED_KEY = "aperdex.mobile.archives.migrated.v1";
   const THEME_STORAGE_KEY = "aperdex.mobile.theme.v1";
   const LANG_STORAGE_KEY = "aperdex.mobile.lang.v1";
+  const ZOOM_STORAGE_KEY = "aperdex.mobile.zoom.v1";
   const ZOOM_LEVELS = [2, 3, 5, 20];
 
   function loadStoredPref(key, allowed, fallback) {
@@ -23,12 +25,14 @@
     lang: loadStoredPref(LANG_STORAGE_KEY, ["zh", "en"], "zh"),
     theme: loadStoredPref(THEME_STORAGE_KEY, ["light", "dark"], "light"),
     activeTab: "tabPhotos",
-    zoomLevel: 2,
+    zoomLevel: Number(loadStoredPref(ZOOM_STORAGE_KEY, ["2", "3", "5", "20"], "2")) || 2,
     initialBottomScrolled: false,
     photosScrollY: null,
     filters: {
       q: "",
       favorites_only: false,
+      screenshots_only: false,
+      album: "",
       cull: "",
       orientation: "",
       color: "",
@@ -103,6 +107,43 @@
     viewerInfoOpen: false,
     refreshAfterViewer: false,
 
+    // Phase 3 & 4 state
+    collections: [],
+    hiddenPeopleCount: 0,
+    hiddenPeople: [],
+    silentScanCheck: false,
+    viewerFromSearch: false,
+    viewerChromeHidden: false,
+    viewerZoom: { scale: 1, tx: 0, ty: 0 },
+    collectionGrid: {
+      open: false,
+      type: "",
+      id: null,
+      title: "",
+      subtitle: "",
+      person: null,
+      album: "",
+      color: "",
+      photos: [],
+      total: 0,
+      hasMore: false,
+      loading: false,
+      pickCoverMode: false,
+      scrollTop: 0,
+    },
+    multiSelect: {
+      active: false,
+      context: "photos",
+      selectedIds: new Set(),
+      dragging: false,
+      dragMode: "add",
+      lastHoverId: null,
+    },
+    actionSheetOpen: false,
+    personMergeOpen: false,
+    renameMode: "person",
+    renameCollectionId: null,
+
     // Settings & Modals
     settingsOpen: false,
     renamePersonId: null,
@@ -111,12 +152,40 @@
 
   const I18N = {
     zh: {
-      recent_title: "最近",
+      recent_title: "照片",
       people_title: "人物",
       people_all_title: "全部人物",
       people_empty_hint: "暂未识别到人物分组",
-      people_gesture_hint: "点按人物查看照片 · 长按可重命名",
-      organize_title: "整理",
+      people_gesture_hint: "点按人物进入主页 · 长按可重命名",
+      organize_title: "相册",
+      select_action: "选择",
+      select_all: "全选",
+      filter_all: "全部",
+      filter_favorites: "收藏",
+      filter_screenshots: "截图",
+      filter_landscape: "横图",
+      filter_portrait: "竖图",
+      new_collection_btn: "+ 新建合集",
+      my_collections_title: "我的合集",
+      collections_empty_hint: "还没有合集，点右上角「新建合集」或长按照片批量添加",
+      smart_and_sources_title: "精选与来源相册",
+      cleanup_tools_title: "清理工具",
+      enable_people_recognition: "开启人物识别",
+      person_rename_btn: "命名",
+      person_merge_btn: "合并",
+      person_hide_btn: "隐藏",
+      unflag_all_btn: "全部取消标记",
+      fav_short: "收藏",
+      add_to_short: "合集",
+      delete_action: "删除",
+      settings_group_general: "通用",
+      settings_group_access: "相册权限",
+      settings_group_smart: "智能功能",
+      settings_group_about: "关于",
+      appearance_label: "外观与语言",
+      default_zoom_label: "默认网格栏数",
+      scan_status_label: "分析进度",
+      advanced_info: "高级信息",
       search_title: "搜索",
       detail_sheet_title: "详情",
       cleanup_title: "清理",
@@ -135,9 +204,9 @@
       swipe_hint_right: "右滑收藏保留",
       scan_local_gallery: "扫描本机相册",
       clear_filters: "清除筛选",
-      reclaim_label: "已标记的废片",
-      cleanup_note: "仅移除本机索引，系统相册原图会保留。移除后重新扫描也不会再加入。",
-      purge_rejected: "从索引移除废片",
+      reclaim_label: "已标记待删除",
+      cleanup_note: "可在预览确认后移至系统回收站或从索引移除，不再自动重新收录。",
+      purge_rejected: "删除待删除照片",
       similar_empty: "尚未发现相似连拍",
       photo_set: "照片集",
       done: "完成",
@@ -147,11 +216,11 @@
       meta_gear: "器材",
       meta_exposure: "参数",
       meta_specs: "规格",
-      remove_note: "系统相册原图会保留，收藏和评分将一并移除。重新扫描也不会再加入，可在设置中恢复。",
+      remove_note: "将移至系统回收站（支持 30 天内恢复）或从 Aperdex 索引移除，重新分析也不会再出现。",
       cancel: "取消",
       save: "保存",
       close: "关闭",
-      remove_confirm: "移除索引",
+      remove_confirm: "确认移除",
       burst_title: "相似连拍",
       settings_title: "设置",
       local_gallery: "本机相册",
@@ -184,20 +253,47 @@
       theme_light: "浅色",
       theme_dark: "暗房",
       keyword_fallback: "搜索关键词",
-      undo: "撤销",
       face_recognition_toggle: "人物识别",
-      restore_removed_hint: "移除的照片不会在重新扫描时回来",
+      restore_removed_hint: "移除的照片不会在重新分析时回来",
       restore_removed_btn: "恢复已移除照片",
       add_to_collection: "加入合集",
       create_collection: "新建",
     },
     en: {
-      recent_title: "Recent",
+      recent_title: "Photos",
       people_title: "People",
       people_all_title: "All People",
       people_empty_hint: "No people grouped yet",
-      people_gesture_hint: "Tap a person to view photos · Hold to rename",
-      organize_title: "Organize",
+      people_gesture_hint: "Tap a person for profile · Hold to rename",
+      organize_title: "Albums",
+      select_action: "Select",
+      select_all: "Select all",
+      filter_all: "All",
+      filter_favorites: "Favorites",
+      filter_screenshots: "Screenshots",
+      filter_landscape: "Landscape",
+      filter_portrait: "Portrait",
+      new_collection_btn: "+ New",
+      my_collections_title: "My Collections",
+      collections_empty_hint: "No collections yet. Tap + New or hold photos to add.",
+      smart_and_sources_title: "Highlights & Sources",
+      cleanup_tools_title: "Cleanup Tools",
+      enable_people_recognition: "Enable people recognition",
+      person_rename_btn: "Rename",
+      person_merge_btn: "Merge",
+      person_hide_btn: "Hide",
+      unflag_all_btn: "Clear flags",
+      fav_short: "Favorite",
+      add_to_short: "Collect",
+      delete_action: "Delete",
+      settings_group_general: "General",
+      settings_group_access: "Library Access",
+      settings_group_smart: "Smart Features",
+      settings_group_about: "About",
+      appearance_label: "Appearance & Language",
+      default_zoom_label: "Default columns",
+      scan_status_label: "Analysis status",
+      advanced_info: "Advanced",
       search_title: "Search",
       detail_sheet_title: "Info",
       cleanup_title: "Cleanup",
@@ -265,7 +361,6 @@
       theme_light: "Light",
       theme_dark: "Darkroom",
       keyword_fallback: "Keywords",
-      undo: "Undo",
       face_recognition_toggle: "People recognition",
       restore_removed_hint: "Removed photos stay out of later scans",
       restore_removed_btn: "Restore removed photos",
@@ -532,6 +627,8 @@
   function syncLayerAccessibility(focusTarget = null) {
     const app = document.getElementById("app");
     const confirmM = document.getElementById("confirmModal");
+    const actionSheet = document.getElementById("actionSheetModal");
+    const personMerge = document.getElementById("personMergeModal");
     const collection = document.getElementById("collectionModal");
     const clearFace = document.getElementById("clearFaceModal");
     const remove = document.getElementById("removeModal");
@@ -540,10 +637,25 @@
     const viewer = document.getElementById("viewerModal");
     const viewerInfo = document.getElementById("viewerInfoBackdrop");
     const triage = document.getElementById("triageOverlay");
+    const collGrid = document.getElementById("collectionGridOverlay");
     const search = document.getElementById("searchOverlay");
     const cleanup = document.getElementById("cleanupDrawer");
 
-    const overlays = [confirmM, collection, clearFace, remove, rename, settings, viewer, triage, search, cleanup].filter(Boolean);
+    const overlays = [
+      confirmM,
+      actionSheet,
+      personMerge,
+      collection,
+      clearFace,
+      remove,
+      rename,
+      settings,
+      viewer,
+      triage,
+      collGrid,
+      search,
+      cleanup,
+    ].filter(Boolean);
     const topOverlay = overlays.find((el) => !el.classList.contains("hidden")) || null;
 
     setLayerInert(app, Boolean(topOverlay));
@@ -811,10 +923,41 @@
     el.addEventListener("contextmenu", (ev) => ev.preventDefault());
   }
 
+  const SOURCE_ALBUM_ZH = {
+    camera: "相机",
+    dcim: "相机",
+    weixin: "微信",
+    wechat: "微信",
+    screenshots: "截图",
+    screenshot: "截图",
+    download: "下载",
+    downloads: "下载",
+    qq_images: "QQ",
+    qq: "QQ",
+    pictures: "图片",
+    movies: "视频",
+    xiaohongshu: "小红书",
+    rednote: "小红书",
+    douyin: "抖音",
+    bilibili: "哔哩哔哩",
+  };
+
+  function formatSourceAlbumName(rawName) {
+    const raw = String(rawName || "").trim();
+    if (!raw) return state.lang === "zh" ? "其他相册" : "Other";
+    if (state.lang === "zh") {
+      const mapped = SOURCE_ALBUM_ZH[raw.toLowerCase()];
+      if (mapped) return mapped;
+    }
+    return raw;
+  }
+
   function buildSearchUrl(params, offset, limit = 120) {
     const p = new URLSearchParams();
     if (params.q) p.set("q", params.q);
     if (params.favorites_only) p.set("favorites", "1");
+    if (params.screenshots_only) p.set("screenshots", "1");
+    if (params.album) p.set("album", params.album);
     if (params.cull) p.set("cull", params.cull);
     if (params.orientation) p.set("orientation", params.orientation);
     if (params.color) p.set("color", params.color);
@@ -836,6 +979,8 @@
       params: {
         q: params.q || "",
         favorites_only: Boolean(params.favorites_only),
+        screenshots_only: Boolean(params.screenshots_only),
+        album: params.album || null,
         cull: params.cull || null,
         orientation: params.orientation || null,
         color: params.color || null,
@@ -873,6 +1018,62 @@
       const pill = card.querySelector(".pack-pct");
       if (pill) pill.textContent = `${pk.progress_pct}%`;
     });
+  }
+
+  let collectionsMigrating = false;
+  async function migrateLegacyLocalArchivesIfNeeded() {
+    if (collectionsMigrating) return;
+    let migrated = false;
+    try {
+      migrated = localStorage.getItem(ARCHIVES_MIGRATED_KEY) === "1";
+    } catch (_) {}
+    if (migrated) return;
+    const legacy = loadStoredArchives();
+    if (!legacy.length) {
+      try { localStorage.setItem(ARCHIVES_MIGRATED_KEY, "1"); } catch (_) {}
+      return;
+    }
+    collectionsMigrating = true;
+    try {
+      for (const arc of legacy) {
+        const title = String(arc.title || arc.keyword || "").trim();
+        const ids = Array.isArray(arc.photoIds) ? arc.photoIds.filter((x) => Number.isFinite(Number(x))).map(Number) : [];
+        if (!title) continue;
+        await bridgeCall("create_collection", "POST", "/api/collections", { title, photo_ids: ids });
+      }
+      try { localStorage.setItem(ARCHIVES_MIGRATED_KEY, "1"); } catch (_) {}
+    } catch (_) {
+      // Keep legacy copy intact if migration fails; retry on next refresh.
+    } finally {
+      collectionsMigrating = false;
+    }
+  }
+
+  async function refreshCollections() {
+    const revision = state.accessRevision;
+    if (!canRead()) {
+      state.collections = [];
+      renderOrganizeGrid();
+      return;
+    }
+    try {
+      await migrateLegacyLocalArchivesIfNeeded();
+      const rows = await bridgeCall("list_collections", "GET", "/api/collections");
+      if (revision !== state.accessRevision) return;
+      state.collections = Array.isArray(rows) ? rows : [];
+      state.archives = state.collections.map((c) => ({
+        id: c.id,
+        title: c.title,
+        keyword: c.title,
+        people: [],
+        photoIds: c.photo_ids || [],
+        coverPhotoId: c.cover_photo_id ?? null,
+        createdAt: c.created_at || 0,
+      }));
+      renderOrganizeGrid();
+      if (state.searchOpen) renderSearchRecommend();
+      if (state.viewerOpen) renderDetailCurrent(false);
+    } catch (_) {}
   }
 
   async function refreshStatus(opts = {}) {
@@ -1020,6 +1221,10 @@
   function setZoomLevel(nextLevel, announce = true) {
     if (!ZOOM_LEVELS.includes(nextLevel)) return;
     state.zoomLevel = nextLevel;
+    saveStoredPref(ZOOM_STORAGE_KEY, String(nextLevel));
+    document.querySelectorAll("#defaultZoomSeg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.zoom) === nextLevel);
+    });
     const grid = document.getElementById("photoGrid");
     grid.className = `photo-grid zoom-${nextLevel}`;
     grid.dataset.zoom = String(nextLevel);
@@ -1136,19 +1341,29 @@
       tile.appendChild(fav);
     }
 
-    // Figma Annotation 2: 长按图片进入详情页 (also supports crisp single tap on Recent)
-    const openThisDetail = () => {
-      openDetailViewer({
-        photos: orderedPhotos,
-        index: orderedIdx,
-        keyword: "",
-        people: [],
-        sourceLabel: state.lang === "zh" ? "最近" : "Recent",
-      });
-    };
+    const check = document.createElement("span");
+    check.className = `tile-select-check${state.multiSelect.active ? "" : " hidden"}`;
+    const isSel = state.multiSelect.active && state.multiSelect.selectedIds.has(p.id);
+    check.textContent = isSel ? "✓" : "";
+    tile.classList.toggle("is-selected", isSel);
+    tile.appendChild(check);
+
     attachLongPress(tile, {
-      onLongPress: openThisDetail,
-      onTap: openThisDetail,
+      onLongPress: () => enterMultiSelect("photos", p.id),
+      onTap: () => {
+        if (state.multiSelect.active) {
+          toggleMultiSelectId(p.id);
+          return;
+        }
+        openDetailViewer({
+          photos: orderedPhotos,
+          index: orderedIdx,
+          keyword: "",
+          people: [],
+          sourceLabel: I18N[state.lang].recent_title,
+          fromSearch: false,
+        });
+      },
       delay: 360,
     });
 
@@ -1173,7 +1388,7 @@
   function hasActiveGalleryFilters() {
     const f = state.filters;
     return Boolean(
-      f.q || f.favorites_only || f.cull || f.orientation || f.color || f.ym || f.person_id
+      f.q || f.favorites_only || f.screenshots_only || f.album || f.cull || f.orientation || f.color || f.ym || f.person_id
     );
   }
 
@@ -1181,6 +1396,8 @@
     state.filters = {
       q: "",
       favorites_only: false,
+      screenshots_only: false,
+      album: "",
       cull: "",
       orientation: "",
       color: "",
@@ -1189,6 +1406,7 @@
       person_name: "",
     };
     state.photosScrollY = 0;
+    syncPhotoFilterBar();
     renderActiveFilterChip();
   }
 
@@ -1207,6 +1425,8 @@
     if (f.color) parts.push(state.lang === "zh" ? "色系" : "Color");
     if (f.ym) parts.push(f.ym);
     if (f.favorites_only) parts.push(state.lang === "zh" ? "收藏" : "Favorites");
+    if (f.screenshots_only) parts.push(state.lang === "zh" ? "截图" : "Screenshots");
+    if (f.album) parts.push(formatSourceAlbumName(f.album));
     if (f.cull) {
       parts.push(
         f.cull === "rejected" ? (state.lang === "zh" ? "废片" : "Rejected") : f.cull
@@ -1654,6 +1874,8 @@
   function syncBottomNavVisibility() {
     const hide =
       state.cleanupOpen ||
+      state.collectionGrid.open ||
+      state.multiSelect.active ||
       state.searchOpen ||
       state.triageOpen ||
       state.viewerOpen ||
@@ -1890,6 +2112,7 @@
       const tile = document.createElement("button");
       tile.type = "button";
       tile.className = "result-tile";
+      tile.dataset.pid = String(p.id);
       tile.setAttribute("role", "listitem");
       tile.setAttribute("aria-label", p.filename || `Photo ${p.id}`);
       const img = document.createElement("img");
@@ -1898,14 +2121,30 @@
       img.loading = "lazy";
       attachFallback(img, p.id, false);
       tile.appendChild(img);
-      tile.onclick = () =>
-        openDetailViewer({
-          photos: list,
-          index: idx,
-          keyword: state.triageKeyword,
-          people: state.triagePeople,
-          sourceLabel: state.triageKeyword || state.triageQueryRaw || (state.lang === "zh" ? "搜索结果" : "Search Results"),
-        });
+      const check = document.createElement("span");
+      check.className = `tile-select-check${state.multiSelect.active && state.multiSelect.context === "search" ? "" : " hidden"}`;
+      const isSel = state.multiSelect.active && state.multiSelect.context === "search" && state.multiSelect.selectedIds.has(p.id);
+      check.textContent = isSel ? "✓" : "";
+      tile.classList.toggle("is-selected", isSel);
+      tile.appendChild(check);
+      attachLongPress(tile, {
+        onLongPress: () => enterMultiSelect("search", p.id),
+        onTap: () => {
+          if (state.multiSelect.active && state.multiSelect.context === "search") {
+            toggleMultiSelectId(p.id);
+            return;
+          }
+          openDetailViewer({
+            photos: list,
+            index: idx,
+            keyword: state.triageKeyword,
+            people: state.triagePeople,
+            sourceLabel: state.triageKeyword || state.triageQueryRaw || (state.lang === "zh" ? "搜索结果" : "Search Results"),
+            fromSearch: true,
+          });
+        },
+        delay: 360,
+      });
       frag.appendChild(tile);
     });
     grid.appendChild(frag);
@@ -2311,7 +2550,24 @@
   let filmstripProgrammatic = false;
   let filmstripRaf = null;
 
-  function openDetailViewer({ photos, index = 0, keyword = "", people = [], sourceLabel = "", archiveId = null }) {
+  function resetViewerZoom() {
+    state.viewerZoom = { scale: 1, tx: 0, ty: 0 };
+    const img = document.getElementById("viewerImg");
+    if (img) {
+      img.style.transition = "";
+      img.style.transform = "";
+    }
+  }
+
+  function applyViewerZoomTransform(smooth = false) {
+    const img = document.getElementById("viewerImg");
+    if (!img) return;
+    const { scale, tx, ty } = state.viewerZoom;
+    img.style.transition = smooth ? "transform 0.18s ease" : "none";
+    img.style.transform = scale <= 1.001 && !ty ? "" : `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+  }
+
+  function openDetailViewer({ photos, index = 0, keyword = "", people = [], sourceLabel = "", archiveId = null, fromSearch = undefined }) {
     if (!photos || !photos.length) return;
     state.viewerOpen = true;
     state.viewerSuspended = false;
@@ -2321,10 +2577,14 @@
     state.viewerPeople = Array.isArray(people) ? people.slice() : [];
     state.viewerSourceLabel = sourceLabel || "";
     state.viewerArchiveId = archiveId;
+    state.viewerFromSearch = fromSearch === undefined ? Boolean(keyword) : Boolean(fromSearch);
+    state.viewerChromeHidden = false;
     state.viewerInfoOpen = false;
-
+    resetViewerZoom();
+    const vm = document.getElementById("viewerModal");
+    vm.classList.remove("chrome-hidden");
     document.getElementById("viewerInfoBackdrop").classList.add("hidden");
-    document.getElementById("viewerModal").classList.remove("hidden");
+    vm.classList.remove("hidden");
     syncBottomNavVisibility();
 
     renderDetailFilmstrip();
@@ -2336,7 +2596,11 @@
     state.viewerOpen = false;
     state.viewerSuspended = false;
     state.viewerInfoOpen = false;
-    document.getElementById("viewerModal").classList.add("hidden");
+    resetViewerZoom();
+    state.viewerChromeHidden = false;
+    const vm = document.getElementById("viewerModal");
+    vm.classList.remove("chrome-hidden");
+    vm.classList.add("hidden");
     document.getElementById("viewerInfoBackdrop").classList.add("hidden");
     const img = document.getElementById("viewerImg");
     img.onerror = null;
@@ -2405,6 +2669,7 @@
 
     const viewerImg = document.getElementById("viewerImg");
     if (viewerImg.dataset.photoId !== String(p.id)) {
+      resetViewerZoom();
       delete viewerImg.dataset.fallbackDone;
       viewerImg.dataset.photoId = String(p.id);
       attachFallback(viewerImg, p.id, true);
@@ -2415,12 +2680,18 @@
     document.getElementById("viewerLocationText").textContent = getPhotoLocationLabel(p);
     document.getElementById("viewerTimeText").textContent = formatShortTime(p.taken_at) || `${state.viewerIndex + 1} / ${state.viewerPhotosList.length}`;
 
-    syncInteractivePill(
-      document.getElementById("viewerKeywordText"),
-      document.getElementById("viewerAvatars"),
-      state.viewerKeyword || state.viewerSourceLabel,
-      state.viewerPeople
-    );
+    const pillWrap = document.getElementById("viewerSearchPillWrap");
+    if (pillWrap) {
+      pillWrap.classList.toggle("hidden", !state.viewerFromSearch);
+    }
+    if (state.viewerFromSearch) {
+      syncInteractivePill(
+        document.getElementById("viewerKeywordText"),
+        document.getElementById("viewerAvatars"),
+        state.viewerKeyword || state.viewerSourceLabel,
+        state.viewerPeople
+      );
+    }
 
     // Highlight the collection button when this photo already belongs to one
     const inCollection = state.archives.some((a) => (a.photoIds || []).includes(p.id));
@@ -2439,7 +2710,18 @@
       requestAnimationFrame(() => centerFilmstripOnIndex(state.viewerIndex, false));
     }
 
-    // Sync detail info sheet fields (详细详情页)
+    // Sync bottom 4-button favorite state + detail info sheet fields
+    const bottomFavBtn = document.getElementById("viewerBottomFavBtn");
+    const bottomFavIcon = document.getElementById("viewerBottomFavIcon");
+    const bottomFavLabel = document.getElementById("viewerBottomFavLabel");
+    if (bottomFavBtn) bottomFavBtn.classList.toggle("is-fav", Boolean(p.is_favorite));
+    if (bottomFavIcon) bottomFavIcon.textContent = p.is_favorite ? "♥" : "♡";
+    if (bottomFavLabel) {
+      bottomFavLabel.textContent = p.is_favorite
+        ? (state.lang === "zh" ? "已收藏" : "Saved")
+        : I18N[state.lang].fav_short;
+    }
+
     const favBtn = document.getElementById("viewerFavBtn");
     favBtn.textContent = p.is_favorite
       ? (state.lang === "zh" ? "♥ 已收藏" : "♥ Favorited")
@@ -2465,14 +2747,13 @@
       btn.style.background = hex;
       btn.setAttribute("aria-label", hex);
       btn.onclick = () => {
+        closeDetailInfoSheet();
         closeViewer();
-        if (state.triageOpen) closeTriageOverlay({ returnToSearch: false });
-        if (state.cleanupOpen) closeCleanupOverlay();
-        state.filters.color = hex;
-        state.photosScrollY = 0;
-        renderActiveFilterChip();
-        switchTab("tabPhotos");
-        refreshPhotos();
+        openCollectionGrid({
+          type: "color",
+          color: hex,
+          title: state.lang === "zh" ? "相似颜色" : "Similar color",
+        });
       };
       pal.appendChild(btn);
     });
@@ -2507,58 +2788,82 @@
     const list = document.getElementById("collectionList");
     list.innerHTML = "";
     const ids = state.collectionTargetIds;
-    if (!state.archives.length) {
+    if (!state.collections.length) {
       const empty = document.createElement("p");
       empty.className = "card-sub";
       empty.textContent = state.lang === "zh" ? "还没有合集，在下方输入名称新建。" : "No collections yet. Create one below.";
       list.appendChild(empty);
       return;
     }
-    state.archives.forEach((arc) => {
-      const members = arc.photoIds || [];
-      const allIn = ids.every((id) => members.includes(id));
+    state.collections.forEach((coll) => {
+      const members = coll.photo_ids || [];
+      const allIn = ids.length > 0 && ids.every((id) => members.includes(id));
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `collection-item${allIn ? " is-member" : ""}`;
       btn.setAttribute("role", "listitem");
       const name = document.createElement("span");
-      name.textContent = arc.title || (state.lang === "zh" ? "未命名合集" : "Untitled");
+      name.textContent = coll.title || (state.lang === "zh" ? "未命名合集" : "Untitled");
       const meta = document.createElement("span");
       meta.className = "mono muted";
-      meta.textContent = `${allIn ? "✓ " : ""}${members.length}`;
+      meta.textContent = `${allIn ? "✓ " : ""}${coll.photo_count ?? members.length}`;
       btn.append(name, meta);
-      btn.onclick = () => toggleCollectionMembership(arc.id);
+      btn.onclick = () => toggleCollectionMembership(coll.id);
       list.appendChild(btn);
     });
   }
 
-  function toggleCollectionMembership(archiveId) {
-    const arc = state.archives.find((a) => a.id === archiveId);
-    if (!arc) return;
-    const ids = state.collectionTargetIds;
-    arc.photoIds = arc.photoIds || [];
-    const allIn = ids.every((id) => arc.photoIds.includes(id));
-    if (allIn) {
-      arc.photoIds = arc.photoIds.filter((id) => !ids.includes(id));
-      if (!arc.photoIds.includes(arc.coverPhotoId)) arc.coverPhotoId = arc.photoIds[0] ?? null;
-    } else {
-      ids.forEach((id) => {
-        if (!arc.photoIds.includes(id)) arc.photoIds.push(id);
+  async function toggleCollectionMembership(collectionId) {
+    const coll = state.collections.find((c) => c.id === collectionId);
+    if (!coll) return;
+    const ids = state.collectionTargetIds.slice();
+    if (!ids.length) return;
+    const members = coll.photo_ids || [];
+    const allIn = ids.every((id) => members.includes(id));
+    const addIds = allIn ? [] : ids.filter((id) => !members.includes(id));
+    const removeIds = allIn ? ids : [];
+    try {
+      await bridgeCall("update_collection_photos", "POST", `/api/collections/${collectionId}/photos`, {
+        collection_id: collectionId,
+        add_ids: addIds,
+        remove_ids: removeIds,
       });
-      if (arc.coverPhotoId == null) arc.coverPhotoId = ids[0];
+      await refreshCollections();
+      renderCollectionPicker();
+      if (state.collectionGrid.open && state.collectionGrid.type === "collection" && state.collectionGrid.id === collectionId) {
+        reloadCollectionGrid().catch(() => {});
+      }
+      if (state.multiSelect.active) exitMultiSelect();
+      showToast(
+        allIn
+          ? (state.lang === "zh" ? `已从「${coll.title}」移出` : `Removed from "${coll.title}"`)
+          : (state.lang === "zh" ? `已加入「${coll.title}」` : `Added to "${coll.title}"`),
+        {
+          actionLabel: I18N[state.lang].undo,
+          onAction: async () => {
+            try {
+              await bridgeCall("update_collection_photos", "POST", `/api/collections/${collectionId}/photos`, {
+                collection_id: collectionId,
+                add_ids: removeIds,
+                remove_ids: addIds,
+              });
+              await refreshCollections();
+              if (state.collectionGrid.open && state.collectionGrid.type === "collection" && state.collectionGrid.id === collectionId) {
+                reloadCollectionGrid().catch(() => {});
+              }
+            } catch (err) {
+              showToast(errorText(err));
+            }
+          },
+          duration: 4500,
+        }
+      );
+    } catch (err) {
+      showToast(errorText(err));
     }
-    saveStoredArchives();
-    renderCollectionPicker();
-    renderOrganizeGrid();
-    if (state.viewerOpen) renderDetailCurrent(false);
-    showToast(
-      allIn
-        ? (state.lang === "zh" ? `已从「${arc.title}」移出` : `Removed from "${arc.title}"`)
-        : (state.lang === "zh" ? `已加入「${arc.title}」` : `Added to "${arc.title}"`)
-    );
   }
 
-  function createCollectionFromPicker() {
+  async function createCollectionFromPicker() {
     const input = document.getElementById("collectionNameInput");
     const title = input.value.trim();
     if (!title) {
@@ -2566,22 +2871,20 @@
       return;
     }
     const ids = state.collectionTargetIds.slice();
-    const arc = {
-      id: `arc_${Date.now()}`,
-      title,
-      keyword: title,
-      people: [],
-      photoIds: ids,
-      coverPhotoId: ids[0] ?? null,
-      createdAt: Date.now(),
-    };
-    state.archives.unshift(arc);
-    saveStoredArchives();
-    input.value = "";
-    renderCollectionPicker();
-    renderOrganizeGrid();
-    if (state.viewerOpen) renderDetailCurrent(false);
-    showToast(state.lang === "zh" ? `已新建合集「${title}」` : `Created "${title}"`);
+    try {
+      const created = await bridgeCall("create_collection", "POST", "/api/collections", {
+        title,
+        photo_ids: ids,
+      });
+      input.value = "";
+      await refreshCollections();
+      renderCollectionPicker();
+      if (state.multiSelect.active && ids.length) exitMultiSelect();
+      if (!ids.length) closeCollectionPicker();
+      showToast(state.lang === "zh" ? `已新建合集「${created.title}」` : `Created "${created.title}"`);
+    } catch (err) {
+      showToast(errorText(err));
+    }
   }
 
   function openDetailInfoSheet() {
@@ -2658,23 +2961,12 @@
 
   async function openPersonPhotos(person) {
     if (!person) return;
-    try {
-      const res = await queryPhotosBackend({ person_id: person.id }, 0, 120);
-      const list = res.results || [];
-      if (!list.length) {
-        showToast(state.lang === "zh" ? "该人物暂无照片" : "No photos for this person");
-        return;
-      }
-      openDetailViewer({
-        photos: list,
-        index: 0,
-        keyword: "",
-        people: [person],
-        sourceLabel: formatPersonName(person),
-      });
-    } catch (err) {
-      showToast(errorText(err));
-    }
+    await openCollectionGrid({
+      type: "person",
+      id: person.id,
+      person,
+      title: formatPersonName(person),
+    });
   }
 
   function renderPeopleOrbit() {
@@ -2698,6 +2990,20 @@
       if (allSection) allSection.classList.add("hidden");
       if (allActions) allActions.classList.add("hidden");
 
+      const hiddenBar = document.getElementById("peopleHiddenBar");
+      const hiddenBtn = document.getElementById("openHiddenPeopleBtn");
+      const hCount = Number((state.status && state.status.hidden_people_count) || 0);
+      if (hiddenBar && hiddenBtn) {
+        hiddenBar.classList.toggle("hidden", hCount === 0);
+        hiddenBtn.textContent = state.lang === "zh"
+          ? `已隐藏 ${hCount} 位人物 · 管理`
+          : `${pluralPeople(hCount)} hidden · Manage`;
+      }
+
+      const emptyActionBtn = document.getElementById("peopleEmptyActionBtn");
+      if (emptyActionBtn) emptyActionBtn.classList.add("hidden");
+
+      const recDisabled = Boolean(state.status && state.status.face_recognition_enabled === false);
       const prog = state.scanProgress;
       const facePackInstalled =
         !nativeGallery ||
@@ -2706,7 +3012,18 @@
             (state.status.packs || []).some((pk) => pk.id === "mobile_face" && pk.installed)
         );
 
-      if (prog && prog.running && prog.phase === "clustering") {
+      if (recDisabled) {
+        sub.textContent = "";
+        if (emptyText) {
+          emptyText.textContent = state.lang === "zh"
+            ? "人物识别已关闭"
+            : "People recognition is off";
+        }
+        if (emptyActionBtn) {
+          emptyActionBtn.classList.remove("hidden");
+          emptyActionBtn.textContent = I18N[state.lang].enable_people_recognition;
+        }
+      } else if (prog && prog.running && prog.phase === "clustering") {
         sub.textContent = state.lang === "zh" ? "聚类中…" : "Grouping…";
         if (emptyText) {
           emptyText.textContent =
@@ -2736,7 +3053,7 @@
       }
 
       emptyNote.classList.remove("hidden");
-      // Render calm Figma orbital placeholder circles
+      // Render calm orbital placeholder circles
       ORBIT_SLOTS.forEach((slot) => {
         const node = document.createElement("div");
         node.className = "orbit-node is-placeholder";
@@ -2751,6 +3068,15 @@
     }
 
     emptyNote.classList.add("hidden");
+    const hiddenBar = document.getElementById("peopleHiddenBar");
+    const hiddenBtn = document.getElementById("openHiddenPeopleBtn");
+    const hCount = Number((state.status && state.status.hidden_people_count) || 0);
+    if (hiddenBar && hiddenBtn) {
+      hiddenBar.classList.toggle("hidden", hCount === 0);
+      hiddenBtn.textContent = state.lang === "zh"
+        ? `已隐藏 ${hCount} 位人物 · 管理`
+        : `${pluralPeople(hCount)} hidden · Manage`;
+    }
     const sorted = state.people
       .slice()
       .sort((a, b) => Number(b.photo_count || 0) - Number(a.photo_count || 0));
@@ -2892,100 +3218,649 @@
   }
 
   function renderOrganizeGrid() {
+    const userGrid = document.getElementById("userCollectionsGrid");
+    const userCount = document.getElementById("myCollectionsCount");
+    const userEmpty = document.getElementById("userCollectionsEmpty");
     const grid = document.getElementById("archiveGrid");
+    const toolsGrid = document.getElementById("cleanupToolsGrid");
     if (!grid) return;
-    grid.innerHTML = "";
 
-    const cards = [];
-    // 1. User-archived collections created from Screen 4 归档 button
-    state.archives.forEach((arc) => {
-      cards.push({
-        type: "user-archive",
-        id: arc.id,
-        title: arc.title || arc.keyword || (state.lang === "zh" ? "整理集" : "Collection"),
-        keyword: arc.keyword || arc.title || "",
-        people: arc.people || [],
-        photoIds: arc.photoIds || [],
-        coverPhotoId: arc.coverPhotoId,
-        countText: pluralPhotos((arc.photoIds || []).length),
+    // 1. My Collections (SQLite)
+    if (userGrid) {
+      userGrid.innerHTML = "";
+      if (userCount) userCount.textContent = String(state.collections.length);
+      if (userEmpty) userEmpty.classList.toggle("hidden", state.collections.length > 0);
+      state.collections.forEach((coll) => {
+        const item = {
+          type: "collection",
+          id: coll.id,
+          title: coll.title,
+          coverPhotoId: coll.cover_photo_id ?? null,
+          countText: pluralPhotos(coll.photo_count || 0),
+        };
+        const onTap = () => openCollectionGrid({ type: "collection", id: coll.id, title: coll.title });
+        const onLong = () => openCollectionMenu(coll);
+        userGrid.appendChild(createArchiveUnitCard(item, onTap, onLong));
       });
-    });
+    }
 
-    // 2. Smart built-in units. Counts come from the backend for the WHOLE library.
+    // 2. Highlights & Source Albums
+    grid.innerHTML = "";
     const favTotal = Number((state.status && state.status.total_favorites) || 0);
-    const localFav = state.photos.find((p) => p.is_favorite);
-    cards.push({
-      type: "favorites",
-      title: state.lang === "zh" ? "收藏" : "Favorites",
-      keyword: state.lang === "zh" ? "收藏" : "Favorites",
-      coverPhotoId: localFav ? localFav.id : null,
-      countText: pluralPhotos(favTotal),
+    const favCover = (state.status && state.status.favorite_cover_photo_id) ||
+      (state.photos.find((p) => p.is_favorite)?.id ?? null);
+    grid.appendChild(
+      createArchiveUnitCard(
+        {
+          type: "favorites",
+          title: state.lang === "zh" ? "收藏" : "Favorites",
+          coverPhotoId: favCover,
+          countText: pluralPhotos(favTotal),
+        },
+        () => openCollectionGrid({
+          type: "favorites",
+          title: state.lang === "zh" ? "收藏" : "Favorites",
+        })
+      )
+    );
+
+    const albums = ((state.status && state.status.albums) || []).filter((a) => a.count > 0);
+    albums.slice(0, 11).forEach((alb) => {
+      const display = formatSourceAlbumName(alb.name);
+      grid.appendChild(
+        createArchiveUnitCard(
+          {
+            type: "album",
+            title: display,
+            coverPhotoId: alb.cover_photo_id ?? null,
+            countText: pluralPhotos(alb.count),
+          },
+          () => openCollectionGrid({
+            type: "album",
+            album: alb.name,
+            title: display,
+          })
+        )
+      );
     });
 
-    const burstCover = state.similarGroups.length && state.similarGroups[0].photos && state.similarGroups[0].photos[0]
-      ? state.similarGroups[0].photos[0].id
-      : null;
-    cards.push({
-      type: "bursts",
-      title: state.lang === "zh" ? "相似连拍" : "Similar Bursts",
-      coverPhotoId: burstCover,
-      countText: pluralGroups(state.similarGroups.length),
-    });
+    // 3. Cleanup Tools
+    if (toolsGrid) {
+      toolsGrid.innerHTML = "";
+      const burstCover = state.similarGroups.length && state.similarGroups[0].photos && state.similarGroups[0].photos[0]
+        ? state.similarGroups[0].photos[0].id
+        : null;
+      toolsGrid.appendChild(
+        createArchiveUnitCard(
+          {
+            type: "bursts",
+            title: state.lang === "zh" ? "相似连拍" : "Similar Bursts",
+            coverPhotoId: burstCover,
+            countText: pluralGroups(state.similarGroups.length),
+          },
+          () => openCleanupOverlay()
+        )
+      );
 
-    const rejSummary = (state.status && state.status.rejected_summary) || {};
-    const rejCount = rejSummary.count || 0;
-    const rejIds = rejSummary.photo_ids || [];
-    cards.push({
-      type: "rejected",
-      title: state.lang === "zh" ? "待清理废片" : "Flagged",
-      coverPhotoId: rejIds.length ? rejIds[0] : null,
-      countText: pluralPhotos(rejCount),
-    });
+      const rejSummary = (state.status && state.status.rejected_summary) || {};
+      const rejCount = rejSummary.count || 0;
+      const rejIds = rejSummary.photo_ids || [];
+      toolsGrid.appendChild(
+        createArchiveUnitCard(
+          {
+            type: "rejected",
+            title: state.lang === "zh" ? "待删除" : "To Delete",
+            coverPhotoId: rejIds.length ? rejIds[0] : null,
+            countText: pluralPhotos(rejCount),
+          },
+          () => openCollectionGrid({
+            type: "rejected",
+            title: state.lang === "zh" ? "待删除" : "To Delete",
+          })
+        )
+      );
 
-    cards.forEach((item) => {
-      const onTap = async () => {
-        if (item.type === "bursts" || item.type === "rejected") {
-          openCleanupOverlay();
-          return;
-        }
-        let list = [];
+      const delCount = Number((state.status && state.status.deleted_assets_count) || 0);
+      if (delCount > 0) {
+        toolsGrid.appendChild(
+          createArchiveUnitCard(
+            {
+              type: "removed",
+              title: state.lang === "zh" ? "已移除照片" : "Removed",
+              coverPhotoId: null,
+              countText: pluralPhotos(delCount),
+            },
+            () => triggerRestoreRemoved()
+          )
+        );
+      }
+    }
+  }
+
+  // ==================== ACTION SHEET & PERSON MERGE ====================
+  function openActionSheet(title, items) {
+    state.actionSheetOpen = true;
+    document.getElementById("actionSheetTitle").textContent = title;
+    const list = document.getElementById("actionSheetList");
+    list.innerHTML = "";
+    items.forEach((it) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `action-sheet-item${it.danger ? " danger" : ""}`;
+      btn.setAttribute("role", "listitem");
+      const label = document.createElement("span");
+      label.textContent = it.label;
+      btn.appendChild(label);
+      if (it.meta) {
+        const meta = document.createElement("span");
+        meta.className = "mono muted";
+        meta.textContent = it.meta;
+        btn.appendChild(meta);
+      }
+      btn.onclick = () => {
+        closeActionSheet();
+        it.onClick();
+      };
+      list.appendChild(btn);
+    });
+    document.getElementById("actionSheetModal").classList.remove("hidden");
+    syncLayerAccessibility(document.getElementById("actionSheetCancelBtn"));
+  }
+
+  function closeActionSheet() {
+    state.actionSheetOpen = false;
+    document.getElementById("actionSheetModal").classList.add("hidden");
+    syncLayerAccessibility();
+  }
+
+  function openCollectionMenu(coll) {
+    if (!coll) return;
+    openActionSheet(coll.title, [
+      {
+        label: state.lang === "zh" ? "重命名合集" : "Rename collection",
+        onClick: () => openRenameCollectionModal(coll),
+      },
+      {
+        label: state.lang === "zh" ? "更换封面" : "Change cover",
+        onClick: async () => {
+          await openCollectionGrid({
+            type: "collection",
+            id: coll.id,
+            title: state.lang === "zh" ? "点选一张作为封面" : "Pick a cover photo",
+            pickCoverMode: true,
+          });
+        },
+      },
+      {
+        label: state.lang === "zh" ? "删除合集" : "Delete collection",
+        danger: true,
+        onClick: async () => {
+          const ok = await confirmDialog({
+            title: state.lang === "zh" ? `删除合集「${coll.title}」？` : `Delete collection "${coll.title}"?`,
+            note: state.lang === "zh" ? "只删除合集本身，照片不会被删除。" : "Only the collection is deleted. Photos are kept.",
+            ok: state.lang === "zh" ? "删除合集" : "Delete",
+          });
+          if (!ok) return;
+          try {
+            await bridgeCall("delete_collection", "POST", `/api/collections/${coll.id}/delete`, {
+              collection_id: coll.id,
+            });
+            if (state.collectionGrid.open && state.collectionGrid.type === "collection" && state.collectionGrid.id === coll.id) {
+              closeCollectionGrid();
+            }
+            await refreshCollections();
+            showToast(state.lang === "zh" ? `已删除合集「${coll.title}」` : `Deleted "${coll.title}"`);
+          } catch (err) {
+            showToast(errorText(err));
+          }
+        },
+      },
+    ]);
+  }
+
+  async function openHiddenPeopleSheet() {
+    try {
+      const hidden = await bridgeCall("list_hidden_people", "GET", "/api/people/hidden");
+      state.hiddenPeople = Array.isArray(hidden) ? hidden : [];
+      if (!state.hiddenPeople.length) {
+        showToast(state.lang === "zh" ? "没有已隐藏的人物" : "No hidden people");
+        return;
+      }
+      openActionSheet(
+        state.lang === "zh" ? "已隐藏的人物" : "Hidden people",
+        state.hiddenPeople.map((person) => ({
+          label: formatPersonName(person),
+          meta: `${pluralPhotos(person.photo_count)} · ${state.lang === "zh" ? "取消隐藏" : "Unhide"}`,
+          onClick: async () => {
+            try {
+              await bridgeCall("set_person_hidden", "POST", `/api/people/${person.id}/hide`, {
+                person_id: person.id,
+                hidden: false,
+              });
+              await Promise.all([refreshPeople(), refreshStatus()]);
+              showToast(state.lang === "zh" ? "已恢复显示人物" : "Person restored");
+            } catch (err) {
+              showToast(errorText(err));
+            }
+          },
+        }))
+      );
+    } catch (err) {
+      showToast(errorText(err));
+    }
+  }
+
+  function openPersonMergeModal(sourcePerson) {
+    const targets = state.people.filter((p) => p.id !== sourcePerson.id);
+    if (!targets.length) {
+      showToast(state.lang === "zh" ? "没有其他可合并的人物" : "No other people to merge into");
+      return;
+    }
+    state.personMergeOpen = true;
+    document.getElementById("personMergeTitle").textContent =
+      state.lang === "zh"
+        ? `将「${formatPersonName(sourcePerson)}」合并到…`
+        : `Merge "${formatPersonName(sourcePerson)}" into…`;
+    const list = document.getElementById("personMergeList");
+    list.innerHTML = "";
+    targets.forEach((target) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "person-merge-item";
+      btn.setAttribute("role", "listitem");
+      const left = document.createElement("span");
+      left.className = "person-merge-left";
+      const img = document.createElement("img");
+      img.className = "person-merge-avatar";
+      img.alt = formatPersonName(target);
+      setPersonAvatarImg(img, target);
+      const name = document.createElement("span");
+      name.textContent = formatPersonName(target);
+      left.append(img, name);
+      const cnt = document.createElement("span");
+      cnt.className = "mono muted";
+      cnt.textContent = pluralPhotos(target.photo_count);
+      btn.append(left, cnt);
+      btn.onclick = async () => {
+        closePersonMergeModal();
         try {
-          list = await resolveArchivePhotos(item);
+          const merged = await bridgeCall("merge_people", "POST", "/api/people/merge", {
+            source_id: sourcePerson.id,
+            target_id: target.id,
+          });
+          await Promise.all([refreshPeople(), refreshStatus()]);
+          await openCollectionGrid({
+            type: "person",
+            id: merged.id,
+            person: merged,
+            title: formatPersonName(merged),
+          });
+          showToast(state.lang === "zh" ? "已合并人物" : "People merged");
         } catch (err) {
           showToast(errorText(err));
-          return;
         }
-        if (!list.length) {
-          showToast(state.lang === "zh" ? "该整理集暂无照片" : "No photos in this set");
-          return;
-        }
-        openDetailViewer({
-          photos: list,
-          index: Math.max(0, list.length - 1),
-          keyword: item.keyword || item.title,
-          people: item.people || [],
-          sourceLabel: item.title,
-          archiveId: item.type === "user-archive" ? item.id : null,
-        });
       };
-
-      const onLong = item.type === "user-archive"
-        ? async () => {
-            const ok = await confirmDialog({
-              title: state.lang === "zh" ? `删除合集「${item.title}」？` : `Delete collection "${item.title}"?`,
-              note: state.lang === "zh" ? "只删除合集本身，照片不会被删除。" : "Only the collection is deleted. Photos are kept.",
-              ok: state.lang === "zh" ? "删除合集" : "Delete",
-            });
-            if (!ok) return;
-            state.archives = state.archives.filter((a) => a.id !== item.id);
-            saveStoredArchives();
-            renderOrganizeGrid();
-            showToast(state.lang === "zh" ? `已移除整理集「${item.title}」` : `Removed "${item.title}"`);
-          }
-        : null;
-
-      grid.appendChild(createArchiveUnitCard(item, onTap, onLong));
+      list.appendChild(btn);
     });
+    document.getElementById("personMergeModal").classList.remove("hidden");
+    syncLayerAccessibility(document.getElementById("personMergeCancelBtn"));
+  }
+
+  function closePersonMergeModal() {
+    state.personMergeOpen = false;
+    document.getElementById("personMergeModal").classList.add("hidden");
+    syncLayerAccessibility();
+  }
+
+  // ==================== UNIFIED COLLECTION GRID OVERLAY (A-02 / A-09) ====================
+  async function openCollectionGrid(spec) {
+    state.collectionGrid = {
+      open: true,
+      type: spec.type || "",
+      id: spec.id ?? null,
+      title: spec.title || "",
+      subtitle: "",
+      person: spec.person || null,
+      album: spec.album || "",
+      color: spec.color || "",
+      photos: [],
+      total: 0,
+      hasMore: false,
+      loading: true,
+      pickCoverMode: Boolean(spec.pickCoverMode),
+      scrollTop: 0,
+    };
+    const overlay = document.getElementById("collectionGridOverlay");
+    overlay.classList.remove("hidden");
+    const scroller = document.getElementById("collectionGridScroll");
+    if (scroller) scroller.scrollTop = 0;
+    syncBottomNavVisibility();
+    renderCollectionGridView();
+    syncLayerAccessibility(document.getElementById("collectionGridBackBtn"));
+    await reloadCollectionGrid(false);
+  }
+
+  function closeCollectionGrid() {
+    if (state.multiSelect.active && state.multiSelect.context === "collectionGrid") {
+      exitMultiSelect();
+    }
+    state.collectionGrid.open = false;
+    state.collectionGrid.pickCoverMode = false;
+    document.getElementById("collectionGridOverlay").classList.add("hidden");
+    syncBottomNavVisibility();
+    syncLayerAccessibility();
+  }
+
+  async function reloadCollectionGrid(append = false) {
+    const cg = state.collectionGrid;
+    if (!cg.open) return;
+    if (append && (!cg.hasMore || cg.loading)) return;
+    const offset = append ? cg.photos.length : 0;
+    cg.loading = true;
+    renderCollectionGridView();
+    try {
+      let res;
+      if (cg.type === "collection") {
+        res = await bridgeCall(
+          "collection_photos",
+          "GET",
+          `/api/collections/${cg.id}/photos?offset=${offset}&limit=120`,
+          { collection_id: cg.id, offset, limit: 120 }
+        );
+      } else if (cg.type === "favorites") {
+        res = await queryPhotosBackend({ favorites_only: true }, offset, 120);
+      } else if (cg.type === "album") {
+        res = await queryPhotosBackend({ album: cg.album }, offset, 120);
+      } else if (cg.type === "person") {
+        res = await queryPhotosBackend({ person_id: cg.id }, offset, 120);
+      } else if (cg.type === "rejected") {
+        res = await queryPhotosBackend({ cull: "rejected" }, offset, 120);
+      } else if (cg.type === "color") {
+        res = await queryPhotosBackend({ color: cg.color }, offset, 120);
+      } else {
+        res = { results: [], total_in_scope: 0, has_more: false };
+      }
+      if (!cg.open) return;
+      const page = res.results || [];
+      cg.photos = append ? cg.photos.concat(page) : page;
+      cg.total = res.total_in_scope == null ? cg.photos.length : res.total_in_scope;
+      cg.hasMore = Boolean(res.has_more && page.length);
+    } catch (err) {
+      showToast(errorText(err));
+    } finally {
+      cg.loading = false;
+      if (cg.open) renderCollectionGridView();
+    }
+  }
+
+  function renderCollectionGridView() {
+    const cg = state.collectionGrid;
+    const titleEl = document.getElementById("collectionGridTitle");
+    const subEl = document.getElementById("collectionGridSubtitle");
+    const menuBtn = document.getElementById("collectionGridMenuBtn");
+    const selectBtn = document.getElementById("collectionGridSelectBtn");
+    const hero = document.getElementById("personHomeHero");
+    const rejBar = document.getElementById("rejectedActionsBar");
+    const tilesEl = document.getElementById("collectionGridTiles");
+    const moreBtn = document.getElementById("collectionGridMore");
+    const emptyEl = document.getElementById("collectionGridEmpty");
+    const emptyText = document.getElementById("collectionGridEmptyText");
+
+    titleEl.textContent = cg.title || "";
+    subEl.textContent = cg.pickCoverMode
+      ? (state.lang === "zh" ? "点选一张作为封面" : "Tap a photo as cover")
+      : (cg.total > 0 || !cg.loading ? pluralPhotos(cg.total) : "");
+    menuBtn.classList.toggle("hidden", cg.type !== "collection" || cg.pickCoverMode);
+    selectBtn.classList.toggle("hidden", cg.pickCoverMode || !cg.photos.length);
+
+    if (cg.type === "person" && cg.person) {
+      hero.classList.remove("hidden");
+      const av = document.getElementById("personHomeAvatar");
+      av.innerHTML = "";
+      const img = document.createElement("img");
+      img.alt = formatPersonName(cg.person);
+      setPersonAvatarImg(img, cg.person);
+      av.appendChild(img);
+      document.getElementById("personHomeName").textContent = formatPersonName(cg.person);
+      document.getElementById("personHomeMeta").textContent = pluralPhotos(cg.total || cg.person.photo_count || 0);
+    } else {
+      hero.classList.add("hidden");
+    }
+
+    rejBar.classList.toggle("hidden", cg.type !== "rejected" || !cg.photos.length);
+    tilesEl.innerHTML = "";
+
+    if (!cg.photos.length && !cg.loading) {
+      emptyEl.classList.remove("hidden");
+      emptyText.textContent = cg.type === "favorites"
+        ? (state.lang === "zh" ? "还没有收藏的照片" : "No favorited photos yet")
+        : cg.type === "rejected"
+          ? (state.lang === "zh" ? "当前没有待删除的照片" : "No photos flagged for deletion")
+          : (state.lang === "zh" ? "这里还没有照片" : "No photos here yet");
+      moreBtn.classList.add("hidden");
+      return;
+    }
+    emptyEl.classList.add("hidden");
+
+    const frag = document.createDocumentFragment();
+    cg.photos.forEach((p, idx) => {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "collection-tile";
+      tile.dataset.pid = String(p.id);
+      tile.setAttribute("role", "listitem");
+      tile.setAttribute("aria-label", p.filename || `Photo ${p.id}`);
+      const img = document.createElement("img");
+      img.src = thumbUrl(p.id);
+      img.alt = p.filename || "";
+      img.loading = "lazy";
+      attachFallback(img, p.id, false);
+      tile.appendChild(img);
+      if (p.is_favorite) {
+        const fav = document.createElement("span");
+        fav.className = "tile-fav";
+        fav.textContent = "♥";
+        tile.appendChild(fav);
+      }
+      const check = document.createElement("span");
+      const msHere = state.multiSelect.active && state.multiSelect.context === "collectionGrid";
+      check.className = `tile-select-check${msHere ? "" : " hidden"}`;
+      const isSel = msHere && state.multiSelect.selectedIds.has(p.id);
+      check.textContent = isSel ? "✓" : "";
+      tile.classList.toggle("is-selected", isSel);
+      tile.appendChild(check);
+
+      attachLongPress(tile, {
+        onLongPress: () => {
+          if (!cg.pickCoverMode) enterMultiSelect("collectionGrid", p.id);
+        },
+        onTap: async () => {
+          if (cg.pickCoverMode && cg.type === "collection") {
+            try {
+              await bridgeCall("set_collection_cover", "POST", `/api/collections/${cg.id}/cover`, {
+                collection_id: cg.id,
+                photo_id: p.id,
+              });
+              await refreshCollections();
+              cg.pickCoverMode = false;
+              const coll = state.collections.find((c) => c.id === cg.id);
+              if (coll) cg.title = coll.title;
+              renderCollectionGridView();
+              showToast(state.lang === "zh" ? "已更新合集封面" : "Cover updated");
+            } catch (err) {
+              showToast(errorText(err));
+            }
+            return;
+          }
+          if (state.multiSelect.active && state.multiSelect.context === "collectionGrid") {
+            toggleMultiSelectId(p.id);
+            return;
+          }
+          openDetailViewer({
+            photos: cg.photos,
+            index: idx,
+            keyword: "",
+            people: cg.type === "person" && cg.person ? [cg.person] : [],
+            sourceLabel: cg.title,
+            archiveId: cg.type === "collection" ? cg.id : null,
+            fromSearch: false,
+          });
+        },
+        delay: 360,
+      });
+      frag.appendChild(tile);
+    });
+    tilesEl.appendChild(frag);
+    moreBtn.classList.toggle("hidden", !cg.hasMore);
+    moreBtn.disabled = cg.loading;
+    moreBtn.textContent = state.lang === "zh"
+      ? `加载更多（${cg.photos.length} / ${cg.total}）`
+      : `Load more (${cg.photos.length} / ${cg.total})`;
+  }
+
+  // ==================== MULTI-SELECT + DRAG SELECT (A-04) ====================
+  function getActiveMultiSelectContainer() {
+    if (state.multiSelect.context === "collectionGrid") return document.getElementById("collectionGridTiles");
+    if (state.multiSelect.context === "search") return document.getElementById("searchResultsGrid");
+    return document.getElementById("photoGrid");
+  }
+
+  function getActiveMultiSelectIdsPool() {
+    if (state.multiSelect.context === "collectionGrid") return state.collectionGrid.photos.map((p) => p.id);
+    if (state.multiSelect.context === "search") return state.triagePhotos.map((p) => p.id);
+    return state.photos.map((p) => p.id);
+  }
+
+  function enterMultiSelect(context, initialId = null) {
+    state.multiSelect.active = true;
+    state.multiSelect.context = context;
+    state.multiSelect.selectedIds = new Set();
+    if (initialId != null) state.multiSelect.selectedIds.add(Number(initialId));
+    syncMultiSelectChrome();
+    syncMultiSelectTileClasses();
+  }
+
+  function exitMultiSelect() {
+    state.multiSelect.active = false;
+    state.multiSelect.selectedIds.clear();
+    state.multiSelect.dragging = false;
+    state.multiSelect.lastHoverId = null;
+    syncMultiSelectChrome();
+    syncMultiSelectTileClasses();
+  }
+
+  function toggleMultiSelectId(id) {
+    const num = Number(id);
+    if (state.multiSelect.selectedIds.has(num)) {
+      state.multiSelect.selectedIds.delete(num);
+      if (state.multiSelect.selectedIds.size === 0) {
+        exitMultiSelect();
+        return;
+      }
+    } else {
+      state.multiSelect.selectedIds.add(num);
+    }
+    syncMultiSelectChrome();
+    syncMultiSelectTileClasses();
+  }
+
+  function syncMultiSelectTileClasses() {
+    document.querySelectorAll(".photo-tile, .collection-tile, .result-tile").forEach((tile) => {
+      const pid = Number(tile.dataset.pid);
+      const inCtx =
+        state.multiSelect.active &&
+        ((state.multiSelect.context === "photos" && tile.classList.contains("photo-tile")) ||
+          (state.multiSelect.context === "collectionGrid" && tile.classList.contains("collection-tile")) ||
+          (state.multiSelect.context === "search" && tile.classList.contains("result-tile")));
+      const isSel = inCtx && state.multiSelect.selectedIds.has(pid);
+      tile.classList.toggle("is-selected", isSel);
+      const chk = tile.querySelector(".tile-select-check");
+      if (chk) {
+        chk.classList.toggle("hidden", !inCtx);
+        chk.textContent = isSel ? "✓" : "";
+      }
+    });
+  }
+
+  function syncMultiSelectChrome() {
+    const active = state.multiSelect.active;
+    const hdr = document.getElementById("multiSelectHeader");
+    const bar = document.getElementById("multiSelectBar");
+    const countEl = document.getElementById("msCountText");
+    const ctxBtn = document.getElementById("msRemoveFromContextBtn");
+    const ctxLabel = document.getElementById("msRemoveFromContextLabel");
+    const count = state.multiSelect.selectedIds.size;
+
+    if (hdr) hdr.classList.toggle("hidden", !active);
+    if (bar) bar.classList.toggle("hidden", !active);
+    if (countEl) {
+      countEl.textContent = state.lang === "zh" ? `已选 ${count} 张` : `${count} selected`;
+    }
+    const disableActions = count === 0;
+    ["msShareBtn", "msFavBtn", "msCollectBtn", "msDeleteBtn", "msRemoveFromContextBtn"].forEach((id) => {
+      const b = document.getElementById(id);
+      if (b) b.disabled = disableActions;
+    });
+    if (ctxBtn && ctxLabel) {
+      const showCtx =
+        active &&
+        state.multiSelect.context === "collectionGrid" &&
+        (state.collectionGrid.type === "collection" || state.collectionGrid.type === "person");
+      ctxBtn.classList.toggle("hidden", !showCtx);
+      if (showCtx) {
+        ctxLabel.textContent = state.collectionGrid.type === "collection"
+          ? (state.lang === "zh" ? "移出合集" : "Remove")
+          : (state.lang === "zh" ? "移出此人" : "Unlink");
+      }
+    }
+    syncBottomNavVisibility();
+  }
+
+  // ==================== SHARE & SAFE TRASH HELPERS (N-01 / N-02) ====================
+  async function sharePhotosByIds(ids) {
+    const list = (ids || []).filter((x) => x != null);
+    if (!list.length) return;
+    if (nativeGallery) {
+      try {
+        await window.__TAURI__.core.invoke("share_photos", {
+          ids: list,
+          title: state.lang === "zh" ? "分享照片" : "Share photos",
+        });
+        return;
+      } catch (err) {
+        showToast(errorText(err));
+        return;
+      }
+    }
+    if (navigator.share && list.length === 1) {
+      const p = state.photos.find((x) => x.id === list[0]) || state.viewerPhotosList.find((x) => x.id === list[0]);
+      try {
+        await navigator.share({ title: (p && p.filename) || "Aperdex Photo", text: p ? getPhotoLocationLabel(p) : "" });
+        return;
+      } catch (_) {}
+    }
+    showToast(state.lang === "zh" ? `已准备分享 ${list.length} 张照片` : `Ready to share ${pluralPhotos(list.length)}`);
+  }
+
+  async function triggerRestoreRemoved() {
+    const ok = await confirmDialog({
+      title: state.lang === "zh" ? "恢复已移除的照片？" : "Restore removed photos?",
+      note: state.lang === "zh"
+        ? "之前从 Aperdex 移除、但仍在系统相册里的照片会在重新分析后回来。"
+        : "Photos removed from Aperdex that still exist on the device will return after analysis.",
+      ok: state.lang === "zh" ? "恢复" : "Restore",
+      danger: false,
+    });
+    if (!ok) return;
+    try {
+      const res = await bridgeCall("restore_deleted_photos", "POST", "/api/photos/restore-deleted");
+      const n = typeof res === "number" ? res : Number((res && (res.restored ?? res.count)) || 0);
+      showToast(state.lang === "zh" ? `已恢复 ${n} 张，正在重新分析` : `Restored ${n}, analyzing…`);
+      await refreshStatus();
+      startIndex().catch((err) => showToast(errorText(err)));
+    } catch (err) {
+      showToast(errorText(err));
+    }
   }
 
   function openSettingsSheet() {
@@ -3041,17 +3916,54 @@
 
   async function removeFromIndex() {
     if (!canRead() || !removalIds.length) return;
-    const ids = removalIds;
+    const ids = removalIds.slice();
     const revision = state.accessRevision;
     closeRemoval();
     try {
       const result = await bridgeCall("delete_photos", "POST", "/api/photos/delete", {
         ids,
         remove_files: false,
+        move_to_trash: Boolean(nativeGallery),
       });
       if (revision !== state.accessRevision) return;
-      showToast(state.lang === "zh" ? `已移除 ${result.deleted} 张，原图仍在系统相册，重新扫描也不会再出现` : `Removed ${pluralPhotos(result.deleted)}. Originals kept; they won't return on rescan.`);
-      await Promise.all([refreshStatus(), refreshCleanup(), refreshPhotos(), refreshTimeline(), refreshPeople()]);
+      if (result && result.canceled) {
+        showToast(state.lang === "zh" ? "已取消删除" : "Deletion canceled");
+        return;
+      }
+      const deletedSet = new Set(ids);
+      if (state.multiSelect.active) exitMultiSelect();
+      if (state.viewerOpen) {
+        const nextList = state.viewerPhotosList.filter((p) => !deletedSet.has(p.id));
+        if (!nextList.length) {
+          closeViewer();
+        } else {
+          state.viewerPhotosList = nextList;
+          state.viewerIndex = Math.min(state.viewerIndex, nextList.length - 1);
+          renderDetailFilmstrip();
+          renderDetailCurrent(true);
+        }
+      }
+      if (state.collectionGrid.open) {
+        state.collectionGrid.photos = state.collectionGrid.photos.filter((p) => !deletedSet.has(p.id));
+        state.collectionGrid.total = Math.max(0, state.collectionGrid.total - ids.length);
+        renderCollectionGridView();
+      }
+      const msg = result && result.mode === "system_trash"
+        ? (state.lang === "zh"
+            ? `已移到回收站 ${result.deleted} 张，30 天内可在系统相册恢复`
+            : `Moved ${pluralPhotos(result.deleted)} to Trash`)
+        : (state.lang === "zh"
+            ? `已移除 ${result.deleted} 张，重新分析也不会再出现`
+            : `Removed ${pluralPhotos(result.deleted)}. They won't return on rescan.`);
+      showToast(msg);
+      await Promise.all([
+        refreshStatus(),
+        refreshCollections(),
+        refreshCleanup(),
+        refreshPhotos(),
+        refreshTimeline(),
+        refreshPeople(),
+      ]);
     } catch (err) {
       showToast(errorText(err));
     }
@@ -3199,9 +4111,10 @@
     document.getElementById("openSearchBtn").disabled = needAccess;
   }
 
-  async function startIndex() {
+  async function startIndex(silent = false) {
     if ((state.scanProgress && state.scanProgress.running) || !canRead()) return;
     const revision = state.accessRevision;
+    state.silentScanCheck = Boolean(silent);
     state.lastIndexedRefreshCount = 0;
     const progress = await bridgeCall("scan_device_gallery", "POST", "/api/scan/start");
     if (revision === state.accessRevision) applyScanProgress(progress, false);
@@ -3216,6 +4129,10 @@
     closeTriageOverlay({ returnToSearch: false });
     closeSearchOverlay({ clearReturnContext: true });
     closeCleanupOverlay();
+    closeCollectionGrid();
+    closeActionSheet();
+    closePersonMergeModal();
+    exitMultiSelect();
     closeRemoval();
     closeClearFaceModal();
     closeRenameModal();
@@ -3268,16 +4185,18 @@
       if (fullRefresh) {
         await Promise.all([
           refreshStatus(),
+          refreshCollections(),
           refreshPhotos(),
           refreshTimeline(),
           refreshPeople(),
           state.activeTab === "tabCleanup" && refreshCleanup(),
         ]);
-        await startIndex();
+        const hasLibrary = Boolean(state.status && state.status.total_photos > 0);
+        await startIndex(!ask && hasLibrary);
       } else {
         // Resume with unchanged access: keep the current view and scroll position.
-        await Promise.all([refreshStatus(), refreshTimeline()]);
-        if (state.access === "limited") await startIndex();
+        await Promise.all([refreshStatus(), refreshCollections(), refreshTimeline()]);
+        if (state.access === "limited") await startIndex(true);
       }
     } catch (err) {
       if (!checked) {
@@ -3319,30 +4238,32 @@
       : "";
 
     if (p.running) {
-      banner.classList.remove("hidden");
+      const suppressForSilentCheck = Boolean(state.silentScanCheck && (Number(p.indexed) || 0) === 0);
+      banner.classList.toggle("hidden", suppressForSilentCheck);
+      if (p.indexed > 0) state.silentScanCheck = false;
       if (stopBtn) stopBtn.textContent = I18N[state.lang].pause;
       if (p.phase === "discovering") {
         document.getElementById("scanBannerTitle").textContent =
-          state.lang === "zh" ? "正在发现相册照片…" : "Discovering photos…";
-        document.getElementById("scanBannerFile").textContent = p.current_file || "";
+          state.lang === "zh" ? "正在检查新增照片…" : "Checking for new photos…";
+        document.getElementById("scanBannerFile").textContent = "";
         document.getElementById("scanBannerBar").style.width = "8%";
       } else if (p.phase === "clustering") {
         document.getElementById("scanBannerTitle").textContent =
-          state.lang === "zh" ? "正在聚类人物分组…" : "Grouping people…";
+          state.lang === "zh" ? "正在分组人物…" : "Grouping people…";
         document.getElementById("scanBannerFile").textContent =
           state.lang === "zh"
-            ? "照片已索引完成，正在整理人物相册"
-            : "Photos indexed, organizing people groups";
+            ? "照片已分析完成，正在整理人物"
+            : "Photos analyzed, organizing people";
         document.getElementById("scanBannerBar").style.width = "99%";
       } else {
         document.getElementById("scanBannerTitle").textContent =
           state.lang === "zh"
-            ? `正在整理相册 ${processed} / ${total}（新增 ${p.indexed}）${eta ? ` · ${eta}` : ""}`
-            : `Indexing ${processed} / ${total} (+${p.indexed})${eta ? ` · ${eta}` : ""}`;
-        document.getElementById("scanBannerFile").textContent = p.current_file || skippedNote;
+            ? `正在分析照片 ${processed} / ${total}（新增 ${p.indexed}）${eta ? ` · ${eta}` : ""}`
+            : `Analyzing ${processed} / ${total} (+${p.indexed})${eta ? ` · ${eta}` : ""}`;
+        document.getElementById("scanBannerFile").textContent = skippedNote || (state.lang === "zh" ? "分析完全在本机完成" : "Runs privately on this device");
         document.getElementById("scanBannerBar").style.width = `${Math.max(4, Math.min(99, pct))}%`;
       }
-      scanBtn.textContent = state.lang === "zh" ? "暂停扫描" : "Pause scan";
+      scanBtn.textContent = state.lang === "zh" ? "暂停" : "Pause";
     } else if (resumablePause) {
       banner.classList.remove("hidden");
       if (stopBtn) stopBtn.textContent = I18N[state.lang].resume;
@@ -3382,7 +4303,7 @@
     const settingsSub = p.running
       ? (p.phase === "clustering"
           ? (state.lang === "zh" ? "正在合并相似人脸分组…" : "Merging detected face groups…")
-          : (p.current_file || skippedNote))
+          : (skippedNote || (state.lang === "zh" ? "分析完全在本机完成" : "Runs privately on this device")))
       : (p.phase === "failed"
           ? (p.last_error || (state.lang === "zh" ? "扫描遇到异常，请重试" : "Scan encountered an issue"))
           : (resumablePause
@@ -3778,6 +4699,7 @@
     }
     if (tabId === "tabCleanup") {
       renderOrganizeGrid();
+      refreshCollections().catch(() => {});
       refreshCleanup().catch(() => {});
       refreshStatus().catch(() => {});
     }
@@ -3795,22 +4717,59 @@
   }
 
   function openRenameModal(person) {
+    state.renameMode = "person";
     state.renamePersonId = person.id;
+    state.renameCollectionId = null;
+    document.getElementById("renameTitle").textContent = I18N[state.lang].rename_title;
     const input = document.getElementById("renameInput");
     input.value = person.name || formatPersonName(person) || "";
     document.getElementById("renameModal").classList.remove("hidden");
     syncLayerAccessibility(input);
   }
 
+  function openRenameCollectionModal(coll) {
+    state.renameMode = "collection";
+    state.renameCollectionId = coll.id;
+    state.renamePersonId = null;
+    document.getElementById("renameTitle").textContent =
+      state.lang === "zh" ? "重命名合集" : "Rename collection";
+    const input = document.getElementById("renameInput");
+    input.value = coll.title || "";
+    document.getElementById("renameModal").classList.remove("hidden");
+    syncLayerAccessibility(input);
+  }
+
   function closeRenameModal() {
     state.renamePersonId = null;
+    state.renameCollectionId = null;
+    state.renameMode = "person";
     document.getElementById("renameModal").classList.add("hidden");
     syncLayerAccessibility();
   }
 
   async function saveRenameModal() {
     const name = document.getElementById("renameInput").value.trim();
-    if (!state.renamePersonId || !name) return;
+    if (!name) return;
+    if (state.renameMode === "collection" && state.renameCollectionId != null) {
+      const cid = state.renameCollectionId;
+      try {
+        await bridgeCall("rename_collection", "POST", `/api/collections/${cid}/rename`, {
+          collection_id: cid,
+          title: name,
+        });
+        closeRenameModal();
+        await refreshCollections();
+        if (state.collectionGrid.open && state.collectionGrid.type === "collection" && state.collectionGrid.id === cid) {
+          state.collectionGrid.title = name;
+          renderCollectionGridView();
+        }
+        showToast(state.lang === "zh" ? "已更新合集名称" : "Collection renamed");
+      } catch (err) {
+        showToast(errorText(err));
+      }
+      return;
+    }
+    if (!state.renamePersonId) return;
     const personId = state.renamePersonId;
     try {
       await bridgeCall("rename_person", "POST", `/api/people/${personId}/rename`, {
@@ -3818,8 +4777,16 @@
         name,
       });
       closeRenameModal();
+      await refreshPeople();
+      if (state.collectionGrid.open && state.collectionGrid.type === "person" && state.collectionGrid.id === personId) {
+        const updated = state.people.find((p) => p.id === personId);
+        if (updated) {
+          state.collectionGrid.person = updated;
+          state.collectionGrid.title = formatPersonName(updated);
+          renderCollectionGridView();
+        }
+      }
       showToast(state.lang === "zh" ? "已更新人物名称" : "Person renamed");
-      refreshPeople().catch(() => {});
     } catch (err) {
       showToast(errorText(err));
     }
@@ -3928,7 +4895,16 @@
     setAriaLabel('.nav-btn[data-tab="tabPhotos"]', dict.recent_title);
     setAriaLabel('.nav-btn[data-tab="tabPeople"]', dict.people_title);
     setAriaLabel("#openSearchBtn", dict.search_title);
-    setAriaLabel("#openSettingsBtn", dict.settings_title);
+    document.querySelectorAll(".settings-trigger-btn").forEach((b) => b.setAttribute("aria-label", dict.settings_title));
+    setAriaLabel("#photoFilterBar", isZh ? "照片筛选" : "Photo filters");
+    setAriaLabel("#collectionGridBackBtn", isZh ? "返回" : "Back");
+    setAriaLabel("#viewerBottomFavBtn", dict.fav_short);
+    setAriaLabel("#viewerDeleteBtn", dict.delete_action);
+    setAriaLabel("#multiSelectHeader", isZh ? "多选操作栏" : "Selection toolbar");
+    setAriaLabel("#multiSelectBar", isZh ? "批量操作" : "Batch actions");
+    document.querySelectorAll("#defaultZoomSeg .seg-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.zoom) === state.zoomLevel);
+    });
     setAriaLabel("#zoomLevelPill", isZh ? "切换图库列数" : "Switch gallery columns");
     setAriaLabel("#timelineRail", isZh ? "时间线" : "Timeline");
     setAriaLabel("#peopleOrbitCanvas", isZh ? "人物关系轨道画布" : "People orbit view");
@@ -3978,6 +4954,8 @@
     if (state.access !== null) renderGalleryAccess();
     if (state.searchOpen) renderSearchRecommend();
     if (state.triageOpen) setTriageMode(state.triageMode);
+    if (state.collectionGrid.open) renderCollectionGridView();
+    if (state.multiSelect.active) syncMultiSelectChrome();
     if (state.viewerOpen) renderDetailCurrent(false);
     renderNewPhotosPill();
     syncLayerAccessibility();
@@ -4173,16 +5151,29 @@
       document.getElementById("viewerModal").classList.add("hidden");
       openSearchOverlay({ keyword: kw, people: ppl }, { returnTo: "viewer" });
     };
-    document.getElementById("viewerShareBtn").onclick = async () => {
+    document.getElementById("viewerShareBtn").onclick = () => {
+      const p = state.viewerPhotosList[state.viewerIndex];
+      if (p) sharePhotosByIds([p.id]);
+    };
+    document.getElementById("viewerBottomFavBtn").onclick = async () => {
       const p = state.viewerPhotosList[state.viewerIndex];
       if (!p) return;
-      if (navigator.share) {
-        try {
-          await navigator.share({ title: p.filename || "Aperdex Photo", text: getPhotoLocationLabel(p) });
-          return;
-        } catch (_) {}
-      }
-      showToast(state.lang === "zh" ? `已准备分享：${p.filename || "当前照片"}` : `Ready to share: ${p.filename || "photo"}`);
+      const nextFav = !p.is_favorite;
+      await mutateCurrentPhoto({ favorite: nextFav });
+      showToast(
+        nextFav
+          ? (state.lang === "zh" ? "已收藏" : "Added to Favorites")
+          : (state.lang === "zh" ? "已取消收藏" : "Removed from Favorites"),
+        {
+          actionLabel: I18N[state.lang].undo,
+          onAction: () => mutateCurrentPhoto({ favorite: !nextFav }),
+          duration: 4500,
+        }
+      );
+    };
+    document.getElementById("viewerDeleteBtn").onclick = () => {
+      const p = state.viewerPhotosList[state.viewerIndex];
+      if (p) confirmRemoval([p.id]);
     };
 
     // Detail filmstrip horizontal scroll -> centered thumbnail drives main photo
@@ -4210,25 +5201,125 @@
       });
     }, { passive: true });
 
-    // Detail main stage swipe left/right -> sync filmstrip; swipe up -> open frosted detail sheet
+    // Detail stage gestures: 2-finger pinch (1..4x), pan when zoomed, double-tap (1x<->2.5x),
+    // unzoomed swipe left/right (prev/next), swipe up (info), swipe down (close), tap (fullscreen) (N-04).
+    const stage = document.getElementById("viewerStage");
     let stageStartX = 0;
     let stageStartY = 0;
-    const stage = document.getElementById("viewerStage");
+    let stageStartTx = 0;
+    let stageStartTy = 0;
+    let pinchInitDist = 0;
+    let pinchInitScale = 1;
+    let stageMoved = false;
+    let lastStageTapAt = 0;
+    let singleTapTimer = null;
+
+    const clampPan = (scale, tx, ty) => {
+      const maxX = Math.max(0, (stage.clientWidth * (scale - 1)) / 2);
+      const maxY = Math.max(0, (stage.clientHeight * (scale - 1)) / 2);
+      return {
+        tx: Math.max(-maxX, Math.min(maxX, tx)),
+        ty: Math.max(-maxY, Math.min(maxY, ty)),
+      };
+    };
+
     stage.addEventListener("touchstart", (e) => {
-      stageStartX = e.changedTouches[0].clientX;
-      stageStartY = e.changedTouches[0].clientY;
+      if (e.touches.length === 2) {
+        clearTimeout(singleTapTimer);
+        pinchInitDist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        pinchInitScale = state.viewerZoom.scale;
+        stageMoved = true;
+      } else if (e.touches.length === 1) {
+        stageStartX = e.touches[0].clientX;
+        stageStartY = e.touches[0].clientY;
+        stageStartTx = state.viewerZoom.tx;
+        stageStartTy = state.viewerZoom.ty;
+        stageMoved = false;
+      }
     }, { passive: true });
+
+    stage.addEventListener("touchmove", (e) => {
+      if (e.touches.length === 2 && pinchInitDist > 0) {
+        e.preventDefault();
+        const dist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        const nextScale = Math.max(1, Math.min(4, pinchInitScale * (dist / pinchInitDist)));
+        const clamped = nextScale <= 1.01 ? { tx: 0, ty: 0 } : clampPan(nextScale, state.viewerZoom.tx, state.viewerZoom.ty);
+        state.viewerZoom = { scale: nextScale, tx: clamped.tx, ty: clamped.ty };
+        applyViewerZoomTransform(false);
+        stageMoved = true;
+      } else if (e.touches.length === 1) {
+        const dx = e.touches[0].clientX - stageStartX;
+        const dy = e.touches[0].clientY - stageStartY;
+        if (Math.hypot(dx, dy) > 8) stageMoved = true;
+        if (state.viewerZoom.scale > 1.02) {
+          e.preventDefault();
+          const clamped = clampPan(state.viewerZoom.scale, stageStartTx + dx, stageStartTy + dy);
+          state.viewerZoom.tx = clamped.tx;
+          state.viewerZoom.ty = clamped.ty;
+          applyViewerZoomTransform(false);
+        } else if (dy > 14 && Math.abs(dy) > Math.abs(dx)) {
+          state.viewerZoom.ty = dy * 0.5;
+          applyViewerZoomTransform(false);
+        }
+      }
+    }, { passive: false });
+
     stage.addEventListener("touchend", (e) => {
+      if (e.touches.length > 0) return;
+      if (pinchInitDist > 0) {
+        pinchInitDist = 0;
+        if (state.viewerZoom.scale <= 1.04) {
+          resetViewerZoom();
+        }
+        return;
+      }
       const dx = e.changedTouches[0].clientX - stageStartX;
       const dy = e.changedTouches[0].clientY - stageStartY;
-      if (Math.abs(dy) > Math.abs(dx) && dy < -56) {
-        openDetailInfoSheet();
-      } else if (Math.abs(dx) > 45) {
-        const next = state.viewerIndex + (dx < 0 ? 1 : -1);
-        if (next >= 0 && next < state.viewerPhotosList.length) {
-          state.viewerIndex = next;
-          renderDetailCurrent(false);
-          centerFilmstripOnIndex(next, true);
+      if (!stageMoved) {
+        const now = Date.now();
+        if (now - lastStageTapAt < 280) {
+          clearTimeout(singleTapTimer);
+          lastStageTapAt = 0;
+          if (state.viewerZoom.scale > 1.05) {
+            state.viewerZoom = { scale: 1, tx: 0, ty: 0 };
+          } else {
+            state.viewerZoom = { scale: 2.5, tx: 0, ty: 0 };
+          }
+          applyViewerZoomTransform(true);
+        } else {
+          lastStageTapAt = now;
+          singleTapTimer = setTimeout(() => {
+            state.viewerChromeHidden = !state.viewerChromeHidden;
+            document.getElementById("viewerModal").classList.toggle("chrome-hidden", state.viewerChromeHidden);
+          }, 260);
+        }
+        return;
+      }
+      if (state.viewerZoom.scale <= 1.02) {
+        if (dy > 70 && Math.abs(dy) > Math.abs(dx)) {
+          resetViewerZoom();
+          closeViewer();
+          return;
+        }
+        if (state.viewerZoom.ty !== 0) {
+          state.viewerZoom.ty = 0;
+          applyViewerZoomTransform(true);
+        }
+        if (Math.abs(dy) > Math.abs(dx) && dy < -56) {
+          openDetailInfoSheet();
+        } else if (Math.abs(dx) > 45) {
+          const next = state.viewerIndex + (dx < 0 ? 1 : -1);
+          if (next >= 0 && next < state.viewerPhotosList.length) {
+            state.viewerIndex = next;
+            renderDetailCurrent(false);
+            centerFilmstripOnIndex(next, true);
+          }
         }
       }
     }, { passive: true });
@@ -4251,7 +5342,9 @@
     };
 
     // Screen 6 Organize + Cleanup Overlay + Settings Frosted Sheet (Annotation 15)
-    document.getElementById("openSettingsBtn").onclick = openSettingsSheet;
+    document.querySelectorAll(".settings-trigger-btn").forEach((btn) => {
+      btn.onclick = openSettingsSheet;
+    });
     document.getElementById("closeSettingsBtn").onclick = closeSettingsSheet;
     document.getElementById("settingsBackdrop").onclick = (ev) => {
       if (ev.target.id === "settingsBackdrop") closeSettingsSheet();
@@ -4327,26 +5420,7 @@
       }
     });
 
-    document.getElementById("restoreRemovedBtn").onclick = async () => {
-      const ok = await confirmDialog({
-        title: state.lang === "zh" ? "恢复已移除的照片？" : "Restore removed photos?",
-        note: state.lang === "zh"
-          ? "之前从 Aperdex 移除、但仍在系统相册里的照片会在重新扫描后回来。"
-          : "Photos you removed from Aperdex that still exist on the device will come back after a rescan.",
-        ok: state.lang === "zh" ? "恢复" : "Restore",
-        danger: false,
-      });
-      if (!ok) return;
-      try {
-        const res = await bridgeCall("restore_deleted_photos", "POST", "/api/photos/restore-deleted");
-        const n = typeof res === "number" ? res : Number((res && (res.restored ?? res.count)) || 0);
-        showToast(state.lang === "zh" ? `已恢复 ${n} 张，正在重新扫描` : `Restored ${n}, rescanning…`);
-        await refreshStatus();
-        startIndex().catch((err) => showToast(errorText(err)));
-      } catch (err) {
-        showToast(errorText(err));
-      }
-    };
+    document.getElementById("restoreRemovedBtn").onclick = () => triggerRestoreRemoved();
 
     // Generic confirm dialog
     document.getElementById("confirmOkBtn").onclick = () => closeConfirmDialog(true);
@@ -4497,19 +5571,7 @@
     // Global Escape dismissal for desktop/keyboard accessibility
     document.addEventListener("keydown", (ev) => {
       if (ev.key !== "Escape" || ev.isComposing || ev.keyCode === 229) return;
-      const visible = (id) => {
-        const node = document.getElementById(id);
-        return Boolean(node && !node.classList.contains("hidden"));
-      };
-      if (visible("clearFaceModal")) closeClearFaceModal();
-      else if (visible("removeModal")) closeRemoval();
-      else if (visible("renameModal")) closeRenameModal();
-      else if (visible("settingsBackdrop")) closeSettingsSheet();
-      else if (visible("viewerInfoBackdrop")) closeDetailInfoSheet();
-      else if (visible("viewerModal")) closeViewer();
-      else if (visible("triageOverlay")) closeTriageOverlay({ returnToSearch: true });
-      else if (visible("searchOverlay")) closeSearchOverlay();
-      else if (visible("cleanupDrawer")) closeCleanupOverlay();
+      popTopLayer();
     });
 
     const renameModal = document.getElementById("renameModal");
@@ -4537,48 +5599,284 @@
     };
     document.getElementById("renameCancelBtn").onclick = closeRenameModal;
     document.getElementById("renameSaveBtn").onclick = saveRenameModal;
+
+    // Phase 3 bindings: photo filter bar, default columns, select mode, albums, collection grid, person home, multi-select, action sheet, merge modal
+    document.querySelectorAll("#photoFilterBar .filter-pill").forEach((chip) => {
+      chip.onclick = () => {
+        const kind = chip.dataset.filter;
+        state.filters.favorites_only = kind === "favorites";
+        state.filters.screenshots_only = kind === "screenshots";
+        state.filters.orientation = kind === "landscape" || kind === "portrait" ? kind : "";
+        state.filters.ym = "";
+        state.filters.color = "";
+        state.filters.album = "";
+        state.photosScrollY = 0;
+        syncPhotoFilterBar();
+        renderActiveFilterChip();
+        refreshPhotos();
+      };
+    });
+
+    document.querySelectorAll("#defaultZoomSeg .seg-btn").forEach((btn) => {
+      btn.onclick = () => setZoomLevel(Number(btn.dataset.zoom), true);
+    });
+
+    document.getElementById("photosSelectBtn").onclick = () => {
+      if (state.multiSelect.active) exitMultiSelect();
+      else enterMultiSelect("photos");
+    };
+
+    document.getElementById("newCollectionBtn").onclick = () => openCollectionPicker([]);
+
+    document.getElementById("peopleEmptyActionBtn").onclick = async () => {
+      try {
+        await bridgeCall("set_face_recognition", "POST", "/api/people/recognition", { enabled: true });
+        await Promise.all([refreshStatus(), refreshPeople()]);
+        showToast(state.lang === "zh" ? "已开启人物识别，正在分析" : "People recognition on, analyzing…");
+        startIndex().catch(() => {});
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    };
+
+    document.getElementById("openHiddenPeopleBtn").onclick = () => openHiddenPeopleSheet();
+
+    // Collection grid overlay & Person Home actions
+    document.getElementById("collectionGridBackBtn").onclick = closeCollectionGrid;
+    document.getElementById("collectionGridMore").onclick = () => reloadCollectionGrid(true);
+    document.getElementById("collectionGridSelectBtn").onclick = () => {
+      if (state.multiSelect.active) exitMultiSelect();
+      else enterMultiSelect("collectionGrid");
+    };
+    document.getElementById("collectionGridMenuBtn").onclick = () => {
+      const coll = state.collections.find((c) => c.id === state.collectionGrid.id);
+      if (coll) openCollectionMenu(coll);
+    };
+    document.getElementById("personRenameBtn").onclick = () => {
+      if (state.collectionGrid.person) openRenameModal(state.collectionGrid.person);
+    };
+    document.getElementById("personMergeBtn").onclick = () => {
+      if (state.collectionGrid.person) openPersonMergeModal(state.collectionGrid.person);
+    };
+    document.getElementById("personHideBtn").onclick = async () => {
+      const person = state.collectionGrid.person;
+      if (!person) return;
+      const ok = await confirmDialog({
+        title: state.lang === "zh" ? `隐藏「${formatPersonName(person)}」？` : `Hide "${formatPersonName(person)}"?`,
+        note: state.lang === "zh" ? "隐藏后可在人物页底部随时恢复显示。" : "You can unhide anytime from the bottom of People.",
+        ok: state.lang === "zh" ? "隐藏" : "Hide",
+        danger: false,
+      });
+      if (!ok) return;
+      try {
+        await bridgeCall("set_person_hidden", "POST", `/api/people/${person.id}/hide`, {
+          person_id: person.id,
+          hidden: true,
+        });
+        closeCollectionGrid();
+        await Promise.all([refreshPeople(), refreshStatus()]);
+        showToast(state.lang === "zh" ? "已隐藏人物" : "Person hidden");
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    };
+    document.getElementById("rejectedDeleteAllBtn").onclick = () => {
+      const ids = state.collectionGrid.photos.map((p) => p.id);
+      if (ids.length) confirmRemoval(ids);
+    };
+    document.getElementById("rejectedRestoreAllBtn").onclick = async () => {
+      const ids = state.collectionGrid.photos.map((p) => p.id);
+      if (!ids.length) return;
+      try {
+        await Promise.all(ids.map((id) =>
+          bridgeCall("update_cull", "POST", `/api/cull/${id}`, { photo_id: id, rejected: false })
+        ));
+        await Promise.all([refreshStatus(), refreshPhotos(), reloadCollectionGrid(false)]);
+        showToast(state.lang === "zh" ? "已全部取消待删除标记" : "Cleared all deletion flags");
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    };
+
+    // Multi-select header & bar actions
+    document.getElementById("msCancelBtn").onclick = exitMultiSelect;
+    document.getElementById("msSelectAllBtn").onclick = () => {
+      const pool = getActiveMultiSelectIdsPool();
+      if (state.multiSelect.selectedIds.size >= pool.length && pool.length > 0) {
+        state.multiSelect.selectedIds.clear();
+      } else {
+        pool.forEach((id) => state.multiSelect.selectedIds.add(id));
+      }
+      syncMultiSelectChrome();
+      syncMultiSelectTileClasses();
+    };
+    document.getElementById("msShareBtn").onclick = () => sharePhotosByIds(Array.from(state.multiSelect.selectedIds));
+    document.getElementById("msFavBtn").onclick = async () => {
+      const ids = Array.from(state.multiSelect.selectedIds);
+      if (!ids.length) return;
+      try {
+        await Promise.all(ids.map((id) =>
+          bridgeCall("update_cull", "POST", `/api/cull/${id}`, { photo_id: id, favorite: true })
+        ));
+        ids.forEach((id) => {
+          const p = state.photos.find((x) => x.id === id);
+          if (p) { p.is_favorite = true; updateGalleryTile(p); }
+        });
+        exitMultiSelect();
+        await refreshStatus();
+        showToast(
+          state.lang === "zh" ? `已收藏 ${ids.length} 张` : `Favorited ${pluralPhotos(ids.length)}`,
+          {
+            actionLabel: I18N[state.lang].undo,
+            onAction: async () => {
+              await Promise.all(ids.map((id) =>
+                bridgeCall("update_cull", "POST", `/api/cull/${id}`, { photo_id: id, favorite: false })
+              ));
+              await Promise.all([refreshStatus(), refreshPhotos()]);
+            },
+            duration: 4500,
+          }
+        );
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    };
+    document.getElementById("msCollectBtn").onclick = () => openCollectionPicker(Array.from(state.multiSelect.selectedIds));
+    document.getElementById("msRemoveFromContextBtn").onclick = async () => {
+      const ids = Array.from(state.multiSelect.selectedIds);
+      if (!ids.length) return;
+      const cg = state.collectionGrid;
+      try {
+        if (cg.type === "collection") {
+          await bridgeCall("update_collection_photos", "POST", `/api/collections/${cg.id}/photos`, {
+            collection_id: cg.id,
+            add_ids: [],
+            remove_ids: ids,
+          });
+          await refreshCollections();
+          showToast(state.lang === "zh" ? `已从合集移出 ${ids.length} 张` : `Removed ${pluralPhotos(ids.length)}`);
+        } else if (cg.type === "person") {
+          await bridgeCall("remove_photos_from_person", "POST", `/api/people/${cg.id}/remove-photos`, {
+            person_id: cg.id,
+            photo_ids: ids,
+          });
+          await Promise.all([refreshPeople(), refreshStatus()]);
+          showToast(state.lang === "zh" ? `已从此人物移出 ${ids.length} 张` : `Unlinked ${pluralPhotos(ids.length)}`);
+        }
+        exitMultiSelect();
+        await reloadCollectionGrid(false);
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    };
+    document.getElementById("msDeleteBtn").onclick = () => confirmRemoval(Array.from(state.multiSelect.selectedIds));
+
+    // Drag-to-select across tiles while in multi-select mode (A-04)
+    const bindDragSelect = (container) => {
+      if (!container) return;
+      container.addEventListener("touchmove", (ev) => {
+        if (!state.multiSelect.active || ev.touches.length !== 1) return;
+        const touch = ev.touches[0];
+        const el = document.elementFromPoint(touch.clientX, touch.clientY);
+        const tile = el && el.closest ? el.closest("[data-pid]") : null;
+        if (!tile) return;
+        const pid = Number(tile.dataset.pid);
+        if (!Number.isFinite(pid) || pid === state.multiSelect.lastHoverId) return;
+        state.multiSelect.lastHoverId = pid;
+        if (!state.multiSelect.selectedIds.has(pid)) {
+          state.multiSelect.selectedIds.add(pid);
+          syncMultiSelectChrome();
+          syncMultiSelectTileClasses();
+        }
+      }, { passive: true });
+      container.addEventListener("touchend", () => {
+        state.multiSelect.lastHoverId = null;
+      }, { passive: true });
+    };
+    bindDragSelect(document.getElementById("photoGrid"));
+    bindDragSelect(document.getElementById("collectionGridTiles"));
+    bindDragSelect(document.getElementById("searchResultsGrid"));
+
+    // Action sheet & merge modal dismiss
+    document.getElementById("actionSheetCancelBtn").onclick = closeActionSheet;
+    document.getElementById("actionSheetModal").onclick = (ev) => {
+      if (ev.target.id === "actionSheetModal") closeActionSheet();
+    };
+    document.getElementById("personMergeCancelBtn").onclick = closePersonMergeModal;
+    document.getElementById("personMergeModal").onclick = (ev) => {
+      if (ev.target.id === "personMergeModal") closePersonMergeModal();
+    };
+  }
+
+  function syncPhotoFilterBar() {
+    const f = state.filters;
+    let active = "all";
+    if (f.favorites_only) active = "favorites";
+    else if (f.screenshots_only) active = "screenshots";
+    else if (f.orientation === "landscape") active = "landscape";
+    else if (f.orientation === "portrait") active = "portrait";
+    document.querySelectorAll("#photoFilterBar .filter-pill").forEach((chip) => {
+      chip.classList.toggle("active", chip.dataset.filter === active);
+    });
+  }
+
+  function popTopLayer() {
+    const isVis = (id) => {
+      const node = document.getElementById(id);
+      return Boolean(node && !node.classList.contains("hidden"));
+    };
+    if (isVis("confirmModal")) closeConfirmDialog(false);
+    else if (isVis("actionSheetModal")) closeActionSheet();
+    else if (isVis("personMergeModal")) closePersonMergeModal();
+    else if (isVis("collectionModal")) closeCollectionPicker();
+    else if (isVis("clearFaceModal")) closeClearFaceModal();
+    else if (isVis("removeModal")) closeRemoval();
+    else if (isVis("renameModal")) closeRenameModal();
+    else if (isVis("settingsBackdrop")) closeSettingsSheet();
+    else if (isVis("viewerInfoBackdrop")) closeDetailInfoSheet();
+    else if (isVis("viewerModal")) closeViewer();
+    else if (state.multiSelect.active) exitMultiSelect();
+    else if (isVis("triageOverlay")) closeTriageOverlay({ returnToSearch: true });
+    else if (isVis("collectionGridOverlay")) closeCollectionGrid();
+    else if (isVis("searchOverlay")) closeSearchOverlay();
+    else if (isVis("cleanupDrawer")) closeCleanupOverlay();
+    else if (state.activeTab !== "tabPhotos") switchTab("tabPhotos");
+    else return false;
+    return true;
   }
 
   function bindAndroidBack() {
     const app = window.__TAURI__.app;
     if (!app || !app.onBackButtonPress) return;
-    const clearFace = document.getElementById("clearFaceModal");
-    const remove = document.getElementById("removeModal");
-    const rename = document.getElementById("renameModal");
-    const settings = document.getElementById("settingsBackdrop");
-    const detailInfo = document.getElementById("viewerInfoBackdrop");
-    const viewer = document.getElementById("viewerModal");
-    const triage = document.getElementById("triageOverlay");
-    const search = document.getElementById("searchOverlay");
-    const cleanup = document.getElementById("cleanupDrawer");
-    const confirmM = document.getElementById("confirmModal");
-    const collection = document.getElementById("collectionModal");
-    const visible = (node) => Boolean(node && !node.classList.contains("hidden"));
+    const watchedIds = [
+      "confirmModal",
+      "actionSheetModal",
+      "personMergeModal",
+      "collectionModal",
+      "clearFaceModal",
+      "removeModal",
+      "renameModal",
+      "settingsBackdrop",
+      "viewerInfoBackdrop",
+      "viewerModal",
+      "multiSelectBar",
+      "triageOverlay",
+      "collectionGridOverlay",
+      "searchOverlay",
+      "cleanupDrawer",
+      "tabPhotos",
+    ];
+    const watched = watchedIds.map((id) => document.getElementById(id)).filter(Boolean);
+    const isVis = (node) => Boolean(node && !node.classList.contains("hidden"));
     let listener = null;
-
-    function goBack() {
-      if (visible(confirmM)) closeConfirmDialog(false);
-      else if (visible(collection)) closeCollectionPicker();
-      else if (visible(clearFace)) closeClearFaceModal();
-      else if (visible(remove)) closeRemoval();
-      else if (visible(rename)) closeRenameModal();
-      else if (visible(settings)) closeSettingsSheet();
-      else if (visible(detailInfo)) closeDetailInfoSheet();
-      else if (visible(viewer)) closeViewer();
-      else if (visible(triage)) closeTriageOverlay({ returnToSearch: true });
-      else if (visible(search)) closeSearchOverlay();
-      else if (visible(cleanup)) closeCleanupOverlay();
-      else switchTab("tabPhotos");
-    }
 
     const update = () => {
       const required =
-        visible(clearFace) || visible(remove) || visible(rename) || visible(settings) ||
-        visible(detailInfo) || visible(viewer) || visible(triage) || visible(search) ||
-        visible(cleanup) || visible(confirmM) || visible(collection) ||
+        watched.some((n) => n.id !== "tabPhotos" && isVis(n)) ||
+        state.multiSelect.active ||
         state.activeTab !== "tabPhotos";
       if (required && !listener) {
-        listener = app.onBackButtonPress(goBack).catch(() => null);
+        listener = app.onBackButtonPress(() => popTopLayer()).catch(() => null);
       } else if (!required && listener) {
         listener.then((handle) => handle && handle.unregister()).catch(() => {});
         listener = null;
@@ -4586,8 +5884,8 @@
     };
 
     const observer = new MutationObserver(update);
-    [clearFace, remove, rename, settings, detailInfo, viewer, triage, search, cleanup, confirmM, collection, document.getElementById("tabPhotos")].forEach((node) =>
-      node && observer.observe(node, { attributes: true, attributeFilter: ["class"] })
+    watched.forEach((node) =>
+      observer.observe(node, { attributes: true, attributeFilter: ["class"] })
     );
   }
 
@@ -4622,6 +5920,7 @@
 
     await Promise.allSettled([
       refreshStatus(),
+      refreshCollections(),
       refreshPhotos(),
       refreshTimeline(),
       refreshPeople(),

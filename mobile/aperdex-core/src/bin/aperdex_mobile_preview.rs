@@ -147,6 +147,10 @@ fn handle_api(
                     .get("favorites")
                     .map(|v| v == "1" || v == "true")
                     .unwrap_or(false),
+                screenshots_only: query
+                    .get("screenshots")
+                    .map(|v| v == "1" || v == "true")
+                    .unwrap_or(false),
                 person_id: query.get("person_id").and_then(|v| v.parse::<i64>().ok()),
                 person_ids,
                 limit: query
@@ -305,6 +309,183 @@ fn handle_api(
                         .map_err(|e| format!("bad rename json: {e}"))?;
                     lib.rename_person(pid, &req.name)?;
                     Ok(serde_json::json!({ "ok": true, "person_id": pid, "name": req.name }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Get, "/api/people/hidden") => {
+            respond_json_result(request, lib.list_hidden_people());
+        }
+        (Method::Post, "/api/people/merge") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<serde_json::Value>(&body)
+                .map_err(|e| format!("bad merge json: {e}"))
+                .and_then(|v| {
+                    let src = v
+                        .get("source_id")
+                        .and_then(|x| x.as_i64())
+                        .ok_or_else(|| "missing source_id".to_string())?;
+                    let dst = v
+                        .get("target_id")
+                        .and_then(|x| x.as_i64())
+                        .ok_or_else(|| "missing target_id".to_string())?;
+                    lib.merge_people(src, dst)
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/people/") && p.ends_with("/remove-photos") => {
+            let mid = p
+                .trim_start_matches("/api/people/")
+                .trim_end_matches("/remove-photos");
+            let body = read_body(&mut request);
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid person id".to_string())
+                .and_then(|pid| {
+                    let v = serde_json::from_str::<serde_json::Value>(&body)
+                        .map_err(|e| format!("bad remove-photos json: {e}"))?;
+                    let photo_ids: Vec<i64> = v
+                        .get("photo_ids")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    let removed = lib.remove_photos_from_person(pid, &photo_ids)?;
+                    Ok(serde_json::json!({ "ok": true, "removed": removed }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/people/") && p.ends_with("/hide") => {
+            let mid = p
+                .trim_start_matches("/api/people/")
+                .trim_end_matches("/hide");
+            let body = read_body(&mut request);
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid person id".to_string())
+                .and_then(|pid| {
+                    let v = serde_json::from_str::<serde_json::Value>(&body)
+                        .map_err(|e| format!("bad hide json: {e}"))?;
+                    let hidden = v.get("hidden").and_then(|b| b.as_bool()).unwrap_or(true);
+                    lib.set_person_hidden(pid, hidden)?;
+                    Ok(serde_json::json!({ "ok": true, "person_id": pid, "hidden": hidden }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Get, "/api/collections") => {
+            respond_json_result(request, lib.list_collections());
+        }
+        (Method::Post, "/api/collections") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<serde_json::Value>(&body)
+                .map_err(|e| format!("bad collection json: {e}"))
+                .and_then(|v| {
+                    let title = v
+                        .get("title")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default();
+                    let photo_ids: Vec<i64> = v
+                        .get("photo_ids")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    lib.create_collection(title, &photo_ids)
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Get, p) if p.starts_with("/api/collections/") && p.ends_with("/photos") => {
+            let mid = p
+                .trim_start_matches("/api/collections/")
+                .trim_end_matches("/photos");
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid collection id".to_string())
+                .and_then(|cid| {
+                    let offset = query
+                        .get("offset")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let limit = query
+                        .get("limit")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(120);
+                    let (total, results) = lib.collection_photos(cid, offset, limit)?;
+                    let has_more = offset.saturating_add(results.len()) < total;
+                    Ok(serde_json::json!({
+                        "results": results,
+                        "total_in_scope": total,
+                        "has_more": has_more
+                    }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/collections/") && p.ends_with("/rename") => {
+            let mid = p
+                .trim_start_matches("/api/collections/")
+                .trim_end_matches("/rename");
+            let body = read_body(&mut request);
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid collection id".to_string())
+                .and_then(|cid| {
+                    let v = serde_json::from_str::<serde_json::Value>(&body)
+                        .map_err(|e| format!("bad rename json: {e}"))?;
+                    let title = v.get("title").and_then(|s| s.as_str()).unwrap_or_default();
+                    lib.rename_collection(cid, title)?;
+                    Ok(serde_json::json!({ "ok": true, "collection_id": cid, "title": title }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/collections/") && p.ends_with("/cover") => {
+            let mid = p
+                .trim_start_matches("/api/collections/")
+                .trim_end_matches("/cover");
+            let body = read_body(&mut request);
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid collection id".to_string())
+                .and_then(|cid| {
+                    let v = serde_json::from_str::<serde_json::Value>(&body)
+                        .map_err(|e| format!("bad cover json: {e}"))?;
+                    let photo_id = v.get("photo_id").and_then(|x| x.as_i64());
+                    lib.set_collection_cover(cid, photo_id)?;
+                    Ok(serde_json::json!({ "ok": true, "collection_id": cid, "cover_photo_id": photo_id }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/collections/") && p.ends_with("/delete") => {
+            let mid = p
+                .trim_start_matches("/api/collections/")
+                .trim_end_matches("/delete");
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid collection id".to_string())
+                .and_then(|cid| {
+                    lib.delete_collection(cid)?;
+                    Ok(serde_json::json!({ "ok": true, "collection_id": cid }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/collections/") && p.ends_with("/photos") => {
+            let mid = p
+                .trim_start_matches("/api/collections/")
+                .trim_end_matches("/photos");
+            let body = read_body(&mut request);
+            let res = mid
+                .parse::<i64>()
+                .map_err(|_| "invalid collection id".to_string())
+                .and_then(|cid| {
+                    let v = serde_json::from_str::<serde_json::Value>(&body)
+                        .map_err(|e| format!("bad collection photos json: {e}"))?;
+                    let add_ids: Vec<i64> = v
+                        .get("add_ids")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    let remove_ids: Vec<i64> = v
+                        .get("remove_ids")
+                        .and_then(|a| a.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    lib.update_collection_photos(cid, &add_ids, &remove_ids)
                 });
             respond_json_result(request, res);
         }

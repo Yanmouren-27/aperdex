@@ -12,9 +12,9 @@ use aperdex_core::PhotoPermissionStatus;
 #[cfg(target_os = "android")]
 use aperdex_core::PhotoSource;
 use aperdex_core::{
-    CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary, MobilePackSpec,
-    PersonSummary, PhotoRecord, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
-    ThermalState, TimelineMonth, UpdateCheckInfo,
+    CollectionSummary, CullUpdate, DeviceState, IndexStats, LibraryStatus, MobileLibrary,
+    MobilePackSpec, PersonSummary, PhotoRecord, ScanProgress, SearchParams, SearchResponse,
+    SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 use base64::Engine as _;
 use tauri::{http, AppHandle, Emitter, Manager, State};
@@ -173,20 +173,93 @@ async fn delete_photos(
     state: State<'_, AppState>,
     ids: Vec<i64>,
     remove_files: Option<bool>,
+    move_to_trash: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     state.require_access()?;
     #[cfg(target_os = "android")]
     if remove_files == Some(true) {
-        return Err("仅支持从 Aperdex 索引移除，系统相册原片会保留".into());
+        return Err("仅支持移至系统回收站或从 Aperdex 索引移除".into());
     }
     let remove = remove_files.unwrap_or(false);
-    let lib = Arc::clone(&state.lib);
+    let trash = move_to_trash.unwrap_or(false);
+    let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let deleted = lib.delete_photos(&ids, remove)?;
-        Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
+        #[cfg(target_os = "android")]
+        if trash {
+            let mut keys = Vec::new();
+            for &id in &ids {
+                if let Ok(Some((kind, key))) = state.lib.get_asset_key(id) {
+                    if kind == state.gallery.source_kind() {
+                        keys.push(key);
+                    }
+                }
+            }
+            if !keys.is_empty() {
+                let res = state.gallery.trash_assets(&keys)?;
+                if res.canceled {
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "canceled": true,
+                        "deleted": 0,
+                        "mode": "system_trash"
+                    }));
+                }
+                let deleted = state.lib.delete_photos(&ids, false)?;
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "canceled": false,
+                    "deleted": deleted,
+                    "mode": res.mode
+                }));
+            }
+        }
+        let _ = trash;
+        let deleted = state.lib.delete_photos(&ids, remove)?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "canceled": false,
+            "deleted": deleted,
+            "mode": "index_only"
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn share_photos(
+    state: State<'_, AppState>,
+    ids: Vec<i64>,
+    title: Option<String>,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    #[cfg(target_os = "android")]
+    {
+        let state = state.inner().clone();
+        let chooser_title = title.unwrap_or_else(|| "分享照片".to_string());
+        return tauri::async_runtime::spawn_blocking(move || {
+            let mut keys = Vec::new();
+            for id in ids {
+                if let Some((kind, key)) = state.lib.get_asset_key(id)? {
+                    if kind == state.gallery.source_kind() {
+                        keys.push(key);
+                    }
+                }
+            }
+            if keys.is_empty() {
+                return Err("找不到可分享的照片".into());
+            }
+            let shared = state.gallery.share_assets(&keys, &chooser_title)?;
+            Ok(serde_json::json!({ "ok": true, "shared": shared }))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (ids, title);
+        Err("native_share_unavailable".into())
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -200,6 +273,169 @@ async fn rename_person(
     tauri::async_runtime::spawn_blocking(move || {
         lib.rename_person(person_id, &name)?;
         Ok(serde_json::json!({ "ok": true, "person_id": person_id, "name": name }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn list_hidden_people(state: State<'_, AppState>) -> Result<Vec<PersonSummary>, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.list_hidden_people())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn merge_people(
+    state: State<'_, AppState>,
+    source_id: i64,
+    target_id: i64,
+) -> Result<PersonSummary, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.merge_people(source_id, target_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn remove_photos_from_person(
+    state: State<'_, AppState>,
+    person_id: i64,
+    photo_ids: Vec<i64>,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = lib.remove_photos_from_person(person_id, &photo_ids)?;
+        Ok(serde_json::json!({ "ok": true, "removed": removed }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_person_hidden(
+    state: State<'_, AppState>,
+    person_id: i64,
+    hidden: bool,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.set_person_hidden(person_id, hidden)?;
+        Ok(serde_json::json!({ "ok": true, "person_id": person_id, "hidden": hidden }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn list_collections(state: State<'_, AppState>) -> Result<Vec<CollectionSummary>, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.list_collections())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn create_collection(
+    state: State<'_, AppState>,
+    title: String,
+    photo_ids: Vec<i64>,
+) -> Result<CollectionSummary, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || lib.create_collection(&title, &photo_ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn rename_collection(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    title: String,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.rename_collection(collection_id, &title)?;
+        Ok(serde_json::json!({ "ok": true, "collection_id": collection_id, "title": title }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_collection_cover(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    photo_id: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.set_collection_cover(collection_id, photo_id)?;
+        Ok(serde_json::json!({ "ok": true, "collection_id": collection_id, "cover_photo_id": photo_id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn delete_collection(
+    state: State<'_, AppState>,
+    collection_id: i64,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.delete_collection(collection_id)?;
+        Ok(serde_json::json!({ "ok": true, "collection_id": collection_id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn update_collection_photos(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    add_ids: Vec<i64>,
+    remove_ids: Vec<i64>,
+) -> Result<CollectionSummary, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.update_collection_photos(collection_id, &add_ids, &remove_ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn collection_photos(
+    state: State<'_, AppState>,
+    collection_id: i64,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let off = offset.unwrap_or(0);
+    let lim = limit.unwrap_or(120);
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (total, results) = lib.collection_photos(collection_id, off, lim)?;
+        let has_more = off.saturating_add(results.len()) < total;
+        Ok(serde_json::json!({
+            "results": results,
+            "total_in_scope": total,
+            "has_more": has_more
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -640,7 +876,19 @@ pub fn run() {
             get_timeline,
             update_cull,
             delete_photos,
+            share_photos,
             rename_person,
+            list_hidden_people,
+            merge_people,
+            remove_photos_from_person,
+            set_person_hidden,
+            list_collections,
+            create_collection,
+            rename_collection,
+            set_collection_cover,
+            delete_collection,
+            update_collection_photos,
+            collection_photos,
             clear_face_data,
             set_face_recognition,
             restore_deleted_photos,
