@@ -4,9 +4,11 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::color::{parse_palette, ColorSwatch};
-use crate::face::{ClusteredPerson, DetectedFace, NamedPersonCentroid, StoredFace};
+use crate::face::{mean_l2_vec, ClusteredPerson, DetectedFace, NamedPersonCentroid, StoredFace};
+use crate::inference::cosine_similarity;
 use crate::types::{
-    AlbumCount, ExifMeta, PersonSummary, PhotoAsset, PhotoRecord, TimelineMonth, EMBED_DIM,
+    AlbumCount, CollectionSummary, ExifMeta, PersonSummary, PhotoAsset, PhotoRecord, TimelineMonth,
+    EMBED_DIM,
 };
 
 pub struct StoredPhotoRow {
@@ -135,6 +137,26 @@ impl MobileDb {
                     asset_key TEXT NOT NULL,
                     deleted_at INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (source_kind, asset_key)
+                );
+
+                CREATE TABLE IF NOT EXISTS collections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    cover_photo_id INTEGER,
+                    created_at INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS collection_photos (
+                    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+                    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    added_at INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (collection_id, photo_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_collection_photos_coll ON collection_photos(collection_id, added_at DESC);
+                CREATE TABLE IF NOT EXISTS person_excluded_photos (
+                    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+                    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                    PRIMARY KEY (person_id, photo_id)
                 );",
             )
             .map_err(|e| format!("init schema: {e}"))?;
@@ -167,6 +189,7 @@ impl MobileDb {
         for (column, declaration) in [
             ("cover_face_id", "INTEGER NOT NULL DEFAULT 0"),
             ("rep_embedding", "BLOB"),
+            ("hidden", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = self
                 .conn
@@ -182,6 +205,23 @@ impl MobileDb {
                         "ALTER TABLE persons ADD COLUMN {column} {declaration}"
                     ))
                     .map_err(|e| format!("add persons.{column} migration: {e}"))?;
+            }
+        }
+        {
+            let present: bool = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM pragma_table_info('photo_faces') WHERE name='ignored'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("inspect photo_faces.ignored migration: {e}"))?;
+            if !present {
+                self.conn
+                    .execute_batch(
+                        "ALTER TABLE photo_faces ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0",
+                    )
+                    .map_err(|e| format!("add photo_faces.ignored migration: {e}"))?;
             }
         }
         self.conn
@@ -329,7 +369,10 @@ impl MobileDb {
         let total_people: usize = self
             .conn
             .query_row(
-                "SELECT COUNT(DISTINCT person_id) FROM photo_persons",
+                "SELECT COUNT(DISTINCT pp.person_id)
+                 FROM photo_persons pp
+                 JOIN persons p ON p.id = pp.person_id
+                 WHERE p.hidden = 0",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -363,6 +406,21 @@ impl MobileDb {
             rej_ids,
             rej_bytes,
         ))
+    }
+
+    pub fn favorite_cover_photo_id(&self) -> Result<Option<i64>, String> {
+        self.conn
+            .query_row(
+                "SELECT p.id
+                 FROM photo_favorites f
+                 JOIN photos p ON p.id = f.photo_id
+                 ORDER BY CASE WHEN p.taken_at <> '' THEN p.taken_at ELSE '0000' END DESC, p.mtime_ns DESC, p.id DESC
+                 LIMIT 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| format!("favorite cover: {e}"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -918,35 +976,42 @@ impl MobileDb {
         Ok(set)
     }
 
-    pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
+    fn query_people(&self, hidden: bool) -> Result<Vec<PersonSummary>, String> {
+        let hidden_flag: i64 = if hidden { 1 } else { 0 };
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT p.id, p.name, p.cover_photo_id, p.cover_face_id, COUNT(pp.photo_id) AS cnt
+                "SELECT p.id, p.name, p.cover_photo_id, p.cover_face_id, COUNT(pp.photo_id) AS cnt, p.hidden
                  FROM persons p
                  JOIN photo_persons pp ON pp.person_id = p.id
+                 WHERE p.hidden = ?1
                  GROUP BY p.id
                  ORDER BY cnt DESC, p.id ASC",
             )
             .map_err(|e| format!("prepare list_people: {e}"))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![hidden_flag], |r| {
                 let id: i64 = r.get(0)?;
                 let name: String = r.get(1)?;
                 let cover_photo_id: i64 = r.get(2)?;
                 let cover_face_raw: i64 = r.get(3)?;
                 let photo_count: usize = r.get::<_, i64>(4)?.max(0) as usize;
-                Ok((id, name, cover_photo_id, cover_face_raw, photo_count))
+                let is_hidden: bool = r.get::<_, i64>(5)? != 0;
+                Ok((id, name, cover_photo_id, cover_face_raw, photo_count, is_hidden))
             })
             .map_err(|e| format!("query list_people: {e}"))?;
         let mut out = Vec::new();
         let mut unnamed_seq = 0usize;
         for item in rows {
-            let (id, name, cover_photo_id, cover_face_raw, photo_count) =
+            let (id, name, cover_photo_id, cover_face_raw, photo_count, is_hidden) =
                 item.map_err(|e| format!("read person: {e}"))?;
             let display_name = if name.trim().is_empty() {
                 unnamed_seq += 1;
-                format!("人物 {unnamed_seq}")
+                if is_hidden {
+                    format!("已隐藏人物 {unnamed_seq}")
+                } else {
+                    format!("人物 {unnamed_seq}")
+                }
             } else {
                 name.clone()
             };
@@ -957,9 +1022,32 @@ impl MobileDb {
                 cover_photo_id,
                 cover_face_id: (cover_face_raw > 0).then_some(cover_face_raw),
                 photo_count,
+                hidden: is_hidden,
             });
         }
         Ok(out)
+    }
+
+    pub fn list_people(&self) -> Result<Vec<PersonSummary>, String> {
+        self.query_people(false)
+    }
+
+    pub fn list_hidden_people(&self) -> Result<Vec<PersonSummary>, String> {
+        self.query_people(true)
+    }
+
+    pub fn hidden_people_count(&self) -> Result<usize, String> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(DISTINCT pp.person_id)
+                 FROM photo_persons pp
+                 JOIN persons p ON p.id = pp.person_id
+                 WHERE p.hidden = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as usize)
+            .map_err(|e| format!("count hidden people: {e}"))
     }
 
     pub fn replace_photo_faces(
@@ -1019,6 +1107,7 @@ impl MobileDb {
             .prepare(
                 "SELECT id, photo_id, det_score, face_size_px, sharpness, embedding
                  FROM photo_faces
+                 WHERE ignored = 0
                  ORDER BY id ASC",
             )
             .map_err(|e| format!("prepare load_all_faces: {e}"))?;
@@ -1045,14 +1134,20 @@ impl MobileDb {
     pub fn named_person_centroids(&self) -> Result<Vec<NamedPersonCentroid>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT name, rep_embedding FROM persons WHERE TRIM(name) <> '' AND rep_embedding IS NOT NULL")
+            .prepare(
+                "SELECT name, rep_embedding, hidden
+                 FROM persons
+                 WHERE (TRIM(name) <> '' OR hidden = 1) AND rep_embedding IS NOT NULL",
+            )
             .map_err(|e| format!("prepare named_person_centroids: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
                 let blob: Vec<u8> = r.get(1)?;
+                let hidden: bool = r.get::<_, i64>(2)? != 0;
                 Ok(NamedPersonCentroid {
                     name: r.get(0)?,
                     rep_embedding: decode_f32_blob(&blob),
+                    hidden,
                 })
             })
             .map_err(|e| format!("query named_person_centroids: {e}"))?;
@@ -1071,10 +1166,11 @@ impl MobileDb {
 
             for cl in clusters {
                 let blob = encode_f32_blob(&cl.rep_embedding);
+                let hidden_flag: i64 = if cl.hidden { 1 } else { 0 };
                 conn.execute(
-                    "INSERT INTO persons (name, cover_photo_id, cover_face_id, rep_embedding)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![cl.name.trim(), cl.cover_photo_id, cl.cover_face_id, blob],
+                    "INSERT INTO persons (name, cover_photo_id, cover_face_id, rep_embedding, hidden)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![cl.name.trim(), cl.cover_photo_id, cl.cover_face_id, blob, hidden_flag],
                 )
                 .map_err(|e| format!("insert clustered person: {e}"))?;
                 let person_id = conn.last_insert_rowid();
@@ -1183,11 +1279,511 @@ impl MobileDb {
         })
     }
 
+    pub fn set_person_hidden(&self, person_id: i64, hidden: bool) -> Result<(), String> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE persons SET hidden = ?1 WHERE id = ?2",
+                params![if hidden { 1i64 } else { 0i64 }, person_id],
+            )
+            .map_err(|e| format!("set person hidden: {e}"))?;
+        if updated == 0 {
+            return Err("找不到该人物".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn merge_people(&self, source_id: i64, target_id: i64) -> Result<PersonSummary, String> {
+        if source_id == target_id {
+            return Err("不能合并同一人物".to_string());
+        }
+        self.with_savepoint("sp_merge_people", |conn| {
+            struct PersonMergeRow {
+                name: String,
+                cover_photo_id: i64,
+                cover_face_id: i64,
+                rep_embedding: Option<Vec<u8>>,
+                hidden: i64,
+            }
+            let load = |id: i64| -> Result<PersonMergeRow, String> {
+                conn.query_row(
+                    "SELECT name, cover_photo_id, cover_face_id, rep_embedding, hidden
+                     FROM persons WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok(PersonMergeRow {
+                            name: r.get(0)?,
+                            cover_photo_id: r.get(1)?,
+                            cover_face_id: r.get(2)?,
+                            rep_embedding: r.get(3)?,
+                            hidden: r.get(4)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("load person {id}: {e}"))?
+                .ok_or_else(|| "找不到要合并的人物".to_string())
+            };
+            let src = load(source_id)?;
+            let tgt = load(target_id)?;
+            let (s_name, s_cover_p, s_cover_f, s_emb) =
+                (src.name, src.cover_photo_id, src.cover_face_id, src.rep_embedding);
+            let (t_name, t_cover_p, t_cover_f, t_emb, t_hidden) = (
+                tgt.name,
+                tgt.cover_photo_id,
+                tgt.cover_face_id,
+                tgt.rep_embedding,
+                tgt.hidden,
+            );
+
+            // Move links BEFORE deleting source_id (ON DELETE CASCADE removes source links).
+            conn.execute(
+                "INSERT OR IGNORE INTO photo_persons (photo_id, person_id)
+                 SELECT photo_id, ?2 FROM photo_persons WHERE person_id = ?1",
+                params![source_id, target_id],
+            )
+            .map_err(|e| format!("move photo_persons: {e}"))?;
+
+            let new_name = if t_name.trim().is_empty() && !s_name.trim().is_empty() {
+                s_name.trim().to_string()
+            } else {
+                t_name
+            };
+            let new_cover_p = if t_cover_p > 0 { t_cover_p } else { s_cover_p };
+            let new_cover_f = if t_cover_p > 0 && t_cover_f > 0 {
+                t_cover_f
+            } else if t_cover_p <= 0 && s_cover_f > 0 {
+                s_cover_f
+            } else {
+                t_cover_f
+            };
+            let new_emb_blob: Option<Vec<u8>> = match (t_emb, s_emb) {
+                (Some(tb), Some(sb)) => {
+                    let tv = decode_f32_blob(&tb);
+                    let sv = decode_f32_blob(&sb);
+                    if tv.len() == EMBED_DIM && sv.len() == EMBED_DIM {
+                        Some(encode_f32_blob(&mean_l2_vec(&[&tv, &sv])))
+                    } else if tv.len() == EMBED_DIM {
+                        Some(tb)
+                    } else if sv.len() == EMBED_DIM {
+                        Some(sb)
+                    } else {
+                        None
+                    }
+                }
+                (Some(tb), None) => Some(tb),
+                (None, Some(sb)) => Some(sb),
+                (None, None) => None,
+            };
+
+            conn.execute(
+                "UPDATE persons
+                 SET name = ?1, cover_photo_id = ?2, cover_face_id = ?3, rep_embedding = ?4
+                 WHERE id = ?5",
+                params![new_name, new_cover_p, new_cover_f, new_emb_blob, target_id],
+            )
+            .map_err(|e| format!("update merged person: {e}"))?;
+
+            conn.execute("DELETE FROM persons WHERE id = ?1", params![source_id])
+                .map_err(|e| format!("delete source person: {e}"))?;
+
+            let photo_count: usize = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM photo_persons WHERE person_id = ?1",
+                    params![target_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map_err(|e| format!("count merged photos: {e}"))?
+                .max(0) as usize;
+
+            let display_name = if new_name.trim().is_empty() {
+                format!("人物 {target_id}")
+            } else {
+                new_name.clone()
+            };
+            Ok(PersonSummary {
+                id: target_id,
+                name: new_name,
+                display_name,
+                cover_photo_id: new_cover_p,
+                cover_face_id: (new_cover_f > 0).then_some(new_cover_f),
+                photo_count,
+                hidden: t_hidden != 0,
+            })
+        })
+    }
+
+    pub fn remove_photos_from_person(
+        &self,
+        person_id: i64,
+        photo_ids: &[i64],
+    ) -> Result<usize, String> {
+        if photo_ids.is_empty() {
+            return Ok(0);
+        }
+        self.with_savepoint("sp_remove_photos_from_person", |conn| {
+            let (cur_cover, rep_blob): (i64, Option<Vec<u8>>) = conn
+                .query_row(
+                    "SELECT cover_photo_id, rep_embedding FROM persons WHERE id = ?1",
+                    params![person_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("load person for removal: {e}"))?
+                .ok_or_else(|| "找不到该人物".to_string())?;
+            let rep_vec = rep_blob
+                .as_deref()
+                .map(decode_f32_blob)
+                .filter(|v| v.len() == EMBED_DIM);
+
+            let mut removed = 0usize;
+            for &photo_id in photo_ids {
+                let n = conn
+                    .execute(
+                        "DELETE FROM photo_persons WHERE person_id = ?1 AND photo_id = ?2",
+                        params![person_id, photo_id],
+                    )
+                    .map_err(|e| format!("unlink photo_person: {e}"))?;
+                if n > 0 {
+                    removed += n;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO person_excluded_photos (person_id, photo_id)
+                         VALUES (?1, ?2)",
+                        params![person_id, photo_id],
+                    )
+                    .map_err(|e| format!("exclude person photo: {e}"))?;
+                }
+                // Mark the matching face on this photo ignored so recluster won't pull it back.
+                let mut fstmt = conn
+                    .prepare("SELECT id, embedding FROM photo_faces WHERE photo_id = ?1 AND ignored = 0")
+                    .map_err(|e| format!("prepare faces for removal: {e}"))?;
+                let faces: Vec<(i64, Vec<f32>)> = fstmt
+                    .query_map(params![photo_id], |r| {
+                        let blob: Vec<u8> = r.get(1)?;
+                        Ok((r.get::<_, i64>(0)?, decode_f32_blob(&blob)))
+                    })
+                    .map_err(|e| format!("query faces for removal: {e}"))?
+                    .flatten()
+                    .collect();
+                drop(fstmt);
+
+                if faces.len() == 1 {
+                    conn.execute(
+                        "UPDATE photo_faces SET ignored = 1 WHERE id = ?1",
+                        params![faces[0].0],
+                    )
+                    .map_err(|e| format!("ignore face: {e}"))?;
+                } else if faces.len() > 1 {
+                    if let Some(ref rep) = rep_vec {
+                        if let Some((best_id, _)) = faces
+                            .iter()
+                            .filter(|(_, emb)| emb.len() == EMBED_DIM)
+                            .map(|(fid, emb)| (*fid, cosine_similarity(rep, emb)))
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                        {
+                            conn.execute(
+                                "UPDATE photo_faces SET ignored = 1 WHERE id = ?1",
+                                params![best_id],
+                            )
+                            .map_err(|e| format!("ignore matched face: {e}"))?;
+                        }
+                    }
+                }
+            }
+
+            // Pick a fresh cover if the old cover was removed.
+            if photo_ids.contains(&cur_cover) {
+                let next_cover: Option<i64> = conn
+                    .query_row(
+                        "SELECT photo_id FROM photo_persons WHERE person_id = ?1 LIMIT 1",
+                        params![person_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("next cover photo: {e}"))?;
+                if let Some(new_pid) = next_cover {
+                    let next_face: i64 = conn
+                        .query_row(
+                            "SELECT id FROM photo_faces WHERE photo_id = ?1 AND ignored = 0 ORDER BY det_score DESC LIMIT 1",
+                            params![new_pid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| format!("next cover face: {e}"))?
+                        .unwrap_or(0);
+                    conn.execute(
+                        "UPDATE persons SET cover_photo_id = ?1, cover_face_id = ?2 WHERE id = ?3",
+                        params![new_pid, next_face, person_id],
+                    )
+                    .map_err(|e| format!("update cover: {e}"))?;
+                } else {
+                    conn.execute(
+                        "UPDATE persons SET cover_photo_id = 0, cover_face_id = 0 WHERE id = ?1",
+                        params![person_id],
+                    )
+                    .map_err(|e| format!("clear cover: {e}"))?;
+                }
+            }
+            Ok(removed)
+        })
+    }
+
+    // ==================== SQLITE COLLECTIONS (A-07) ====================
+    fn now_unix_secs() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    fn fetch_collection_summary(
+        conn: &Connection,
+        collection_id: i64,
+    ) -> Result<CollectionSummary, String> {
+        let (id, title, raw_cover, created_at, updated_at): (i64, String, Option<i64>, i64, i64) =
+            conn.query_row(
+                "SELECT id, title, cover_photo_id, created_at, updated_at
+                 FROM collections WHERE id = ?1",
+                params![collection_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| format!("load collection {collection_id}: {e}"))?
+            .ok_or_else(|| "找不到该合集".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT cp.photo_id
+                 FROM collection_photos cp
+                 JOIN photos p ON p.id = cp.photo_id
+                 WHERE cp.collection_id = ?1
+                 ORDER BY cp.added_at DESC, cp.photo_id DESC",
+            )
+            .map_err(|e| format!("prepare collection photos: {e}"))?;
+        let photo_ids: Vec<i64> = stmt
+            .query_map(params![collection_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("query collection photo ids: {e}"))?
+            .flatten()
+            .collect();
+        let cover_photo_id = raw_cover
+            .filter(|cid| photo_ids.contains(cid))
+            .or_else(|| photo_ids.first().copied());
+        Ok(CollectionSummary {
+            id,
+            title,
+            cover_photo_id,
+            photo_count: photo_ids.len(),
+            photo_ids,
+            created_at,
+            updated_at,
+        })
+    }
+
+    pub fn list_collections(&self) -> Result<Vec<CollectionSummary>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM collections ORDER BY updated_at DESC, id DESC")
+            .map_err(|e| format!("prepare list_collections: {e}"))?;
+        let ids: Vec<i64> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("query list_collections: {e}"))?
+            .flatten()
+            .collect();
+        drop(stmt);
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(Self::fetch_collection_summary(&self.conn, id)?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_collection(
+        &self,
+        title: &str,
+        photo_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err("合集名称不能为空".to_string());
+        }
+        let now = Self::now_unix_secs();
+        self.with_savepoint("sp_create_collection", |conn| {
+            let mut valid_ids = Vec::new();
+            for &pid in photo_ids {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT COUNT(*) > 0 FROM photos WHERE id = ?1",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if exists && !valid_ids.contains(&pid) {
+                    valid_ids.push(pid);
+                }
+            }
+            let cover = valid_ids.first().copied();
+            conn.execute(
+                "INSERT INTO collections (title, cover_photo_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![trimmed, cover, now, now],
+            )
+            .map_err(|e| format!("insert collection: {e}"))?;
+            let cid = conn.last_insert_rowid();
+            for &pid in &valid_ids {
+                conn.execute(
+                    "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_at)
+                     VALUES (?1, ?2, ?3)",
+                    params![cid, pid, now],
+                )
+                .map_err(|e| format!("add photo to collection: {e}"))?;
+            }
+            Self::fetch_collection_summary(conn, cid)
+        })
+    }
+
+    pub fn rename_collection(&self, collection_id: i64, title: &str) -> Result<(), String> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err("合集名称不能为空".to_string());
+        }
+        let now = Self::now_unix_secs();
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE collections SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                params![trimmed, now, collection_id],
+            )
+            .map_err(|e| format!("rename collection: {e}"))?;
+        if updated == 0 {
+            return Err("找不到该合集".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn set_collection_cover(
+        &self,
+        collection_id: i64,
+        photo_id: Option<i64>,
+    ) -> Result<(), String> {
+        let now = Self::now_unix_secs();
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE collections SET cover_photo_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![photo_id, now, collection_id],
+            )
+            .map_err(|e| format!("set collection cover: {e}"))?;
+        if updated == 0 {
+            return Err("找不到该合集".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn delete_collection(&self, collection_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM collections WHERE id = ?1",
+                params![collection_id],
+            )
+            .map_err(|e| format!("delete collection: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_collection_photos(
+        &self,
+        collection_id: i64,
+        add_ids: &[i64],
+        remove_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let now = Self::now_unix_secs();
+        self.with_savepoint("sp_update_collection_photos", |conn| {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM collections WHERE id = ?1",
+                    params![collection_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| format!("check collection: {e}"))?;
+            if !exists {
+                return Err("找不到该合集".to_string());
+            }
+            for &pid in add_ids {
+                let photo_ok: bool = conn
+                    .query_row(
+                        "SELECT COUNT(*) > 0 FROM photos WHERE id = ?1",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if photo_ok {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO collection_photos (collection_id, photo_id, added_at)
+                         VALUES (?1, ?2, ?3)",
+                        params![collection_id, pid, now],
+                    )
+                    .map_err(|e| format!("add collection photo: {e}"))?;
+                }
+            }
+            for &pid in remove_ids {
+                conn.execute(
+                    "DELETE FROM collection_photos WHERE collection_id = ?1 AND photo_id = ?2",
+                    params![collection_id, pid],
+                )
+                .map_err(|e| format!("remove collection photo: {e}"))?;
+            }
+            let summary = Self::fetch_collection_summary(conn, collection_id)?;
+            conn.execute(
+                "UPDATE collections SET cover_photo_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![summary.cover_photo_id, now, collection_id],
+            )
+            .map_err(|e| format!("touch collection: {e}"))?;
+            Ok(summary)
+        })
+    }
+
+    pub fn collection_photos(
+        &self,
+        collection_id: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<PhotoRecord>), String> {
+        let total: usize = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM collection_photos cp
+                 JOIN photos p ON p.id = cp.photo_id
+                 WHERE cp.collection_id = ?1",
+                params![collection_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| format!("count collection photos: {e}"))?
+            .max(0) as usize;
+        if offset >= total || limit == 0 {
+            return Ok((total, Vec::new()));
+        }
+        let rows = self.load_rows_filtered(
+            false,
+            &format!(
+                "p.id IN (SELECT photo_id FROM collection_photos WHERE collection_id = {collection_id})"
+            ),
+            limit.min(300) as i64,
+            offset as i64,
+        )?;
+        Ok((total, rows.into_iter().map(|r| r.record).collect()))
+    }
+
     pub fn albums(&self) -> Result<Vec<AlbumCount>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT album_name, COUNT(*) AS cnt FROM photos GROUP BY album_name ORDER BY cnt DESC, album_name ASC",
+                "SELECT p.album_name, COUNT(*) AS cnt,
+                        (SELECT p2.id FROM photos p2
+                         WHERE p2.album_name = p.album_name
+                         ORDER BY CASE WHEN p2.taken_at <> '' THEN p2.taken_at ELSE '0000' END DESC,
+                                  p2.mtime_ns DESC, p2.id DESC
+                         LIMIT 1) AS cover_id
+                 FROM photos p
+                 GROUP BY p.album_name
+                 ORDER BY cnt DESC, p.album_name ASC",
             )
             .map_err(|e| format!("prepare albums: {e}"))?;
         let rows = stmt
@@ -1195,6 +1791,7 @@ impl MobileDb {
                 Ok(AlbumCount {
                     name: r.get(0)?,
                     count: r.get::<_, i64>(1)?.max(0) as usize,
+                    cover_photo_id: r.get::<_, Option<i64>>(2)?,
                 })
             })
             .map_err(|e| format!("query albums: {e}"))?;

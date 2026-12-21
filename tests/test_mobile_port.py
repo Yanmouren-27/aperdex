@@ -119,7 +119,7 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
-    assert version == "1.6.0-beta.9"
+    assert version == "1.6.0-beta.10"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
@@ -129,7 +129,7 @@ def test_mobile_release_versions_match() -> None:
         assert pkg["version"] == version
         if filename == "package-lock.json":
             assert pkg["packages"][""]["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] >= 1_006_009  # beta.9
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_010  # beta.10
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 
@@ -436,3 +436,69 @@ def test_mobile_ui_beta9_data_safety_contracts() -> None:
     for cmd in ("set_face_recognition", "restore_deleted_photos", "get_photos_by_ids"):
         assert f"async fn {cmd}" in shell
         assert f"{cmd}," in shell or f"{cmd}\n" in shell
+
+
+def test_mobile_phase3_and_phase4_contracts() -> None:
+    """Phase 3/4 redesign guards: IA, SQLite collections, people home, native share/trash."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    plugin = (
+        MOBILE_DIR / "src-tauri" / "android" / "GalleryPlugin.kt"
+    ).read_text(encoding="utf-8")
+    android_bridge = (
+        MOBILE_DIR / "src-tauri" / "src" / "android_gallery.rs"
+    ).read_text(encoding="utf-8")
+    patch_script = (REPO_ROOT / "scripts" / "patch_android_project.py").read_text(
+        encoding="utf-8"
+    )
+
+    for ctrl_id in (
+        "collectionGridOverlay",
+        "personHomeHero",
+        "multiSelectBar",
+        "viewerBottomFavBtn",
+        "viewerDeleteBtn",
+        "actionSheetModal",
+        "personMergeModal",
+        "settingsAdvancedDetails",
+        "photoFilterBar",
+    ):
+        assert f'id="{ctrl_id}"' in html, f"Missing Phase 3/4 UI control: {ctrl_id}"
+
+    # All 4 primary screens expose a settings trigger reusing btn-settings.svg
+    assert html.count("settings-trigger-btn") >= 4
+    assert html.count("./assets/btn-settings.svg") >= 4
+
+    for cmd in (
+        "list_collections",
+        "create_collection",
+        "rename_collection",
+        "set_collection_cover",
+        "delete_collection",
+        "update_collection_photos",
+        "collection_photos",
+        "merge_people",
+        "remove_photos_from_person",
+        "set_person_hidden",
+        "list_hidden_people",
+        "share_photos",
+    ):
+        assert f"async fn {cmd}" in shell, f"Missing async Tauri command: {cmd}"
+        assert f"{cmd}," in shell or f"{cmd}\n" in shell, f"Unregistered command: {cmd}"
+
+    # Phase 4 Android native Share, Trash (API 30+), EXIF GPS, lifecycle cleanup
+    for needle in (
+        "fun shareAssets(",
+        "fun trashAssets(",
+        "@ActivityCallback",
+        "fun onTrashAssetsResult(",
+        "createTrashRequest",
+        "FLAG_GRANT_READ_URI_PERMISSION",
+        "getLatLong",
+        "override fun onDestroy(",
+    ):
+        assert needle in plugin, f"Missing GalleryPlugin hook: {needle}"
+
+    assert "share_assets" in android_bridge and "trash_assets" in android_bridge
+    assert "@app.tauri.annotation.ActivityCallback" in patch_script
+

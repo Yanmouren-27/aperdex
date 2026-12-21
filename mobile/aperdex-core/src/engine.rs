@@ -25,10 +25,10 @@ use crate::preprocess::{
     decode_photo, decode_photo_bytes_with_orientation, is_supported_photo, write_thumbnail,
 };
 use crate::types::{
-    AccelBackend, AssetIndexOutcome, CullUpdate, DeviceState, IndexStats, LibraryStatus,
-    MobilePackSpec, PersonSummary, PhotoAsset, PhotoPermissionStatus, PhotoRecord, PhotoSource,
-    RejectedSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
-    TimelineMonth, UpdateCheckInfo,
+    AccelBackend, AssetIndexOutcome, CollectionSummary, CullUpdate, DeviceState, IndexStats,
+    LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoPermissionStatus, PhotoRecord,
+    PhotoSource, RejectedSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport,
+    SimilarGroup, TimelineMonth, UpdateCheckInfo,
 };
 
 pub const MOBILE_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1762,6 +1762,7 @@ impl MobileLibrary {
         if query.is_empty()
             && target_color.is_none()
             && !params.favorites_only
+            && !params.screenshots_only
             && requested_people.is_empty()
             && [&params.album, &params.orientation, &params.ym, &params.cull]
                 .iter()
@@ -1862,6 +1863,11 @@ impl MobileLibrary {
                 }
             }
             if params.favorites_only && !row.record.is_favorite {
+                continue;
+            }
+            if params.screenshots_only
+                && !is_screenshot_like(&row.record.filename, &row.record.album_name)
+            {
                 continue;
             }
             if let Some(ref pf) = person_filter {
@@ -2128,9 +2134,86 @@ impl MobileLibrary {
         db.list_people()
     }
 
+    pub fn list_hidden_people(&self) -> Result<Vec<PersonSummary>, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.list_hidden_people()
+    }
+
     pub fn rename_person(&self, person_id: i64, name: &str) -> Result<(), String> {
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
         db.rename_person(person_id, name)
+    }
+
+    pub fn merge_people(&self, source_id: i64, target_id: i64) -> Result<PersonSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.merge_people(source_id, target_id)
+    }
+
+    pub fn remove_photos_from_person(
+        &self,
+        person_id: i64,
+        photo_ids: &[i64],
+    ) -> Result<usize, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.remove_photos_from_person(person_id, photo_ids)
+    }
+
+    pub fn set_person_hidden(&self, person_id: i64, hidden: bool) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_person_hidden(person_id, hidden)
+    }
+
+    pub fn list_collections(&self) -> Result<Vec<CollectionSummary>, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.list_collections()
+    }
+
+    pub fn create_collection(
+        &self,
+        title: &str,
+        photo_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.create_collection(title, photo_ids)
+    }
+
+    pub fn rename_collection(&self, collection_id: i64, title: &str) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.rename_collection(collection_id, title)
+    }
+
+    pub fn set_collection_cover(
+        &self,
+        collection_id: i64,
+        photo_id: Option<i64>,
+    ) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_collection_cover(collection_id, photo_id)
+    }
+
+    pub fn delete_collection(&self, collection_id: i64) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.delete_collection(collection_id)
+    }
+
+    pub fn update_collection_photos(
+        &self,
+        collection_id: i64,
+        add_ids: &[i64],
+        remove_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.update_collection_photos(collection_id, add_ids, remove_ids)
+    }
+
+    pub fn collection_photos(
+        &self,
+        collection_id: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<PhotoRecord>), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.collection_photos(collection_id, offset, limit)
     }
 
     pub fn ensure_person_group(&self, name: &str, photo_ids: &[i64]) -> Result<i64, String> {
@@ -2155,13 +2238,24 @@ impl MobileLibrary {
     /// Settings and pack management must work even when access is denied. In
     /// that state do not query the index or expose the last scan's filenames.
     pub fn status_for_access(&self, can_read: bool) -> Result<LibraryStatus, String> {
-        let ((total_photos, total_favorites, total_people, rejected_ids, rejected_bytes), albums) =
-            if can_read {
-                let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-                (db.quick_counts()?, db.albums()?)
-            } else {
-                Default::default()
-            };
+        let (
+            (total_photos, total_favorites, total_people, rejected_ids, rejected_bytes),
+            favorite_cover_photo_id,
+            albums,
+            deleted_assets_count,
+            hidden_people_count,
+        ) = if can_read {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            (
+                db.quick_counts()?,
+                db.favorite_cover_photo_id()?,
+                db.albums()?,
+                db.deleted_asset_count()?,
+                db.hidden_people_count()?,
+            )
+        } else {
+            (Default::default(), None, Vec::new(), 0, 0)
+        };
 
         let (similar_groups_count, reclaimable_duplicate_bytes) = if can_read {
             self.cached_dup_summary
@@ -2219,6 +2313,7 @@ impl MobileLibrary {
             total_photos,
             total_people,
             total_favorites,
+            favorite_cover_photo_id,
             similar_groups_count,
             reclaimable_duplicate_bytes,
             rejected_summary: RejectedSummary {
@@ -2228,6 +2323,8 @@ impl MobileLibrary {
             },
             albums,
             face_recognition_enabled: self.face_recognition_enabled(),
+            deleted_assets_count,
+            hidden_people_count,
             accel,
             device: self.device_state(),
             packs: self.mobile_packs(),

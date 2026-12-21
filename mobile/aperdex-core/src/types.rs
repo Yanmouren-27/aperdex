@@ -255,6 +255,8 @@ pub struct SearchParams {
     #[serde(default)]
     pub favorites_only: bool,
     #[serde(default)]
+    pub screenshots_only: bool,
+    #[serde(default)]
     pub person_id: Option<i64>,
     #[serde(default)]
     pub person_ids: Vec<i64>,
@@ -297,6 +299,19 @@ pub struct PersonSummary {
     #[serde(default)]
     pub cover_face_id: Option<i64>,
     pub photo_count: usize,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionSummary {
+    pub id: i64,
+    pub title: String,
+    pub cover_photo_id: Option<i64>,
+    pub photo_count: usize,
+    pub photo_ids: Vec<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,12 +412,18 @@ pub struct LibraryStatus {
     pub total_photos: usize,
     pub total_people: usize,
     pub total_favorites: usize,
+    #[serde(default)]
+    pub favorite_cover_photo_id: Option<i64>,
     pub similar_groups_count: usize,
     pub reclaimable_duplicate_bytes: i64,
     pub rejected_summary: RejectedSummary,
     pub albums: Vec<AlbumCount>,
     #[serde(default = "default_true")]
     pub face_recognition_enabled: bool,
+    #[serde(default)]
+    pub deleted_assets_count: usize,
+    #[serde(default)]
+    pub hidden_people_count: usize,
     pub accel: SelfCheckReport,
     pub device: DeviceState,
     pub packs: Vec<MobilePackSpec>,
@@ -413,6 +434,8 @@ pub struct LibraryStatus {
 pub struct AlbumCount {
     pub name: String,
     pub count: usize,
+    #[serde(default)]
+    pub cover_photo_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

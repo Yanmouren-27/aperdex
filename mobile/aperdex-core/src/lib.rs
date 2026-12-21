@@ -11,10 +11,10 @@ pub mod types;
 
 pub use engine::MobileLibrary;
 pub use types::{
-    AccelBackend, AssetIndexOutcome, BackendOption, CullUpdate, DeviceState, ExifMeta, IndexStats,
-    LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoAssetPage,
-    PhotoPermissionStatus, PhotoRecord, PhotoSource, ScanProgress, SearchParams, SearchResponse,
-    SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
+    AccelBackend, AlbumCount, AssetIndexOutcome, BackendOption, CollectionSummary, CullUpdate,
+    DeviceState, ExifMeta, IndexStats, LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset,
+    PhotoAssetPage, PhotoPermissionStatus, PhotoRecord, PhotoSource, ScanProgress, SearchParams,
+    SearchResponse, SelfCheckReport, SimilarGroup, ThermalState, TimelineMonth, UpdateCheckInfo,
 };
 
 #[cfg(test)]
@@ -856,6 +856,7 @@ mod tests {
         let prev = vec![NamedPersonCentroid {
             name: "爱丽丝".to_string(),
             rep_embedding: alice_a,
+            hidden: false,
         }];
         let clusters = cluster_face_embeddings(&faces, &prev);
         assert_eq!(clusters.len(), 2, "stranger in 1 photo must not form a group");
@@ -1235,6 +1236,7 @@ mod tests {
                 cover_face_id: f1,
                 photo_ids: vec![p1, p2],
                 rep_embedding: vec![0.1; EMBED_DIM],
+                hidden: false,
             },
             ClusteredPerson {
                 name: String::new(),
@@ -1242,6 +1244,7 @@ mod tests {
                 cover_face_id: f3,
                 photo_ids: vec![p2, p3],
                 rep_embedding: vec![0.2; EMBED_DIM],
+                hidden: false,
             },
         ];
         db.replace_clustered_people(&clusters).unwrap();
@@ -1491,6 +1494,7 @@ mod tests {
             cover_face_id: f1,
             photo_ids: vec![p1, p2],
             rep_embedding: vec![0.1; EMBED_DIM],
+            hidden: false,
         }];
 
         // clear_face_data clears faces_need_recluster and bumps face_data_epoch.
@@ -1999,5 +2003,122 @@ mod tests {
         assert_eq!(rescan.skipped, 4);
         assert_eq!(rescan.failed, 0);
         assert_eq!(source.reads.load(Ordering::Relaxed), reads_before_full);
+    }
+
+    #[test]
+    fn phase3_collections_people_management_and_filters() {
+        use crate::face::DetectedFace;
+        use crate::types::EMBED_DIM;
+
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let photos_dir = tmp.path().join("photos");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        make_solid_photo(&photos_dir.join("Screenshot_20260101.png"), 20, 40, 200, 120, 200, false);
+        make_solid_photo(&photos_dir.join("IMG_001.jpg"), 200, 80, 40, 160, 120, false);
+        make_solid_photo(&photos_dir.join("IMG_002.jpg"), 40, 180, 80, 160, 120, false);
+
+        let lib = MobileLibrary::open(&data_dir, None).unwrap();
+        lib.index_directory(&photos_dir).unwrap();
+
+        let all = lib.search(&SearchParams::default()).unwrap().results;
+        assert_eq!(all.len(), 3);
+        let p_shot = all.iter().find(|p| p.filename.starts_with("Screenshot")).unwrap().id;
+        let p1 = all.iter().find(|p| p.filename == "IMG_001.jpg").unwrap().id;
+        let p2 = all.iter().find(|p| p.filename == "IMG_002.jpg").unwrap().id;
+
+        // Screenshots filter & covers
+        let shots = lib
+            .search(&SearchParams {
+                screenshots_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(shots.total_in_scope, 1);
+        assert_eq!(shots.results[0].id, p_shot);
+
+        lib.update_cull(
+            p1,
+            &CullUpdate {
+                rating: None,
+                rejected: None,
+                favorite: Some(true),
+            },
+        )
+        .unwrap();
+        let st = lib.status().unwrap();
+        assert_eq!(st.favorite_cover_photo_id, Some(p1));
+        assert_eq!(st.albums.len(), 1);
+        assert!(st.albums[0].cover_photo_id.is_some());
+
+        // Collections CRUD + delete cascade
+        let created = lib.create_collection("  旅行  ", &[p1, p2, 99999]).unwrap();
+        assert_eq!(created.title, "旅行");
+        assert_eq!(created.photo_count, 2);
+        assert_eq!(created.cover_photo_id, Some(p1));
+        lib.rename_collection(created.id, "海边").unwrap();
+        lib.set_collection_cover(created.id, Some(p2)).unwrap();
+        let updated = lib.update_collection_photos(created.id, &[p_shot], &[p1]).unwrap();
+        assert_eq!(updated.photo_count, 2);
+        assert_eq!(updated.cover_photo_id, Some(p2));
+        let (total_in_coll, coll_rows) = lib.collection_photos(created.id, 0, 10).unwrap();
+        assert_eq!(total_in_coll, 2);
+        assert_eq!(coll_rows.len(), 2);
+
+        // Deleting a photo cascades out of collection_photos
+        lib.delete_photos(&[p_shot], false).unwrap();
+        let listed = lib.list_collections().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "海边");
+        assert_eq!(listed[0].photo_count, 1);
+        lib.delete_collection(created.id).unwrap();
+        assert!(lib.list_collections().unwrap().is_empty());
+
+        // People merge, hide survival across recluster, and remove-photos
+        let mut emb_a = vec![0.0f32; EMBED_DIM];
+        emb_a[0] = 1.0;
+        let mut emb_b = vec![0.0f32; EMBED_DIM];
+        emb_b[1] = 1.0;
+        let db = crate::db::MobileDb::open(&data_dir.join("aperdex_mobile.db")).unwrap();
+        let mk_face = |e: &[f32]| {
+            let mut arr = [0.0f32; EMBED_DIM];
+            arr.copy_from_slice(e);
+            DetectedFace {
+                det_score: 0.95,
+                bbox_norm: [0.1, 0.1, 0.5, 0.5],
+                face_size_px: 80.0,
+                sharpness: 50.0,
+                embedding: arr,
+            }
+        };
+        db.replace_photo_faces(p1, &[mk_face(&emb_a)]).unwrap();
+        db.replace_photo_faces(p2, &[mk_face(&emb_a)]).unwrap();
+        drop(db);
+        assert_eq!(lib.recluster_people().unwrap(), 1);
+        let person_a = lib.list_people().unwrap()[0].clone();
+
+        // Hide person & verify it stays hidden after recluster
+        lib.set_person_hidden(person_a.id, true).unwrap();
+        assert!(lib.list_people().unwrap().is_empty());
+        assert_eq!(lib.list_hidden_people().unwrap().len(), 1);
+        assert_eq!(lib.status().unwrap().hidden_people_count, 1);
+        assert_eq!(lib.recluster_people().unwrap(), 1);
+        assert!(lib.list_people().unwrap().is_empty());
+        let hidden_id = lib.list_hidden_people().unwrap()[0].id;
+        lib.set_person_hidden(hidden_id, false).unwrap();
+        assert_eq!(lib.list_people().unwrap().len(), 1);
+
+        // Remove p2 from person & verify recluster doesn't re-add it
+        assert_eq!(lib.remove_photos_from_person(hidden_id, &[p2]).unwrap(), 1);
+        lib.recluster_people().unwrap();
+        assert!(lib.list_people().unwrap().is_empty(), "single remaining face should not re-form a 2-photo group");
+
+        // Manual group merge
+        let g1 = lib.ensure_person_group("张三", &[p1]).unwrap();
+        let g2 = lib.ensure_person_group("", &[p2]).unwrap();
+        let merged = lib.merge_people(g1, g2).unwrap();
+        assert_eq!(merged.id, g2);
+        assert_eq!(merged.name, "张三");
+        assert_eq!(merged.photo_count, 2);
     }
 }
