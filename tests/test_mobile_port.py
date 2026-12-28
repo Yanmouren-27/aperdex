@@ -119,7 +119,7 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
-    assert version == "1.6.0-beta.10"
+    assert version == "1.6.0-beta.11"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
@@ -129,7 +129,7 @@ def test_mobile_release_versions_match() -> None:
         assert pkg["version"] == version
         if filename == "package-lock.json":
             assert pkg["packages"][""]["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] >= 1_006_010  # beta.10
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_011  # beta.11
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 
@@ -501,4 +501,45 @@ def test_mobile_phase3_and_phase4_contracts() -> None:
 
     assert "share_assets" in android_bridge and "trash_assets" in android_bridge
     assert "@app.tauri.annotation.ActivityCallback" in patch_script
+
+
+def test_mobile_prototype_v2_integration_contracts() -> None:
+    """Prototype/Fhtml v2 alignment guards + explicit safety reservations."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    types_rs = (CORE_DIR / "src" / "types.rs").read_text(encoding="utf-8")
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+
+    # Draggable pixel-inversion bottom nav ordered 整理 / 最近 / 人物 + 搜索
+    nav_section = html.split('<nav id="bottomNav"', 1)[1].split("</nav>", 1)[0]
+    assert "--pill-x" in nav_section and "nav-pill-white-icons" in nav_section
+    assert (
+        nav_section.index("tabCleanup")
+        < nav_section.index("tabPhotos")
+        < nav_section.index("tabPeople")
+    )
+    assert "--pill-x" in css
+
+    # Hand-drawn Keplerian orbital galaxy + self person backend binding
+    assert "createHandDrawnOrbitSvg" in js
+    assert 'id="personSetSelfBtn"' in html
+    assert "async fn set_self_person(" in shell
+    assert "set_self_person," in shell
+    assert "pub person_ids: Vec<i64>" in types_rs
+    assert "pub lat: Option<f64>" in types_rs and "pub lon: Option<f64>" in types_rs
+    assert "pub is_self: bool" in types_rs and "pub co_occurring_ids: Vec<i64>" in types_rs
+
+    # Android-IME-safe inline keyword pill mirror (never contentEditable)
+    assert 'id="searchInputMirror"' in html
+    assert "tokenizeSearchQuery" in js and "search-token-pill" in js
+    assert "contenteditable" not in html.lower() and "contenteditable" not in js.lower()
+
+    # Safety reservations enforced (no hidden debug trigger, no fake 16 MB size, optional guide)
+    assert "welcome-debug-toggle" not in html and "welcome-debug-toggle" not in js
+    assert "16 MB" not in html and "16 MB" not in js
+    assert 'id="onboardingModal"' in html
+    assert 'id="triageBatchDeleteBtn"' in html
+    assert 'id="viewerQuickTriageBtn"' in html
+
 

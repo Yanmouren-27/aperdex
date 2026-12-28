@@ -2113,12 +2113,27 @@ mod tests {
         lib.recluster_people().unwrap();
         assert!(lib.list_people().unwrap().is_empty(), "single remaining face should not re-form a 2-photo group");
 
-        // Manual group merge
-        let g1 = lib.ensure_person_group("张三", &[p1]).unwrap();
+        // Manual group merge + self_person_id preservation + photo.person_ids + co_occurring_ids
+        let g1 = lib.ensure_person_group("张三", &[p1, p2]).unwrap();
         let g2 = lib.ensure_person_group("", &[p2]).unwrap();
+        lib.set_self_person(Some(g1)).unwrap();
+        let people_before = lib.list_people().unwrap();
+        let p_g1 = people_before.iter().find(|p| p.id == g1).unwrap();
+        assert!(p_g1.is_self);
+        assert!(p_g1.co_occurring_ids.contains(&g2));
+        let sr = lib
+            .search(&SearchParams {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        let p2_rec = sr.results.iter().find(|r| r.id == p2).unwrap();
+        assert!(p2_rec.person_ids.contains(&g1) && p2_rec.person_ids.contains(&g2));
+
         let merged = lib.merge_people(g1, g2).unwrap();
         assert_eq!(merged.id, g2);
         assert_eq!(merged.name, "张三");
         assert_eq!(merged.photo_count, 2);
+        assert!(merged.is_self, "self_person_id should transfer to target on merge");
     }
 }

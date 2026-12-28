@@ -2163,6 +2163,11 @@ impl MobileLibrary {
         db.set_person_hidden(person_id, hidden)
     }
 
+    pub fn set_self_person(&self, person_id: Option<i64>) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_self_person_id(person_id)
+    }
+
     pub fn list_collections(&self) -> Result<Vec<CollectionSummary>, String> {
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
         db.list_collections()

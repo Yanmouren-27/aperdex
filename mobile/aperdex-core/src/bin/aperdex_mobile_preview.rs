@@ -78,11 +78,20 @@ fn main() {
             ..Default::default()
         }) {
             let ids: Vec<i64> = sr.results.iter().map(|p| p.id).collect();
-            if ids.len() >= 6 {
-                let _ = lib.ensure_person_group("旅伴 A", &ids[0..3]);
-                let _ = lib.ensure_person_group("旅伴 B", &ids[3..6]);
+            if ids.len() >= 10 {
+                // Seed overlapping co-occurrences so the orbital galaxy renders real satellites.
+                let _ = lib.ensure_person_group("旅伴 A", &[ids[0], ids[1], ids[2], ids[3], ids[4]]);
+                let _ = lib.ensure_person_group("旅伴 B", &[ids[1], ids[2], ids[5], ids[6]]);
+                let _ = lib.ensure_person_group("林清", &[ids[2], ids[5], ids[7]]);
+                let _ = lib.ensure_person_group("", &[ids[3], ids[8], ids[9]]);
+                if let Some(first) = lib.list_people().ok().and_then(|v| v.first().map(|p| p.id)) {
+                    let _ = lib.set_self_person(Some(first));
+                }
+            } else if ids.len() >= 6 {
+                let _ = lib.ensure_person_group("旅伴 A", &[ids[0], ids[1], ids[2]]);
+                let _ = lib.ensure_person_group("旅伴 B", &[ids[1], ids[3], ids[4]]);
                 if ids.len() >= 9 {
-                    let _ = lib.ensure_person_group("", &ids[6..9]);
+                    let _ = lib.ensure_person_group("", &[ids[4], ids[6], ids[7], ids[8]]);
                 }
             } else if !ids.is_empty() {
                 let _ = lib.ensure_person_group("旅伴 A", &ids);
@@ -367,6 +376,17 @@ fn handle_api(
                     let hidden = v.get("hidden").and_then(|b| b.as_bool()).unwrap_or(true);
                     lib.set_person_hidden(pid, hidden)?;
                     Ok(serde_json::json!({ "ok": true, "person_id": pid, "hidden": hidden }))
+                });
+            respond_json_result(request, res);
+        }
+        (Method::Post, "/api/people/self") => {
+            let body = read_body(&mut request);
+            let res = serde_json::from_str::<serde_json::Value>(&body)
+                .map_err(|e| format!("bad self person json: {e}"))
+                .and_then(|v| {
+                    let pid = v.get("person_id").and_then(|x| x.as_i64());
+                    lib.set_self_person(pid)?;
+                    Ok(serde_json::json!({ "ok": true, "self_person_id": pid }))
                 });
             respond_json_result(request, res);
         }

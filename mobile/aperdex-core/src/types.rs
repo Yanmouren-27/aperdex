@@ -236,6 +236,12 @@ pub struct PhotoRecord {
     pub palette: Vec<String>,
     pub tags: Vec<String>,
     pub match_pct: Option<u8>,
+    #[serde(default)]
+    pub person_ids: Vec<i64>,
+    #[serde(default)]
+    pub lat: Option<f64>,
+    #[serde(default)]
+    pub lon: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -301,6 +307,10 @@ pub struct PersonSummary {
     pub photo_count: usize,
     #[serde(default)]
     pub hidden: bool,
+    #[serde(default)]
+    pub is_self: bool,
+    #[serde(default)]
+    pub co_occurring_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

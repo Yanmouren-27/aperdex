@@ -14,7 +14,7 @@
       <div class="top-bleed" aria-hidden="true"></div>
 
       <header id="photosPageHeader" class="page-header photos-page-header">
-        <h1 data-i18n="recent_title">照片</h1>
+        <h1 data-i18n="recent_title">最近</h1>
         <div class="header-right-actions">
           <button id="activeFilterChip" class="glass-chip active-filter-chip hidden" type="button" aria-label="清除当前筛选"></button>
           <button id="zoomLevelPill" class="glass-chip mono hidden" type="button" aria-label="切换图库列数">2 栏</button>
@@ -70,7 +70,7 @@
     <section id="tabCleanup" class="tab-panel" aria-label="相册">
       <div class="top-bleed" aria-hidden="true"></div>
       <header class="page-header organize-header">
-        <h1 data-i18n="organize_title">相册</h1>
+        <h1 data-i18n="organize_title">整理</h1>
         <div class="header-right-actions">
           <button id="newCollectionBtn" class="glass-chip sm" type="button" data-i18n="new_collection_btn">+ 新建合集</button>
           <button id="openSettingsBtn" class="figma-circle-btn compact-settings-btn settings-trigger-btn" type="button" aria-label="设置">
@@ -93,7 +93,7 @@
         <div id="archiveGrid" class="archive-grid" role="list" aria-label="精选与来源相册"></div>
 
         <div class="section-head albums-section-head">
-          <h2 data-i18n="cleanup_tools_title">清理工具</h2>
+          <h2 data-i18n="cleanup_tools_title">清理与整理</h2>
         </div>
         <div id="cleanupToolsGrid" class="archive-grid" role="list" aria-label="清理工具"></div>
       </div>
@@ -115,11 +115,7 @@
       </header>
 
       <div id="peopleOrbitCanvas" class="people-orbit-canvas" aria-label="常见人物关系图">
-        <svg class="orbit-rings" viewBox="0 0 492 540" fill="none" aria-hidden="true">
-          <circle cx="246" cy="270" r="88" />
-          <circle cx="246" cy="270" r="168" />
-          <circle cx="246" cy="270" r="244" />
-        </svg>
+        <div id="peopleOrbitRings" class="orbit-rings-host" aria-hidden="true"></div>
         <div id="peopleOrbitNodes" class="orbit-nodes"></div>
       </div>
 
@@ -148,23 +144,35 @@
 
     <!-- ==================== BOTTOM FLOATING NAV (3 + 1) ==================== -->
     <nav id="bottomNav" class="bottom-nav" aria-label="主导航">
-      <div class="nav-pill" role="tablist">
-        <div id="navActiveThumb" class="nav-active-thumb pos-left" aria-hidden="true"></div>
-        <button class="nav-btn active" data-tab="tabPhotos" data-pos="left" type="button" role="tab" aria-label="照片" aria-selected="true">
-          <img class="nav-ico ico-default" src="./assets/nav-photos.svg" width="24" height="24" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-photos-active.svg" width="24" height="24" alt="" />
-          <span class="nav-label" data-i18n="recent_title">照片</span>
+      <div id="navPill" class="nav-pill" role="tablist" style="--pill-x: 78px;">
+        <button class="nav-btn nav-slot-left" data-tab="tabCleanup" data-pos="left" data-nav-id="archive" type="button" role="tab" aria-label="整理" aria-selected="false">
+          <img class="nav-ico" src="./assets/nav-archive.svg" width="24" height="24" alt="" />
+          <span class="nav-label" data-i18n="organize_title">整理</span>
         </button>
-        <button class="nav-btn" data-tab="tabCleanup" data-pos="center" type="button" role="tab" aria-label="相册" aria-selected="false">
-          <img class="nav-ico ico-default" src="./assets/nav-archive.svg" width="24" height="24" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-archive-active.svg" width="24" height="24" alt="" />
-          <span class="nav-label" data-i18n="organize_title">相册</span>
+        <button class="nav-btn nav-slot-center active" data-tab="tabPhotos" data-pos="center" data-nav-id="recent" type="button" role="tab" aria-label="最近" aria-selected="true">
+          <img class="nav-ico" src="./assets/nav-photos.svg" width="24" height="24" alt="" />
+          <span class="nav-label" data-i18n="recent_title">最近</span>
         </button>
-        <button class="nav-btn" data-tab="tabPeople" data-pos="right" type="button" role="tab" aria-label="人物" aria-selected="false">
-          <img class="nav-ico ico-default" src="./assets/nav-people.svg" width="24" height="25" alt="" />
-          <img class="nav-ico ico-active" src="./assets/nav-people-active.svg" width="24" height="25" alt="" />
+        <button class="nav-btn nav-slot-right" data-tab="tabPeople" data-pos="right" data-nav-id="people" type="button" role="tab" aria-label="人物" aria-selected="false">
+          <img class="nav-ico" src="./assets/nav-people.svg" width="24" height="25" alt="" />
           <span class="nav-label" data-i18n="people_title">人物</span>
         </button>
+        <div id="navActiveThumb" class="nav-active-thumb pos-center" aria-hidden="true">
+          <div class="nav-pill-white-icons">
+            <span class="nav-white-slot nav-white-left">
+              <img class="nav-ico-inv" src="./assets/nav-archive.svg" width="24" height="24" alt="" />
+              <span class="nav-label" data-i18n="organize_title">整理</span>
+            </span>
+            <span class="nav-white-slot nav-white-center">
+              <img class="nav-ico-inv" src="./assets/nav-photos.svg" width="24" height="24" alt="" />
+              <span class="nav-label" data-i18n="recent_title">最近</span>
+            </span>
+            <span class="nav-white-slot nav-white-right">
+              <img class="nav-ico-inv" src="./assets/nav-people.svg" width="24" height="25" alt="" />
+              <span class="nav-label" data-i18n="people_title">人物</span>
+            </span>
+          </div>
+        </div>
       </div>
       <button id="openSearchBtn" class="search-nav-btn" type="button" aria-label="搜索">
         <img class="figma-ico" src="./assets/ico-search.svg" width="24" height="24" alt="" />
@@ -195,6 +203,7 @@
         <h3 id="personHomeName" class="person-home-name"></h3>
         <p id="personHomeMeta" class="muted mono person-home-meta"></p>
         <div class="person-home-actions">
+          <button id="personSetSelfBtn" class="glass-chip sm" type="button" data-i18n="person_self_btn">设为「我」</button>
           <button id="personRenameBtn" class="glass-chip sm" type="button" data-i18n="person_rename_btn">命名</button>
           <button id="personMergeBtn" class="glass-chip sm" type="button" data-i18n="person_merge_btn">合并</button>
           <button id="personHideBtn" class="glass-chip sm" type="button" data-i18n="person_hide_btn">隐藏</button>
@@ -258,7 +267,10 @@
 
     <div id="searchInputDock" class="search-input-dock">
       <div id="searchInputWrap" class="search-input-pill">
-        <input id="searchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索画面、时间、相册或人物…" />
+        <div class="search-input-field-wrap">
+          <div id="searchInputMirror" class="search-input-mirror" aria-hidden="true"></div>
+          <input id="searchInput" type="search" autocomplete="off" enterkeyhint="search" placeholder="搜索画面、时间、相册或人物…" />
+        </div>
         <div id="searchInputAvatars" class="inline-avatar-stack hidden" aria-label="已选人物"></div>
         <button id="clearSearchBtn" class="icon-mini hidden" type="button" aria-label="清空搜索">×</button>
       </div>
@@ -282,6 +294,7 @@
         <button id="triageUndoBtn" class="glass-chip sm hidden" type="button" data-i18n="undo">撤销</button>
       </div>
       <div class="triage-top-actions">
+        <button id="triageBatchDeleteBtn" class="glass-chip sm danger-chip hidden" type="button">待删除 (0)</button>
         <button id="triageModeBtn" class="glass-chip" type="button">快速整理</button>
         <button id="triageOpenDetailBtn" class="glass-chip hidden" type="button" data-i18n="photo_set">照片集</button>
       </div>
@@ -417,8 +430,10 @@
               <button class="star-btn" data-star="5" type="button">★</button>
             </div>
             <button id="viewerRejectBtn" class="glass-chip" type="button">待删除</button>
+            <button id="viewerQuickTriageBtn" class="glass-chip" type="button" data-i18n="quick_triage">快速整理</button>
           </div>
 
+          <div id="viewerPeopleRow" class="viewer-people-row hidden" aria-label="照片中的人物"></div>
           <div id="viewerPalette" class="viewer-palette" aria-label="相似颜色"></div>
 
           <dl class="detail-meta-list">
@@ -428,6 +443,7 @@
             <div><dt data-i18n="meta_gear">器材</dt><dd id="viewerGear">—</dd></div>
             <div><dt data-i18n="meta_exposure">参数</dt><dd id="viewerExposure" class="mono">—</dd></div>
             <div><dt data-i18n="meta_specs">规格</dt><dd id="viewerDimensions" class="mono">—</dd></div>
+            <div id="viewerGpsRow" class="hidden"><dt data-i18n="meta_gps">坐标</dt><dd id="viewerGpsLine" class="mono">—</dd></div>
           </dl>
         </div>
       </div>
@@ -503,10 +519,14 @@
               <button type="button" class="seg-btn" data-zoom="20">20</button>
             </div>
           </div>
+          <div class="card-footer-row">
+            <span class="muted" data-i18n="onboarding_entry_label">使用指南</span>
+            <button id="openOnboardingBtn" class="btn-outline sm" type="button" data-i18n="onboarding_open_btn">查看新手引导</button>
+          </div>
         </article>
 
         <!-- 2. 相册权限 -->
-        <div class="section-head"><h3 data-i18n="settings_group_access">相册权限</h3></div>
+        <div id="gallerySettingsHead" class="section-head hidden"><h3 data-i18n="settings_group_access">相册权限</h3></div>
         <article id="gallerySettings" class="studio-card hidden">
           <div class="card-row">
             <div class="card-title" data-i18n="local_gallery">本机相册</div>
@@ -697,6 +717,23 @@
       </div>
       <div class="dialog-actions">
         <button id="collectionCancelBtn" class="btn-outline" type="button" data-i18n="close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== OPTIONAL 3-STEP ONBOARDING MODAL ==================== -->
+  <div id="onboardingModal" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+    <div class="dialog-card onboarding-card">
+      <div class="onboarding-dots" aria-hidden="true">
+        <span class="onboarding-dot active" data-step="0"></span>
+        <span class="onboarding-dot" data-step="1"></span>
+        <span class="onboarding-dot" data-step="2"></span>
+      </div>
+      <h2 id="onboardingTitle" class="onboarding-title">100% 本机离线相册</h2>
+      <p id="onboardingBody" class="card-sub onboarding-body">照片分析、语义搜图与人物分组均在你的设备上本地完成，不会上传任何原图或人脸信息。</p>
+      <div class="dialog-actions onboarding-actions">
+        <button id="onboardingSkipBtn" class="btn-outline" type="button" data-i18n="skip_action">跳过</button>
+        <button id="onboardingNextBtn" class="btn-dark" type="button" data-i18n="next_step">下一步</button>
       </div>
     </div>
   </div>

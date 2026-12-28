@@ -143,6 +143,9 @@
     personMergeOpen: false,
     renameMode: "person",
     renameCollectionId: null,
+    onboardingOpen: false,
+    onboardingStep: 0,
+    autoSelfSelected: false,
 
     // Settings & Modals
     settingsOpen: false,
@@ -152,12 +155,19 @@
 
   const I18N = {
     zh: {
-      recent_title: "照片",
+      recent_title: "最近",
       people_title: "人物",
       people_all_title: "全部人物",
       people_empty_hint: "暂未识别到人物分组",
-      people_gesture_hint: "点按人物进入主页 · 长按可重命名",
-      organize_title: "相册",
+      people_gesture_hint: "拖动画布旋转星系 · 悬停暂停 · 点按进入主页",
+      organize_title: "整理",
+      person_self_btn: "设为「我」",
+      quick_triage: "快速整理",
+      meta_gps: "坐标",
+      onboarding_entry_label: "使用指南",
+      onboarding_open_btn: "查看新手引导",
+      skip_action: "跳过",
+      next_step: "下一步",
       select_action: "选择",
       select_all: "全选",
       filter_all: "全部",
@@ -260,12 +270,19 @@
       create_collection: "新建",
     },
     en: {
-      recent_title: "Photos",
+      recent_title: "Recent",
       people_title: "People",
       people_all_title: "All People",
       people_empty_hint: "No people grouped yet",
-      people_gesture_hint: "Tap a person for profile · Hold to rename",
-      organize_title: "Albums",
+      people_gesture_hint: "Drag canvas to rotate · Hold to pause · Tap profile",
+      organize_title: "Organize",
+      person_self_btn: "Set as Me",
+      quick_triage: "Quick Sort",
+      meta_gps: "GPS",
+      onboarding_entry_label: "Guide",
+      onboarding_open_btn: "View Guide",
+      skip_action: "Skip",
+      next_step: "Next",
       select_action: "Select",
       select_all: "Select all",
       filter_all: "All",
@@ -627,6 +644,7 @@
   function syncLayerAccessibility(focusTarget = null) {
     const app = document.getElementById("app");
     const confirmM = document.getElementById("confirmModal");
+    const onboarding = document.getElementById("onboardingModal");
     const actionSheet = document.getElementById("actionSheetModal");
     const personMerge = document.getElementById("personMergeModal");
     const collection = document.getElementById("collectionModal");
@@ -643,6 +661,7 @@
 
     const overlays = [
       confirmM,
+      onboarding,
       actionSheet,
       personMerge,
       collection,
@@ -999,7 +1018,277 @@
     );
   }
 
-  // ==================== DATA REFRESH ====================
+  // ==================== PROTOTYPE V2 HELPERS ====================
+  const SELF_TERMS = new Set(["我", "自己", "本人"]);
+  const V2_KEYWORD_TERMS = [
+    "玻璃花房", "安福路", "中山北路", "滨江大道", "复兴公园", "老洋房", "下午茶",
+    "咖啡馆", "植物园", "登机牌", "朋友们", "自己", "本人", "阳光", "自拍", "暖阳",
+    "日光", "日落", "夕阳", "黄昏", "晨光", "光影", "太阳", "午后", "合影", "合照",
+    "独照", "单人", "人像", "街拍", "咖啡", "拿铁", "海边", "海滩", "海岸", "运河",
+    "雪山", "公园", "草坪", "野餐", "花房", "绿植", "天台", "露台", "窗台", "窗边",
+    "梧桐", "秋日", "夜景", "夜晚", "街头", "小狗", "黑狗", "宠物", "旅行", "徒步",
+    "散步", "喝茶", "读书", "阅读", "书桌", "聚会", "机票", "航班", "发票", "酒店",
+    "朋友", "好友", "家人", "父母", "爸妈", "截图", "订单", "火车票", "猫咪", "橘猫",
+    "拉面", "美食", "樱花", "星空", "露营", "建筑", "霓虹", "雨夜", "我",
+    "sunlight", "selfie", "sunset", "beach", "cafe", "coffee", "park", "dog",
+    "cat", "puppy", "invoice", "screenshot", "mountain", "lake", "night", "food",
+  ];
+
+  function tokenizeSearchQuery(rawText = "") {
+    const src = String(rawText || "");
+    if (!src) return [];
+    const dynamicNames = (state.people || [])
+      .map((p) => String(p.name || "").trim())
+      .filter((n) => n.length >= 1 && n.length <= 16);
+    const lexicon = Array.from(new Set([...dynamicNames, ...V2_KEYWORD_TERMS]))
+      .sort((a, b) => b.length - a.length);
+    const lower = src.toLowerCase();
+    const segments = [];
+    let i = 0;
+    const pushPlain = (ch) => {
+      const prev = segments[segments.length - 1];
+      if (prev && !prev.isPill) prev.text += ch;
+      else segments.push({ text: ch, isPill: false, kind: "plain" });
+    };
+    while (i < src.length) {
+      let matched = null;
+      for (const term of lexicon) {
+        const tl = term.toLowerCase();
+        if (lower.startsWith(tl, i)) {
+          const isAscii = /^[a-z0-9]+$/i.test(term);
+          if (isAscii) {
+            const pCh = i > 0 ? src[i - 1] : "";
+            const nCh = i + term.length < src.length ? src[i + term.length] : "";
+            if (/[a-z0-9]/i.test(pCh) || /[a-z0-9]/i.test(nCh)) continue;
+          }
+          matched = term;
+          break;
+        }
+      }
+      if (matched) {
+        const kind = SELF_TERMS.has(matched) ? "self" : (dynamicNames.includes(matched) ? "person" : "keyword");
+        segments.push({ text: src.slice(i, i + matched.length), isPill: true, kind });
+        i += matched.length;
+      } else {
+        pushPlain(src[i]);
+        i += 1;
+      }
+    }
+    return segments;
+  }
+
+  function findSelfPerson() {
+    if (!state.people.length) return null;
+    return state.people.find((p) => p.is_self) || state.people[0] || null;
+  }
+
+  function syncSearchMirrorAndSelf() {
+    const input = document.getElementById("searchInput");
+    const mirror = document.getElementById("searchInputMirror");
+    const fieldWrap = input ? input.closest(".search-input-field-wrap") : null;
+    if (!input || !mirror || !fieldWrap) return;
+    const val = input.value || "";
+    const segments = tokenizeSearchQuery(val);
+    const hasPill = segments.some((s) => s.isPill);
+    mirror.innerHTML = "";
+    fieldWrap.classList.toggle("has-mirror", Boolean(val && hasPill));
+    if (val && hasPill) {
+      segments.forEach((seg) => {
+        if (seg.isPill) {
+          const sp = document.createElement("span");
+          sp.className = `search-token-pill kind-${seg.kind}`;
+          sp.textContent = seg.text;
+          mirror.appendChild(sp);
+        } else {
+          mirror.appendChild(document.createTextNode(seg.text));
+        }
+      });
+      mirror.scrollLeft = input.scrollLeft;
+    }
+
+    const hasSelfTerm = segments.some((s) => s.isPill && s.kind === "self");
+    const selfPerson = findSelfPerson();
+    if (selfPerson) {
+      const alreadySelected = state.searchSelectedPeople.some((sp) => sp.id === selfPerson.id);
+      if (hasSelfTerm && !alreadySelected) {
+        state.searchSelectedPeople = [selfPerson, ...state.searchSelectedPeople];
+        state.autoSelfSelected = true;
+        renderSearchRecommend();
+      } else if (!hasSelfTerm && state.autoSelfSelected && alreadySelected) {
+        state.searchSelectedPeople = state.searchSelectedPeople.filter((sp) => sp.id !== selfPerson.id);
+        state.autoSelfSelected = false;
+        renderSearchRecommend();
+      }
+    }
+  }
+
+  function createHandDrawnOrbitSvg(size, { dashed = false, seed = 1 } = {}) {
+    const cx = size / 2;
+    const cy = size / 2;
+    const baseR = size / 2 - 2.5;
+    const wobble = Math.min(3.2, Math.max(1.6, baseR * 0.017));
+    const steps = size > 380 ? 44 : size > 240 ? 36 : 28;
+    const startOffset = seed * 1.17;
+    const buildSketchPath = (radiusScale, phaseShift, extraOverlapRad) => {
+      const pts = [];
+      const totalAngle = Math.PI * 2 + extraOverlapRad;
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const theta = startOffset + t * totalAngle;
+        const dr =
+          wobble *
+          (0.46 * Math.sin(2 * theta + seed * 1.9 + phaseShift) +
+            0.32 * Math.cos(3 * theta - seed * 2.3 + phaseShift) +
+            0.22 * Math.sin(5 * theta + seed * 0.7 - phaseShift) +
+            0.14 * Math.cos(7 * theta + seed * 3.1));
+        const r = baseR * radiusScale + dr;
+        pts.push([cx + Math.cos(theta) * r, cy + Math.sin(theta) * r]);
+      }
+      let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+      for (let i = 0; i < pts.length - 1; i += 1) {
+        const p0 = pts[Math.max(0, i - 1)];
+        const p1 = pts[i];
+        const p2 = pts[i + 1];
+        const p3 = pts[Math.min(pts.length - 1, i + 2)];
+        const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+        const c1y = p1[1] + (p2[1] - p0[1]) / 6;
+        const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+        const c2y = p2[1] - (p3[1] - p1[1]) / 6;
+        d += ` C${c1x.toFixed(2)} ${c1y.toFixed(2)} ${c2x.toFixed(2)} ${c2y.toFixed(2)} ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+      }
+      return d;
+    };
+    if (dashed) {
+      const dMain = buildSketchPath(1, 0, 0.04);
+      return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="${dMain}" stroke="#B8B8B8" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5.5 5.5 3.5 5 6.5 5 4 5.5"/></svg>`;
+    }
+    const dPrimary = buildSketchPath(1, 0, 0.14);
+    const dWhisper = buildSketchPath(1.004, 1.35, -Math.PI * 0.85);
+    return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="${dPrimary}" stroke="#B8B8B8" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/><path d="${dWhisper}" stroke="#CECECE" stroke-opacity="0.55" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+
+  function bindSheetDismissDrag(sheetEl, onDismiss) {
+    if (!sheetEl) return () => {};
+    let pointerId = null;
+    let startY = 0;
+    let currentDy = 0;
+    const onDown = (e) => {
+      if (e.target.closest("button, input, a, summary, .settings-scroll-body, .detail-meta-body")) return;
+      pointerId = e.pointerId;
+      startY = e.clientY;
+      currentDy = 0;
+      sheetEl.style.transition = "none";
+      try { sheetEl.setPointerCapture(pointerId); } catch (_) {}
+    };
+    const onMove = (e) => {
+      if (pointerId !== e.pointerId) return;
+      currentDy = Math.max(0, e.clientY - startY);
+      sheetEl.style.transform = currentDy > 0 ? `translateY(${currentDy}px)` : "";
+    };
+    const onEnd = (e) => {
+      if (pointerId !== e.pointerId) return;
+      pointerId = null;
+      sheetEl.style.transition = "";
+      if (currentDy > 60) {
+        sheetEl.style.transform = "";
+        onDismiss();
+      } else {
+        sheetEl.style.transform = "";
+      }
+      currentDy = 0;
+    };
+    sheetEl.addEventListener("pointerdown", onDown);
+    sheetEl.addEventListener("pointermove", onMove);
+    sheetEl.addEventListener("pointerup", onEnd);
+    sheetEl.addEventListener("pointercancel", onEnd);
+    return () => {
+      sheetEl.removeEventListener("pointerdown", onDown);
+      sheetEl.removeEventListener("pointermove", onMove);
+      sheetEl.removeEventListener("pointerup", onEnd);
+      sheetEl.removeEventListener("pointercancel", onEnd);
+    };
+  }
+
+  const ONBOARDING_STEPS = [
+    {
+      zh: { title: "100% 本机离线相册", body: "照片分析、语义搜图与人物分组均在你的设备上本地完成，不会上传任何原图或人脸信息。" },
+      en: { title: "100% Offline & Private", body: "Analysis, visual search, and people grouping run strictly on your device — no photos or faces leave your phone." },
+    },
+    {
+      zh: { title: "自然手势 · 安全整理", body: "长按底部黑块可拖动切换；大图下拉关闭、上滑看详情；左滑「快速整理」仅标为待删除，随时可撤销并在确认后移入回收站。" },
+      en: { title: "Fluid Gestures · Safe Sorting", body: "Drag the bottom pill to switch tabs; pull down a photo to close or swipe up for details; Quick Sort flags items safely with Undo." },
+    },
+    {
+      zh: { title: "按需下载离线能力包", body: "基础浏览无需下载；在「设置」中可按需获取语义搜图包（201 MB）与人物识别包（42 MB），支持高通 NPU 与多核加速。" },
+      en: { title: "Optional Offline Packs", body: "Browse immediately with zero downloads. Grab the Semantic pack (201 MB) or People pack (42 MB) in Settings when ready." },
+    },
+  ];
+
+  function renderOnboardingStep() {
+    const idx = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, state.onboardingStep));
+    const step = ONBOARDING_STEPS[idx][state.lang === "en" ? "en" : "zh"];
+    document.getElementById("onboardingTitle").textContent = step.title;
+    document.getElementById("onboardingBody").textContent = step.body;
+    document.querySelectorAll("#onboardingModal .onboarding-dot").forEach((d, i) => {
+      d.classList.toggle("active", i === idx);
+    });
+    const nextBtn = document.getElementById("onboardingNextBtn");
+    if (nextBtn) {
+      nextBtn.textContent = idx === ONBOARDING_STEPS.length - 1
+        ? (state.lang === "zh" ? "开始使用" : "Get Started")
+        : I18N[state.lang].next_step;
+    }
+  }
+
+  function openOnboardingModal() {
+    state.onboardingOpen = true;
+    state.onboardingStep = 0;
+    renderOnboardingStep();
+    document.getElementById("onboardingModal").classList.remove("hidden");
+    syncLayerAccessibility(document.getElementById("onboardingNextBtn"));
+  }
+
+  function closeOnboardingModal() {
+    state.onboardingOpen = false;
+    document.getElementById("onboardingModal").classList.add("hidden");
+    syncLayerAccessibility();
+  }
+
+  function openQuickTriageFromPhotos(photosList, startIdx = 0) {
+    const list = (photosList || []).slice();
+    if (!list.length) {
+      showToast(state.lang === "zh" ? "当前没有可整理的照片" : "No photos to sort");
+      return;
+    }
+    state.triageOpen = true;
+    state.triageSuspended = false;
+    state.triageOpenedFromSearch = false;
+    state.triagePhotos = list;
+    state.triageIndex = Math.max(0, Math.min(startIdx, list.length - 1));
+    state.triageSelectedIds = [];
+    state.triageHistory = [];
+    state.triageQueryRaw = "";
+    state.triageKeyword = state.lang === "zh" ? "快速整理" : "Quick Sort";
+    state.triagePeople = [];
+    state.triageHintsDismissed = false;
+    state.triageMode = "swipe";
+    document.getElementById("triageOverlay").classList.remove("hidden");
+    syncBottomNavVisibility();
+    syncTriageUndoButton();
+    syncTriageBatchDeleteButton();
+    setTriageMode("swipe");
+    syncLayerAccessibility(document.getElementById("triageBackBtn"));
+  }
+
+  function syncTriageBatchDeleteButton() {
+    const btn = document.getElementById("triageBatchDeleteBtn");
+    if (!btn) return;
+    const rejCount = Number((state.status && state.status.rejected_summary && state.status.rejected_summary.count) || 0);
+    btn.classList.toggle("hidden", rejCount === 0);
+    btn.textContent = state.lang === "zh" ? `待删除 (${rejCount})` : `Delete (${rejCount})`;
+  }
+
+    // ==================== DATA REFRESH ====================
   function packShapeKey(st) {
     return ((st && st.packs) || [])
       .map((p) => `${p.id}:${p.installed ? 1 : 0}${p.downloading ? 1 : 0}${p.error ? 1 : 0}`)
@@ -1306,7 +1595,10 @@
   let timelineBadgeTimer = null;
   function flashTimelineBadge(text) {
     const badge = document.getElementById("timelineFloatBadge");
-    if (!badge || !text) return;
+    if (!badge || !text || window.scrollY < 40) {
+      if (badge) badge.classList.add("hidden");
+      return;
+    }
     badge.textContent = text;
     badge.classList.remove("hidden");
     clearTimeout(timelineBadgeTimer);
@@ -1790,6 +2082,8 @@
         }
 
         btn.onclick = () => {
+          const selfPerson = findSelfPerson();
+          if (selfPerson && person.id === selfPerson.id) state.autoSelfSelected = false;
           const exists = state.searchSelectedPeople.some((sp) => sp.id === person.id);
           if (exists) {
             state.searchSelectedPeople = state.searchSelectedPeople.filter((sp) => sp.id !== person.id);
@@ -1835,8 +2129,10 @@
       input.value = "";
       state.searchSelectedPeople = [];
     }
+    state.autoSelfSelected = false;
     syncSearchClearButton();
     renderSearchRecommend();
+    syncSearchMirrorAndSelf();
     document.getElementById("searchOverlay").classList.remove("hidden");
     syncBottomNavVisibility();
     syncLayerAccessibility(input);
@@ -2175,6 +2471,7 @@
   function syncTriageUndoButton() {
     const btn = document.getElementById("triageUndoBtn");
     if (btn) btn.classList.toggle("hidden", state.triageMode !== "swipe" || !state.triageHistory.length);
+    syncTriageBatchDeleteButton();
   }
 
   // ==================== SCREEN 3: 筛选 SWIPE TRIAGE ====================
@@ -2680,17 +2977,50 @@
     document.getElementById("viewerLocationText").textContent = getPhotoLocationLabel(p);
     document.getElementById("viewerTimeText").textContent = formatShortTime(p.taken_at) || `${state.viewerIndex + 1} / ${state.viewerPhotosList.length}`;
 
+    const photoPeople = (Array.isArray(p.person_ids) ? p.person_ids : [])
+      .map((pid) => state.people.find((per) => per.id === pid))
+      .filter(Boolean);
+    const pillPeople = photoPeople.length ? photoPeople : state.viewerPeople;
+    const showPill = Boolean(state.viewerFromSearch || photoPeople.length > 0);
     const pillWrap = document.getElementById("viewerSearchPillWrap");
     if (pillWrap) {
-      pillWrap.classList.toggle("hidden", !state.viewerFromSearch);
+      pillWrap.classList.toggle("hidden", !showPill);
     }
-    if (state.viewerFromSearch) {
+    if (showPill) {
       syncInteractivePill(
         document.getElementById("viewerKeywordText"),
         document.getElementById("viewerAvatars"),
-        state.viewerKeyword || state.viewerSourceLabel,
-        state.viewerPeople
+        state.viewerFromSearch
+          ? (state.viewerKeyword || state.viewerSourceLabel)
+          : (photoPeople.length ? photoPeople.map(formatPersonName).slice(0, 2).join(" · ") : state.viewerSourceLabel),
+        pillPeople
       );
+    }
+
+    const peopleRow = document.getElementById("viewerPeopleRow");
+    if (peopleRow) {
+      peopleRow.innerHTML = "";
+      peopleRow.classList.toggle("hidden", photoPeople.length === 0);
+      photoPeople.forEach((per) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "viewer-person-chip";
+        if (per.cover_face_id != null || per.cover_photo_id != null) {
+          const av = document.createElement("img");
+          av.alt = formatPersonName(per);
+          setPersonAvatarImg(av, per);
+          chip.appendChild(av);
+        }
+        const sp = document.createElement("span");
+        sp.textContent = formatPersonName(per) + (per.is_self ? (state.lang === "zh" ? " (我)" : " (Me)") : "");
+        chip.appendChild(sp);
+        chip.onclick = () => {
+          closeDetailInfoSheet();
+          closeViewer();
+          openPersonPhotos(per);
+        };
+        peopleRow.appendChild(chip);
+      });
     }
 
     // Highlight the collection button when this photo already belongs to one
@@ -2765,6 +3095,13 @@
     document.getElementById("viewerExposure").textContent = p.exposure || "—";
     document.getElementById("viewerDimensions").textContent =
       p.width && p.height ? `${p.width} × ${p.height} · ${fmtBytes(p.size_bytes)}` : fmtBytes(p.size_bytes);
+    const gpsRow = document.getElementById("viewerGpsRow");
+    const gpsLine = document.getElementById("viewerGpsLine");
+    if (gpsRow && gpsLine) {
+      const hasGps = p.lat != null && p.lon != null && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lon));
+      gpsRow.classList.toggle("hidden", !hasGps);
+      if (hasGps) gpsLine.textContent = `${Number(p.lat).toFixed(4)}, ${Number(p.lon).toFixed(4)}`;
+    }
   }
 
   // Top-right button: add the CURRENT photo to a collection (not the whole list).
@@ -3090,43 +3427,226 @@
 
     if (gestureHint) gestureHint.classList.remove("hidden");
 
-    sorted.slice(0, ORBIT_SLOTS.length).forEach((person, idx) => {
-      const slot = ORBIT_SLOTS[idx];
-      const label = formatPersonName(person);
+    const canvas = document.getElementById("peopleOrbitCanvas");
+    const ringsHost = document.getElementById("peopleOrbitRings");
+    if (ringsHost) {
+      ringsHost.innerHTML = "";
+      [
+        { size: 170, dashed: false, seed: 1 },
+        { size: 282, dashed: true, seed: 2 },
+        { size: 392, dashed: false, seed: 3 },
+      ].forEach((spec) => {
+        const ring = document.createElement("div");
+        ring.className = "orbit-ring-sketch";
+        ring.style.width = `${spec.size}px`;
+        ring.style.height = `${spec.size}px`;
+        ring.innerHTML = createHandDrawnOrbitSvg(spec.size, { dashed: spec.dashed, seed: spec.seed });
+        ringsHost.appendChild(ring);
+      });
+    }
+
+    // Build Keplerian galaxy centered on self person (or top person)
+    const selfPerson = sorted.find((p) => p.is_self) || sorted[0];
+    const others = sorted.filter((p) => p.id !== selfPerson.id);
+    const orbitItems = [];
+    const placedIds = new Set([selfPerson.id]);
+
+    orbitItems.push({ person: selfPerson, kind: "sun", size: 70 });
+    const ringSpecs = [
+      { r: 85, size: 50, period: 36, angleOffset: -0.55 },
+      { r: 141, size: 48, period: 54, angleOffset: 1.0 },
+      { r: 141, size: 44, period: 54, angleOffset: 3.4 },
+      { r: 196, size: 46, period: 76, angleOffset: -2.2 },
+      { r: 196, size: 44, period: 76, angleOffset: 0.25 },
+      { r: 196, size: 42, period: 76, angleOffset: 2.35 },
+    ];
+    const planets = [];
+    others.slice(0, ringSpecs.length).forEach((person, idx) => {
+      const sp = ringSpecs[idx];
+      const item = { person, kind: "planet", size: sp.size, radius: sp.r, startAngle: sp.angleOffset, period: sp.period };
+      orbitItems.push(item);
+      planets.push(item);
+      placedIds.add(person.id);
+    });
+    // Attach real co-occurring friends not already placed as satellites around their parent planet
+    let satCount = 0;
+    planets.forEach((pl) => {
+      const coIds = Array.isArray(pl.person.co_occurring_ids) ? pl.person.co_occurring_ids : [];
+      coIds.forEach((cid) => {
+        if (satCount >= 4 || placedIds.has(cid)) return;
+        const satPerson = sorted.find((p) => p.id === cid);
+        if (!satPerson) return;
+        orbitItems.push({
+          person: satPerson,
+          kind: "satellite",
+          parentId: pl.person.id,
+          size: 30,
+          radius: pl.size / 2 + 24,
+          startAngle: satCount * 1.9 + 0.4,
+          period: 15,
+        });
+        placedIds.add(satPerson.id);
+        satCount += 1;
+      });
+    });
+
+    const nodeEntries = [];
+    let orbitHoverCount = 0;
+    orbitItems.forEach((it) => {
+      const label = formatPersonName(it.person);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "orbit-node";
-      btn.style.left = `${slot.x}%`;
-      btn.style.top = `${slot.y}%`;
-      btn.style.width = `${slot.size}px`;
-      btn.style.height = `${slot.size}px`;
-      btn.setAttribute("aria-label", `${label}, ${pluralPhotos(person.photo_count)}`);
+      btn.className = `orbit-node${it.kind === "sun" && it.person.is_self ? " is-self" : ""}${it.kind === "satellite" ? " is-satellite" : ""}`;
+      btn.style.width = `${it.size}px`;
+      btn.style.height = `${it.size}px`;
+      btn.setAttribute("aria-label", `${label}, ${pluralPhotos(it.person.photo_count)}`);
 
       const wrap = document.createElement("span");
       wrap.className = "orbit-node-img-wrap";
-      if (person.cover_face_id != null || person.cover_photo_id != null) {
+      if (it.person.cover_face_id != null || it.person.cover_photo_id != null) {
         const img = document.createElement("img");
         img.alt = label;
-        setPersonAvatarImg(img, person);
+        setPersonAvatarImg(img, it.person);
         wrap.appendChild(img);
       }
       btn.appendChild(wrap);
 
-      if (slot.size >= 46) {
+      if (it.kind === "sun" && it.person.is_self) {
+        const badge = document.createElement("span");
+        badge.className = "orbit-self-badge";
+        badge.textContent = state.lang === "zh" ? "我" : "Me";
+        btn.appendChild(badge);
+      }
+      if (it.size >= 44) {
         const labelEl = document.createElement("span");
         labelEl.className = "orbit-node-label";
         labelEl.textContent = label;
         btn.appendChild(labelEl);
       }
 
+      btn.addEventListener("pointerenter", () => { orbitHoverCount += 1; });
+      btn.addEventListener("pointerleave", () => { orbitHoverCount = Math.max(0, orbitHoverCount - 1); });
       attachLongPress(btn, {
-        onLongPress: () => openRenameModal(person),
-        onTap: () => openPersonPhotos(person),
+        onLongPress: () => openRenameModal(it.person),
+        onTap: () => openPersonPhotos(it.person),
         delay: 420,
       });
 
+      nodeEntries.push({ item: it, el: btn });
       container.appendChild(btn);
     });
+
+    if (window.__aperdexOrbitCleanup) {
+      window.__aperdexOrbitCleanup();
+      window.__aperdexOrbitCleanup = null;
+    }
+    if (canvas && nodeEntries.length > 0) {
+      let elapsed = 0;
+      let manualOffset = 0;
+      let speedScale = 1;
+      let lastTs = null;
+      let rafId = 0;
+      let dragId = null;
+      let lastAng = 0;
+      const TWO_PI = Math.PI * 2;
+      const place = () => {
+        const cw = canvas.clientWidth || 390;
+        const ch = canvas.clientHeight || 420;
+        const cx = cw / 2;
+        const cy = ch / 2;
+        const maxScale = Math.min(1, (cw - 32) / 420);
+        const centers = new Map();
+        nodeEntries.forEach(({ item, el }) => {
+          if (item.kind === "sun") {
+            el.style.left = `${cx}px`;
+            el.style.top = `${cy}px`;
+            centers.set(item.person.id, { x: cx, y: cy });
+          } else if (item.kind === "planet") {
+            const ang = item.startAngle + elapsed * (TWO_PI / item.period) + manualOffset * (36 / item.period);
+            const r = item.radius * maxScale;
+            const px = cx + Math.cos(ang) * r;
+            const py = cy + Math.sin(ang) * r;
+            el.style.left = `${px}px`;
+            el.style.top = `${py}px`;
+            centers.set(item.person.id, { x: px, y: py });
+          }
+        });
+        nodeEntries.forEach(({ item, el }) => {
+          if (item.kind !== "satellite") return;
+          const parent = centers.get(item.parentId) || { x: cx, y: cy };
+          const ang = item.startAngle + elapsed * (TWO_PI / item.period) + manualOffset * 1.5;
+          const r = item.radius * maxScale;
+          el.style.left = `${parent.x + Math.cos(ang) * r}px`;
+          el.style.top = `${parent.y + Math.sin(ang) * r}px`;
+        });
+      };
+      const angAt = (x, y) => {
+        const rect = canvas.getBoundingClientRect();
+        return Math.atan2(y - (rect.top + rect.height / 2), x - (rect.left + rect.width / 2));
+      };
+      const onDown = (ev) => {
+        if (ev.target.closest("button")) return;
+        dragId = ev.pointerId;
+        lastAng = angAt(ev.clientX, ev.clientY);
+        canvas.classList.add("is-dragging");
+        try { canvas.setPointerCapture(dragId); } catch (_) {}
+      };
+      const onMove = (ev) => {
+        if (dragId !== ev.pointerId) return;
+        const nextAng = angAt(ev.clientX, ev.clientY);
+        let d = nextAng - lastAng;
+        if (d > Math.PI) d -= TWO_PI;
+        if (d < -Math.PI) d += TWO_PI;
+        lastAng = nextAng;
+        manualOffset += d;
+        place();
+      };
+      const onUp = (ev) => {
+        if (dragId !== ev.pointerId) return;
+        dragId = null;
+        canvas.classList.remove("is-dragging");
+      };
+      canvas.addEventListener("pointerdown", onDown);
+      canvas.addEventListener("pointermove", onMove);
+      canvas.addEventListener("pointerup", onUp);
+      canvas.addEventListener("pointercancel", onUp);
+      if (ringsHost) {
+        const cw = canvas.clientWidth || 390;
+        const scale = Math.min(1, (cw - 32) / 420);
+        ringsHost.style.transform = scale < 0.99 ? `scale(${scale.toFixed(3)})` : "";
+      }
+      place();
+      const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const tick = (ts) => {
+        const shouldPause =
+          state.activeTab !== "tabPeople" ||
+          state.searchOpen ||
+          state.triageOpen ||
+          state.viewerOpen ||
+          state.settingsOpen ||
+          state.collectionGrid.open ||
+          orbitHoverCount > 0 ||
+          dragId !== null;
+        if (lastTs === null) lastTs = ts;
+        const dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+        lastTs = ts;
+        const target = shouldPause ? 0 : 1;
+        speedScale += (target - speedScale) * Math.min(1, dt * 8);
+        if (speedScale > 0.01) {
+          elapsed += dt * speedScale;
+          place();
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      if (!reduceMotion) rafId = requestAnimationFrame(tick);
+      window.__aperdexOrbitCleanup = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        canvas.removeEventListener("pointerdown", onDown);
+        canvas.removeEventListener("pointermove", onMove);
+        canvas.removeEventListener("pointerup", onUp);
+        canvas.removeEventListener("pointercancel", onUp);
+      };
+    }
 
     // Render complete browsable directory of all detected people below the orbital view
     if (allSection && allGrid) {
@@ -3299,6 +3819,18 @@
             countText: pluralGroups(state.similarGroups.length),
           },
           () => openCleanupOverlay()
+        )
+      );
+
+      toolsGrid.appendChild(
+        createArchiveUnitCard(
+          {
+            type: "quick-triage",
+            title: state.lang === "zh" ? "快速整理" : "Quick Sort",
+            coverPhotoId: state.photos.length ? state.photos[0].id : null,
+            countText: pluralPhotos(state.photos.length),
+          },
+          () => openQuickTriageFromPhotos(state.photos, 0)
         )
       );
 
@@ -3613,8 +4145,10 @@
     menuBtn.classList.toggle("hidden", cg.type !== "collection" || cg.pickCoverMode);
     selectBtn.classList.toggle("hidden", cg.pickCoverMode || !cg.photos.length);
 
+    const cgOverlay = document.getElementById("collectionGridOverlay");
     if (cg.type === "person" && cg.person) {
       hero.classList.remove("hidden");
+      if (cgOverlay) cgOverlay.classList.add("hero-visible");
       const av = document.getElementById("personHomeAvatar");
       av.innerHTML = "";
       const img = document.createElement("img");
@@ -3623,8 +4157,16 @@
       av.appendChild(img);
       document.getElementById("personHomeName").textContent = formatPersonName(cg.person);
       document.getElementById("personHomeMeta").textContent = pluralPhotos(cg.total || cg.person.photo_count || 0);
+      const selfBtn = document.getElementById("personSetSelfBtn");
+      if (selfBtn) {
+        selfBtn.classList.toggle("active", Boolean(cg.person.is_self));
+        selfBtn.textContent = cg.person.is_self
+          ? (state.lang === "zh" ? "✓ 本人" : "✓ Me")
+          : I18N[state.lang].person_self_btn;
+      }
     } else {
       hero.classList.add("hidden");
+      if (cgOverlay) cgOverlay.classList.remove("hero-visible");
     }
 
     rejBar.classList.toggle("hidden", cg.type !== "rejected" || !cg.photos.length);
@@ -3886,6 +4428,7 @@
     const purgeBtn = document.getElementById("purgeRejectedBtn");
     purgeBtn.textContent = I18N[state.lang].purge_rejected;
     purgeBtn.disabled = rejCount === 0;
+    syncTriageBatchDeleteButton();
   }
 
   let removalIds = [];
@@ -4088,6 +4631,7 @@
               : "Full photo access granted. Indexes stay on this device.");
 
     document.getElementById("gallerySettings").classList.remove("hidden");
+    document.getElementById("gallerySettingsHead")?.classList.remove("hidden");
     document.getElementById("gallerySettingsText").textContent = message;
     action.textContent = denied
       ? (state.lang === "zh" ? "重新授权" : "Grant access")
@@ -4682,13 +5226,15 @@
     document.querySelectorAll(".tab-panel").forEach((el) => {
       el.classList.toggle("active", el.id === tabId);
     });
-    const thumb = document.getElementById("navActiveThumb");
+    const navPill = document.getElementById("navPill");
+    const slotMap = { left: 0, center: 78, right: 155 };
     document.querySelectorAll(".bottom-nav .nav-btn").forEach((btn) => {
       const isAct = btn.dataset.tab === tabId;
       btn.classList.toggle("active", isAct);
       btn.setAttribute("aria-selected", isAct ? "true" : "false");
-      if (isAct && thumb) {
-        thumb.className = `nav-active-thumb pos-${btn.dataset.pos || "center"}`;
+      if (isAct && navPill) {
+        const px = slotMap[btn.dataset.pos || "center"] ?? 78;
+        navPill.style.setProperty("--pill-x", `${px}px`);
       }
     });
     renderTimelineRail();
@@ -4963,10 +5509,90 @@
 
   // ==================== EVENT BINDINGS ====================
   function bindEvents() {
-    // 3-slot bottom nav + detached search button
+    // 3-slot bottom nav with collaborator long-press / drag black↔white inversion pill
+    const navPillEl = document.getElementById("navPill");
+    const navSlotOrder = [
+      { tab: "tabCleanup", x: 0 },
+      { tab: "tabPhotos", x: 78 },
+      { tab: "tabPeople", x: 155 },
+    ];
+    let navSuppressClick = false;
     document.querySelectorAll(".bottom-nav .nav-btn").forEach((btn) => {
-      btn.onclick = () => switchTab(btn.dataset.tab);
+      btn.onclick = () => {
+        if (navSuppressClick) { navSuppressClick = false; return; }
+        switchTab(btn.dataset.tab);
+      };
     });
+    if (navPillEl) {
+      let ptrId = null;
+      let startX = 0;
+      let startPillX = 78;
+      let curPillX = 78;
+      let dragging = false;
+      let pressTimer = 0;
+      const getCurrentSlotX = () => {
+        const found = navSlotOrder.find((s) => s.tab === state.activeTab);
+        return found ? found.x : 78;
+      };
+      const applyX = (x) => {
+        curPillX = Math.max(0, Math.min(155, x));
+        navPillEl.style.setProperty("--pill-x", `${curPillX}px`);
+      };
+      const beginDrag = (clientX) => {
+        if (dragging) return;
+        dragging = true;
+        navPillEl.classList.add("is-dragging");
+        const rect = navPillEl.getBoundingClientRect();
+        const scale = rect.width > 0 ? rect.width / 253 : 1;
+        const rel = (clientX - rect.left) / scale;
+        if (rel < curPillX || rel > curPillX + 98) {
+          startPillX = Math.max(0, Math.min(155, rel - 49));
+          startX = clientX;
+          applyX(startPillX);
+        }
+        try { navPillEl.setPointerCapture(ptrId); } catch (_) {}
+      };
+      navPillEl.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        ptrId = ev.pointerId;
+        startX = ev.clientX;
+        startPillX = getCurrentSlotX();
+        curPillX = startPillX;
+        dragging = false;
+        clearTimeout(pressTimer);
+        pressTimer = setTimeout(() => { if (ptrId !== null) beginDrag(startX); }, 160);
+      });
+      navPillEl.addEventListener("pointermove", (ev) => {
+        if (ptrId !== ev.pointerId) return;
+        const rect = navPillEl.getBoundingClientRect();
+        const scale = rect.width > 0 ? rect.width / 253 : 1;
+        const dx = (ev.clientX - startX) / scale;
+        if (!dragging && Math.abs(dx) > 5) {
+          clearTimeout(pressTimer);
+          beginDrag(ev.clientX);
+        }
+        if (dragging) {
+          ev.preventDefault();
+          applyX(startPillX + dx);
+        }
+      });
+      const endDrag = (ev) => {
+        if (ptrId !== ev.pointerId) return;
+        clearTimeout(pressTimer);
+        ptrId = null;
+        if (!dragging) return;
+        dragging = false;
+        navPillEl.classList.remove("is-dragging");
+        navSuppressClick = true;
+        setTimeout(() => { navSuppressClick = false; }, 0);
+        const target = curPillX < 39 ? navSlotOrder[0] : (curPillX < 116.5 ? navSlotOrder[1] : navSlotOrder[2]);
+        applyX(target.x);
+        if (target.tab !== state.activeTab) switchTab(target.tab);
+      };
+      navPillEl.addEventListener("pointerup", endDrag);
+      navPillEl.addEventListener("pointercancel", endDrag);
+      navPillEl.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    }
     document.getElementById("openSearchBtn").onclick = () => openSearchOverlay();
     document.getElementById("closeSearchBtn").onclick = () => closeSearchOverlay();
 
@@ -5065,16 +5691,25 @@
     });
     searchInput.addEventListener("compositionend", () => {
       searchComposing = false;
+      syncSearchClearButton();
+      syncSearchMirrorAndSelf();
     });
     searchInput.addEventListener("input", () => {
       syncSearchClearButton();
+      if (!searchComposing) syncSearchMirrorAndSelf();
     });
+    searchInput.addEventListener("scroll", () => {
+      const m = document.getElementById("searchInputMirror");
+      if (m) m.scrollLeft = searchInput.scrollLeft;
+    }, { passive: true });
     clearBtn.onclick = () => {
       searchInput.value = "";
       state.searchSelectedPeople = [];
+      state.autoSelfSelected = false;
       renderAvatarStack(document.getElementById("searchInputAvatars"), state.searchSelectedPeople, 3);
       renderSearchRecommend();
       syncSearchClearButton();
+      syncSearchMirrorAndSelf();
       searchInput.focus();
     };
     searchInput.addEventListener("keydown", (ev) => {
@@ -5106,6 +5741,61 @@
     bindTriageCardGestures();
     document.getElementById("triageBackBtn").onclick = () => closeTriageOverlay({ returnToSearch: true });
     document.getElementById("triageUndoBtn").onclick = undoLastTriageAction;
+    document.getElementById("triageBatchDeleteBtn")?.addEventListener("click", () => {
+      const rejIds = ((state.status && state.status.rejected_summary && state.status.rejected_summary.photo_ids) || []).slice();
+      if (!rejIds.length) return;
+      confirmRemoval(rejIds);
+    });
+    document.getElementById("viewerQuickTriageBtn")?.addEventListener("click", () => {
+      const list = state.viewerPhotosList.slice();
+      const idx = Math.max(0, state.viewerIndex);
+      closeDetailInfoSheet();
+      closeViewer();
+      openQuickTriageFromPhotos(list, idx);
+    });
+    document.getElementById("personSetSelfBtn")?.addEventListener("click", async () => {
+      const p = state.collectionGrid.person;
+      if (!p) return;
+      const nextSelf = p.is_self ? null : p.id;
+      try {
+        await bridgeCall("set_self_person", "POST", "/api/people/self", { person_id: nextSelf });
+        await refreshPeople();
+        const updated = state.people.find((x) => x.id === p.id);
+        if (updated) state.collectionGrid.person = updated;
+        renderCollectionGridView();
+        showToast(
+          nextSelf != null
+            ? (state.lang === "zh" ? `已将「${formatPersonName(p)}」设为「我」` : `Set ${formatPersonName(p)} as Me`)
+            : (state.lang === "zh" ? "已取消「我」标记" : "Cleared Me marker")
+        );
+      } catch (err) {
+        showToast(errorText(err));
+      }
+    });
+    document.getElementById("openOnboardingBtn")?.addEventListener("click", () => {
+      closeSettingsSheet();
+      openOnboardingModal();
+    });
+    document.getElementById("onboardingSkipBtn")?.addEventListener("click", closeOnboardingModal);
+    document.getElementById("onboardingNextBtn")?.addEventListener("click", () => {
+      if (state.onboardingStep < ONBOARDING_STEPS.length - 1) {
+        state.onboardingStep += 1;
+        renderOnboardingStep();
+      } else {
+        closeOnboardingModal();
+      }
+    });
+    document.getElementById("onboardingModal")?.addEventListener("click", (ev) => {
+      if (ev.target.id === "onboardingModal") closeOnboardingModal();
+    });
+    document.getElementById("collectionGridScroll")?.addEventListener("scroll", (ev) => {
+      const ov = document.getElementById("collectionGridOverlay");
+      if (state.collectionGrid.type === "person" && ov) {
+        ov.classList.toggle("hero-visible", ev.target.scrollTop < 120);
+      }
+    }, { passive: true });
+    bindSheetDismissDrag(document.getElementById("viewerInfoSheet"), closeDetailInfoSheet);
+    bindSheetDismissDrag(document.getElementById("tabSettings"), closeSettingsSheet);
     document.getElementById("triageRefreshBtn").onclick = refreshActiveTriageQuery;
     document.getElementById("triageDeleteBtn").onclick = () => commitTriageSwipe("left");
     document.getElementById("triageSelectBtn").onclick = () => commitTriageSwipe("right");
@@ -5826,6 +6516,7 @@
       return Boolean(node && !node.classList.contains("hidden"));
     };
     if (isVis("confirmModal")) closeConfirmDialog(false);
+    else if (isVis("onboardingModal")) closeOnboardingModal();
     else if (isVis("actionSheetModal")) closeActionSheet();
     else if (isVis("personMergeModal")) closePersonMergeModal();
     else if (isVis("collectionModal")) closeCollectionPicker();
@@ -5850,6 +6541,7 @@
     if (!app || !app.onBackButtonPress) return;
     const watchedIds = [
       "confirmModal",
+      "onboardingModal",
       "actionSheetModal",
       "personMergeModal",
       "collectionModal",

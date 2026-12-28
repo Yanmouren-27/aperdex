@@ -756,7 +756,13 @@ impl MobileDb {
                         CASE WHEN fav.photo_id IS NOT NULL THEN 1 ELSE 0 END,
                         (SELECT json_group_array(tag) FROM
                          (SELECT tag FROM photo_tags WHERE photo_id=p.id ORDER BY tag)),
-                        p.embed_version
+                        p.embed_version,
+                        pe.lat, pe.lon,
+                        (SELECT json_group_array(person_id) FROM
+                         (SELECT pp.person_id FROM photo_persons pp
+                          JOIN persons per ON per.id = pp.person_id
+                          WHERE pp.photo_id = p.id AND per.hidden = 0
+                          ORDER BY pp.person_id))
                  FROM photos p
                  LEFT JOIN photo_colors pc ON pc.photo_id = p.id
                  LEFT JOIN photo_exif pe ON pe.photo_id = p.id
@@ -777,6 +783,11 @@ impl MobileDb {
                 let palette_raw: String = r.get(12)?;
                 let swatches = parse_palette(&palette_raw);
                 let palette = swatches.iter().map(|s| s.hex.clone()).collect();
+                let lat: Option<f64> = r.get(21)?;
+                let lon: Option<f64> = r.get(22)?;
+                let person_ids_raw: String = r.get(23)?;
+                let person_ids: Vec<i64> =
+                    serde_json::from_str(&person_ids_raw).unwrap_or_default();
                 let record = PhotoRecord {
                     id,
                     path: r.get(1)?,
@@ -798,6 +809,9 @@ impl MobileDb {
                     palette,
                     tags: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
                     match_pct: None,
+                    person_ids,
+                    lat,
+                    lon,
                 };
                 let embed_version: i64 = r.get(20)?;
                 Ok(StoredPhotoRow {
@@ -976,8 +990,64 @@ impl MobileDb {
         Ok(set)
     }
 
+    pub fn get_self_person_id(&self) -> Result<Option<i64>, String> {
+        Ok(self
+            .get_meta("self_person_id")?
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&id| id > 0))
+    }
+
+    pub fn set_self_person_id(&self, person_id: Option<i64>) -> Result<(), String> {
+        match person_id {
+            Some(pid) => {
+                let exists: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM persons WHERE id = ?1",
+                        params![pid],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("check self person: {e}"))?;
+                if exists == 0 {
+                    return Err("找不到要设为「我」的人物".to_string());
+                }
+                self.set_meta("self_person_id", &pid.to_string())
+            }
+            None => self.delete_meta("self_person_id"),
+        }
+    }
+
     fn query_people(&self, hidden: bool) -> Result<Vec<PersonSummary>, String> {
         let hidden_flag: i64 = if hidden { 1 } else { 0 };
+        let self_id = self.get_self_person_id()?;
+
+        let mut co_map: HashMap<i64, Vec<i64>> = HashMap::new();
+        if !hidden {
+            let mut co_stmt = self
+                .conn
+                .prepare(
+                    "SELECT a.person_id, b.person_id, COUNT(*) AS shared
+                     FROM photo_persons a
+                     JOIN photo_persons b ON a.photo_id = b.photo_id AND a.person_id <> b.person_id
+                     JOIN persons pa ON pa.id = a.person_id AND pa.hidden = 0
+                     JOIN persons pb ON pb.id = b.person_id AND pb.hidden = 0
+                     GROUP BY a.person_id, b.person_id
+                     ORDER BY a.person_id ASC, shared DESC, b.person_id ASC",
+                )
+                .map_err(|e| format!("prepare co_occurrences: {e}"))?;
+            let co_rows = co_stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })
+                .map_err(|e| format!("query co_occurrences: {e}"))?;
+            for pair in co_rows.flatten() {
+                let entry = co_map.entry(pair.0).or_default();
+                if entry.len() < 4 {
+                    entry.push(pair.1);
+                }
+            }
+        }
+
         let mut stmt = self
             .conn
             .prepare(
@@ -1015,6 +1085,8 @@ impl MobileDb {
             } else {
                 name.clone()
             };
+            let is_self = !is_hidden && self_id == Some(id);
+            let co_occurring_ids = co_map.remove(&id).unwrap_or_default();
             out.push(PersonSummary {
                 id,
                 name,
@@ -1023,6 +1095,8 @@ impl MobileDb {
                 cover_face_id: (cover_face_raw > 0).then_some(cover_face_raw),
                 photo_count,
                 hidden: is_hidden,
+                is_self,
+                co_occurring_ids,
             });
         }
         Ok(out)
@@ -1387,6 +1461,29 @@ impl MobileDb {
             conn.execute("DELETE FROM persons WHERE id = ?1", params![source_id])
                 .map_err(|e| format!("delete source person: {e}"))?;
 
+            let cur_self: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'self_person_id'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("read self_person_id: {e}"))?;
+            let self_id = cur_self
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .filter(|&id| id > 0);
+            let final_self_id = if self_id == Some(source_id) {
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('self_person_id', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![target_id.to_string()],
+                )
+                .map_err(|e| format!("transfer self_person_id: {e}"))?;
+                Some(target_id)
+            } else {
+                self_id
+            };
+
             let photo_count: usize = conn
                 .query_row(
                     "SELECT COUNT(*) FROM photo_persons WHERE person_id = ?1",
@@ -1401,6 +1498,28 @@ impl MobileDb {
             } else {
                 new_name.clone()
             };
+            let is_hidden = t_hidden != 0;
+            let mut co_occurring_ids = Vec::new();
+            if !is_hidden {
+                let mut co_stmt = conn
+                    .prepare(
+                        "SELECT b.person_id, COUNT(*) AS shared
+                         FROM photo_persons a
+                         JOIN photo_persons b ON a.photo_id = b.photo_id AND b.person_id <> a.person_id
+                         JOIN persons pb ON pb.id = b.person_id AND pb.hidden = 0
+                         WHERE a.person_id = ?1
+                         GROUP BY b.person_id
+                         ORDER BY shared DESC, b.person_id ASC
+                         LIMIT 4",
+                    )
+                    .map_err(|e| format!("prepare merged co_occurrences: {e}"))?;
+                let co_rows = co_stmt
+                    .query_map(params![target_id], |r| r.get::<_, i64>(0))
+                    .map_err(|e| format!("query merged co_occurrences: {e}"))?;
+                for cid in co_rows.flatten() {
+                    co_occurring_ids.push(cid);
+                }
+            }
             Ok(PersonSummary {
                 id: target_id,
                 name: new_name,
@@ -1408,7 +1527,9 @@ impl MobileDb {
                 cover_photo_id: new_cover_p,
                 cover_face_id: (new_cover_f > 0).then_some(new_cover_f),
                 photo_count,
-                hidden: t_hidden != 0,
+                hidden: is_hidden,
+                is_self: !is_hidden && final_self_id == Some(target_id),
+                co_occurring_ids,
             })
         })
     }

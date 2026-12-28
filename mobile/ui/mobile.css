@@ -126,14 +126,14 @@ button {
   transform: translateX(-50%);
   width: 100%;
   max-width: 460px;
-  height: calc(116px + var(--safe-t));
-  background: linear-gradient(180deg, rgba(245, 245, 245, 0.96) 0%, rgba(245, 245, 245, 0.8) 48%, rgba(245, 245, 245, 0) 100%);
+  height: calc(136px + var(--safe-t));
+  background: linear-gradient(180deg, rgba(245, 245, 245, 0.98) 0%, rgba(245, 245, 245, 0.88) 54%, rgba(245, 245, 245, 0) 100%);
   pointer-events: none;
   z-index: 14;
 }
 
 [data-theme="dark"] .top-bleed {
-  background: linear-gradient(180deg, rgba(15, 15, 17, 0.96) 0%, rgba(15, 15, 17, 0.8) 48%, rgba(15, 15, 17, 0) 100%);
+  background: linear-gradient(180deg, rgba(15, 15, 17, 0.98) 0%, rgba(15, 15, 17, 0.88) 54%, rgba(15, 15, 17, 0) 100%);
 }
 
 /* Page headers (Figma title: 26px SemiBold, left 16px) */
@@ -559,10 +559,10 @@ button {
   display: flex;
 }
 
-/* Floating timeline scrubber on right edge */
+/* Floating timeline scrubber on right edge (positioned below filter bar) */
 .timeline-float-badge {
   position: fixed;
-  top: calc(64px + var(--safe-t));
+  top: calc(122px + var(--safe-t));
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
@@ -636,49 +636,98 @@ button {
 }
 
 .nav-pill {
+  --pill-x: 78px;
   position: relative;
-  flex: 1;
-  max-width: 253px;
-  height: 71px;
-  border-radius: 32px;
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  flex: 0 0 253px;
+  width: 253px;
+  height: 68px;
+  border-radius: 30px;
+  background: var(--glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   box-shadow: var(--shadow-nav);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   align-items: center;
   padding: 0;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nav-pill.is-dragging {
+  cursor: grabbing;
 }
 
 .nav-active-thumb {
   position: absolute;
   top: 0;
-  bottom: 0;
-  width: 38.7%;
-  border-radius: 32px;
+  left: 0;
+  width: 98px;
+  height: 68px;
+  border-radius: 30px;
   background: var(--ink);
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 0;
+  overflow: hidden;
+  clip-path: inset(0 round 30px);
+  pointer-events: none;
+  z-index: 2;
+  transform: translate3d(var(--pill-x), 0, 0);
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
-.nav-active-thumb.pos-left {
-  transform: translateX(0%);
+.nav-pill.is-dragging .nav-active-thumb,
+.nav-pill.is-instant .nav-active-thumb {
+  transition: none;
 }
 
-.nav-active-thumb.pos-center {
-  transform: translateX(79.5%);
+.nav-pill.is-dragging .nav-pill-white-icons,
+.nav-pill.is-instant .nav-pill-white-icons {
+  transition: none;
 }
 
-.nav-active-thumb.pos-right {
-  transform: translateX(158.5%);
+.nav-pill-white-icons {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 253px;
+  height: 68px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: center;
+  color: var(--ink-inv);
+  transform: translate3d(calc(-1 * var(--pill-x)), 0, 0);
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.nav-white-slot {
+  height: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--ink-inv);
+}
+
+.nav-ico-inv {
+  filter: invert(1);
+}
+
+[data-theme="dark"] .nav-ico-inv {
+  filter: none;
+}
+
+[data-theme="dark"] .nav-btn .nav-ico {
+  filter: invert(1);
 }
 
 .nav-btn {
   position: relative;
   z-index: 1;
-  height: 71px;
+  height: 68px;
   border: none;
   background: transparent;
   display: flex;
@@ -688,6 +737,7 @@ button {
   gap: 2px;
   padding: 0;
   color: var(--text);
+  touch-action: none;
 }
 
 .nav-btn.active {
@@ -1432,7 +1482,7 @@ button {
   flex-shrink: 0;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: 0;
   background: var(--placeholder);
   overflow: hidden;
   scroll-snap-align: center;
@@ -2890,3 +2940,256 @@ button {
   }
 }
 
+/* ==================== PROTOTYPE V2 INTEGRATION ADDITIONS ==================== */
+/* Android-IME-safe inline keyword pill mirror inside #searchInputWrap */
+.search-input-field-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.search-input-mirror {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  white-space: pre;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: normal;
+  color: var(--text);
+  z-index: 0;
+}
+
+.search-input-field-wrap input {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: normal;
+  background: transparent;
+}
+
+.search-input-field-wrap.has-mirror input {
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+.search-input-field-wrap.has-mirror input::placeholder {
+  color: var(--muted);
+}
+
+.search-token-pill {
+  display: inline-block;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.085);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  color: var(--text);
+}
+
+.search-token-pill.kind-self {
+  background: rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .search-token-pill {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+/* Hand-drawn Keplerian orbital galaxy (collaborator style) */
+.orbit-rings-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.orbit-ring-sketch {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.orbit-ring-sketch svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+[data-theme="dark"] .orbit-ring-sketch path {
+  stroke: rgba(255, 255, 255, 0.24);
+}
+
+.people-orbit-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.orbit-node.is-satellite::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+  border-radius: 50%;
+}
+
+.orbit-node.is-self {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--ink), 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+.orbit-self-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--ink-inv);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  border: 1.5px solid var(--surface);
+}
+
+/* People grid self ring + detail viewer people chips */
+.person-grid-item.is-self .person-grid-avatar {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.viewer-people-row {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 8px;
+  padding: 2px 0 6px;
+  scrollbar-width: none;
+}
+
+.viewer-people-row::-webkit-scrollbar {
+  display: none;
+}
+
+.viewer-person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.viewer-person-chip img {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--placeholder);
+}
+
+/* Subtle danger pill in triage top bar */
+.danger-chip {
+  color: var(--danger);
+  border-color: rgba(217, 72, 72, 0.35);
+}
+
+/* Archive card readability scrim over bright & dark covers */
+.archive-unit-scrim {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.08) 52%, rgba(0, 0, 0, 0.34) 100%);
+}
+
+/* Hide duplicate header title while personHomeHero is at top */
+.collection-grid-overlay.hero-visible .collection-grid-head-text {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.collection-grid-head-text {
+  transition: opacity 0.16s ease;
+}
+
+/* Centered symmetric viewer bottom bar */
+.detail-bottom-bar {
+  width: 100%;
+  height: auto;
+  min-height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px calc(16px + var(--safe-b));
+}
+
+/* Optional 3-step onboarding modal */
+.onboarding-card {
+  text-align: center;
+  padding: 24px 20px 18px;
+}
+
+.onboarding-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.onboarding-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--placeholder);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.onboarding-dot.active {
+  width: 20px;
+  background: var(--ink);
+}
+
+.onboarding-title {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.onboarding-body {
+  min-height: 54px;
+  line-height: 1.55;
+  margin: 0 0 18px;
+}
+
+.onboarding-actions {
+  justify-content: space-between;
+}
+
+/* Ensure narrow screens keep bottom nav balanced */
+@media (max-width: 340px) {
+  .nav-pill {
+    flex: 1;
+    width: auto;
+  }
+}
+
+/* Ensure people page scroll leaves breathing room above bottom nav */
+#tabPeople {
+  padding-bottom: calc(112px + var(--safe-b));
+}

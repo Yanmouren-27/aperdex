@@ -333,6 +333,21 @@ async fn set_person_hidden(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn set_self_person(
+    state: State<'_, AppState>,
+    person_id: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    state.require_access()?;
+    let lib = Arc::clone(&state.lib);
+    tauri::async_runtime::spawn_blocking(move || {
+        lib.set_self_person(person_id)?;
+        Ok(serde_json::json!({ "ok": true, "self_person_id": person_id }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<CollectionSummary>, String> {
     state.require_access()?;
     let lib = Arc::clone(&state.lib);
@@ -882,6 +897,7 @@ pub fn run() {
             merge_people,
             remove_photos_from_person,
             set_person_hidden,
+            set_self_person,
             list_collections,
             create_collection,
             rename_collection,
