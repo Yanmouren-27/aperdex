@@ -1,0 +1,770 @@
+/**
+ * Aperdex Prototype — Shared Design Tokens & Exact Figma Primitives
+ * Source: Figma `Welcome 引导` (186:1379) & `主页面` (195:1812)
+ *
+ * STRICT RULES:
+ * 1. Zero invented chrome or elements outside Figma.
+ * 2. Strict border-radius control: default 0px (sharp), explicit px only where Figma defines it.
+ * 3. Exact 402×874 mobile canvas centered cleanly on desktop, edge-to-edge at 402×874.
+ */
+
+@property --pill-x {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 78px;
+}
+
+:root {
+  /* Palette (exact Figma hex & alpha values) */
+  --color-canvas: #F5F5F5;
+  --color-placeholder: #D9D9D9;
+  --color-ink: #000000;
+  --color-ink-primary: #1C1C1E;
+  --color-ink-secondary: #8E8E93;
+  --color-ink-muted: #A6A6A6;
+  --color-white: #FFFFFF;
+  --color-glass-fill: rgba(255, 255, 255, 0.4);
+  --color-sheet-frosted: rgba(229, 229, 229, 0.8);
+  --color-share-bg: #F5F5F7;
+  --color-surface-subtle: #EBEBF0;
+  --color-border: #D8D8DF;
+  --color-border-85: rgba(216, 216, 223, 0.85);
+  --color-border-80: rgba(216, 216, 223, 0.8);
+  --color-divider-75: rgba(216, 216, 223, 0.75);
+  --color-divider-65: rgba(216, 216, 223, 0.65);
+  --color-dim-welcome6: rgba(190, 190, 190, 0.5);
+  --color-stage-bg: #E5E5E5;
+
+  /* Gradients */
+  --gradient-top-bleed: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0) 100%
+  );
+
+  /* Typography */
+  --font-serif: 'Crimson Text', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ios: -apple-system, 'SF Pro Text', 'Inter', sans-serif;
+
+  /* Exact Figma Corner Radii */
+  --r-sharp: 0px;
+  --r-grabber: 2.5px;
+  --r-dot: 3px;
+  --r-progress: 4px;
+  --r-thumb: 10px;
+  --r-app-icon: 14px;
+  --r-close: 16px;
+  --r-cta: 26px;
+  --r-avatar-sm: 29px;
+  --r-nav: 30px;
+  --r-card: 32px;
+  --r-pill: 32px;
+  --r-search-btn: 35.5px;
+  --r-circle: 50%;
+  --r-sheet-top: 30px 30px 0 0;
+
+  /* Exact Figma Effects */
+  --shadow-glass: 0 3px 40px 0 rgba(0, 0, 0, 0.09);
+  --shadow-share-sheet: 0 -8px 28px 0 rgba(0, 0, 0, 0.16);
+  --blur-glass: blur(20px);
+
+  /* Canvas Dimensions */
+  --canvas-w: 402px;
+  --canvas-h: 874px;
+  --status-bar-h: 62px;
+
+  /* Motion */
+  --ease-ios: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ==========================================================================
+   Strict Reset & Sharp-Default Discipline
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  inline-size: 100%;
+  min-block-size: 100dvh;
+  background: var(--color-stage-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  display: grid;
+  place-content: center;
+}
+
+h1, h2, h3, p, ul, ol, figure {
+  margin: 0;
+  padding: 0;
+}
+
+ul, ol {
+  list-style: none;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+  appearance: none;
+}
+
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--color-ink-primary);
+  outline-offset: 2px;
+}
+
+svg,
+img {
+  display: block;
+}
+
+.sharp {
+  border-radius: 0 !important;
+}
+
+/* Strict photo & avatar media helpers (never add unwanted rounding to photos!) */
+.photo-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.avatar-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center center;
+  border-radius: var(--r-circle);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* ==========================================================================
+   402×874 Mobile Viewport Stage (Zero Non-Figma Chrome)
+   ========================================================================== */
+
+.phone-viewport {
+  position: relative;
+  inline-size: var(--canvas-w);
+  block-size: var(--canvas-h);
+  background: var(--color-canvas);
+  border-radius: 0;
+  overflow: clip;
+  isolation: isolate;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.12);
+}
+
+@media (max-width: 402px), (max-height: 874px) {
+  html,
+  body {
+    background: var(--color-canvas);
+  }
+
+  .phone-viewport {
+    box-shadow: none;
+  }
+}
+
+.screen {
+  position: relative;
+  inline-size: var(--canvas-w);
+  block-size: var(--canvas-h);
+  background: var(--color-canvas);
+  border-radius: 0;
+  overflow: clip;
+  user-select: none;
+  outline: none;
+}
+
+/* ==========================================================================
+   Shared Surface Utilities
+   ========================================================================== */
+
+.glass-surface {
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+}
+
+.screen-header-title {
+  position: absolute;
+  left: 16px;
+  top: 65px;
+  font-family: var(--font-sans);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 31px;
+  color: var(--color-ink);
+  z-index: 30;
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   Shared iOS 17 Pro Status Bar (402×62)
+   ========================================================================== */
+
+.ios-status-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  inline-size: var(--canvas-w);
+  block-size: var(--status-bar-h);
+  z-index: 90;
+  pointer-events: none;
+  border-radius: 0;
+}
+
+.ios-status-bar__time {
+  position: absolute;
+  left: 0;
+  top: 21px;
+  width: 139px;
+  text-align: center;
+  font-family: var(--font-ios);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.4px;
+  color: var(--color-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ios-status-bar__island {
+  position: absolute;
+  left: 139px;
+  top: 14px;
+  width: 124px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--color-ink);
+}
+
+.ios-status-bar__icons {
+  position: absolute;
+  left: 285px;
+  top: 25.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-ink);
+}
+
+/* ==========================================================================
+   Shared Navigation Bar (`导航栏` 28:508 — 370×70)
+   ========================================================================== */
+
+.nav-dock {
+  position: absolute;
+  left: 16px;
+  top: 788px;
+  width: 370px;
+  height: 70px;
+  z-index: 50;
+  border-radius: 0;
+}
+
+.nav-dock__capsule {
+  --pill-x: 78px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 253px;
+  height: 70px;
+  border-radius: var(--r-nav);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nav-dock__capsule {
+    transition: --pill-x 240ms var(--ease-ios);
+  }
+}
+
+.nav-dock__capsule.is-dragging,
+.nav-dock__capsule.is-instant {
+  transition: none !important;
+}
+
+.nav-dock__capsule.is-dragging,
+.nav-dock__capsule.is-dragging .nav-dock__tab {
+  cursor: grabbing;
+}
+
+.nav-dock[data-active="archive"] .nav-dock__capsule {
+  --pill-x: 0px;
+}
+
+.nav-dock[data-active="recent"] .nav-dock__capsule {
+  --pill-x: 78px;
+}
+
+.nav-dock[data-active="people"] .nav-dock__capsule {
+  --pill-x: 155px;
+}
+
+/* Base layer: pure black icons aligned at exact Figma coordinates */
+.nav-dock__tab {
+  position: absolute;
+  top: 0;
+  height: 70px;
+  border-radius: var(--r-nav);
+  color: var(--color-ink);
+  z-index: 1;
+  touch-action: none;
+}
+
+.nav-dock__tab[aria-current="page"] {
+  cursor: grab;
+}
+
+.nav-dock__tab:focus-visible {
+  outline: 2px solid var(--color-ink-primary);
+  outline-offset: -3px;
+}
+
+.nav-dock__tab--archive {
+  left: 0;
+  width: 88px;
+}
+
+.nav-dock__tab--recent {
+  left: 88px;
+  width: 80px;
+}
+
+.nav-dock__tab--people {
+  left: 168px;
+  width: 85px;
+}
+
+.nav-dock__icon {
+  position: absolute;
+  pointer-events: none;
+}
+
+.nav-dock__tab--archive .nav-dock__icon {
+  left: 34px;
+  top: 22px;
+  width: 26px;
+  height: 26px;
+}
+
+.nav-dock__tab--recent .nav-dock__icon {
+  left: 27px; /* 88 + 27 = 115px in capsule */
+  top: 22px;
+  width: 26px;
+  height: 26px;
+}
+
+.nav-dock__tab--people .nav-dock__icon {
+  left: 19px; /* 168 + 19 = 187px in capsule */
+  top: 18px;
+  width: 33px;
+  height: 33px;
+}
+
+/* Clipped sliding black pill + counter-translated pure-white icon overlay */
+.nav-dock__indicator,
+.nav-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 98px;
+  height: 70px;
+  border-radius: var(--r-nav);
+  background: var(--color-ink);
+  overflow: hidden;
+  clip-path: inset(0 round var(--r-nav));
+  pointer-events: none;
+  z-index: 2;
+  transform: translate3d(var(--pill-x), 0, 0);
+  will-change: transform;
+}
+
+.nav-dock__capsule.is-dragging .nav-pill {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+}
+
+.nav-pill__icons {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 253px;
+  height: 70px;
+  color: var(--color-white);
+  pointer-events: none;
+  transform: translate3d(calc(-1 * var(--pill-x)), 0, 0);
+  will-change: transform;
+}
+
+.nav-pill__icon {
+  position: absolute;
+  pointer-events: none;
+}
+
+.nav-pill__icon--archive {
+  left: 34px;
+  top: 22px;
+  width: 26px;
+  height: 26px;
+}
+
+.nav-pill__icon--recent {
+  left: 115px;
+  top: 22px;
+  width: 26px;
+  height: 26px;
+}
+
+.nav-pill__icon--people {
+  left: 187px;
+  top: 18px;
+  width: 33px;
+  height: 33px;
+}
+
+.nav-dock__search {
+  position: absolute;
+  left: 299px;
+  top: 0;
+  width: 71px;
+  height: 70px;
+  border-radius: var(--r-search-btn);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  color: var(--color-ink);
+}
+
+.nav-dock__search--dark {
+  background: var(--color-ink);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--color-white);
+}
+
+.nav-dock__search-icon {
+  position: absolute;
+  left: 23px;
+  top: 21px;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+}
+
+/* Invisible debug toggle in the 16px blank margin below the `最近` button (x=105..185, y=858..874) */
+.welcome-debug-toggle {
+  position: absolute;
+  left: 105px;
+  top: 858px;
+  width: 80px;
+  height: 16px;
+  background: transparent;
+  border-radius: 0;
+  cursor: pointer;
+  z-index: 95;
+}
+
+.welcome-debug-toggle:focus-visible {
+  outline: 1px dashed rgba(0, 0, 0, 0.25);
+  outline-offset: -1px;
+}
+
+/* ==========================================================================
+   Shared Circular & Pill Glass Controls
+   ========================================================================== */
+
+/* `button_back` (48×48 circle, no drop shadow in Figma; used for Back & Config gear) */
+.btn-back {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-circle);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  color: var(--color-ink);
+  display: grid;
+  place-items: center;
+  z-index: 40;
+}
+
+/* `button_归档`, `button_分享`, `button_about` (48×48 r=32 with glass drop-shadow) */
+.btn-glass-circle {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  color: var(--color-ink);
+  display: grid;
+  place-items: center;
+  z-index: 40;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .btn-back,
+  .btn-glass-circle,
+  .nav-dock__search,
+  .pill-search-bar {
+    transition: transform 0.16s var(--ease-ios), opacity 0.16s ease;
+  }
+
+  .btn-back:active,
+  .btn-glass-circle:active,
+  .nav-dock__search:active {
+    transform: scale(0.95);
+  }
+
+  .pill-search-bar:active {
+    transform: translateX(-50%) scale(0.97);
+  }
+}
+
+/* `地点时间显示框` (min 136×48 r=32 centered at x=201, top=57) */
+.pill-location {
+  position: absolute;
+  left: 201px;
+  transform: translateX(-50%);
+  top: 57px;
+  min-width: 136px;
+  max-width: 204px;
+  height: 48px;
+  padding-inline: 18px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--color-ink);
+  z-index: 40;
+}
+
+.pill-location__place {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.pill-location__time {
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 12px;
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+
+/* `搜索交互组件` (centered r=32 glass pill hugging keyword text + real photo face avatars) */
+.pill-search-bar {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: fit-content;
+  min-width: 72px;
+  max-width: 245px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 18px;
+  gap: 8px;
+  color: var(--color-ink);
+  z-index: 40;
+}
+
+.pill-search-bar--no-avatars {
+  padding-inline: 20px;
+  gap: 0;
+}
+
+.pill-search-bar__keyword {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.pill-search-bar__avatars {
+  position: relative;
+  height: 23px;
+  flex: 0 0 auto;
+}
+
+.pill-search-bar__avatar {
+  position: absolute;
+  top: 0;
+  width: 23px;
+  height: 23px;
+  border-radius: var(--r-circle);
+  background: var(--color-placeholder);
+  border: 1px solid var(--color-white);
+  overflow: clip;
+}
+
+.pill-search-bar__avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center center;
+  border-radius: 50%;
+}
+
+/* `归档单元` (`Logos` / `recommendation` card 160×160 r=32) */
+.archive-card {
+  position: relative;
+  width: 160px;
+  height: 160px;
+  border-radius: var(--r-card);
+  background: var(--color-placeholder);
+  text-align: left;
+  flex: 0 0 160px;
+  overflow: clip;
+}
+
+.archive-card__media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.archive-card--has-photo::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.28) 42%,
+    rgba(255, 255, 255, 0) 72%
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+.archive-card__label {
+  position: absolute;
+  left: 29px;
+  top: 24px;
+  width: 111px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  z-index: 2;
+}
+
+/* Shared Frosted Pull-up Sheet (`详细详情页` / `设置详情页`, top-only 30px radius) */
+.sheet-frosted {
+  position: absolute;
+  left: 0;
+  width: 402px;
+  border-radius: var(--r-sheet-top);
+  background: var(--color-sheet-frosted);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  overflow: clip;
+}
+
+.sheet-grabber {
+  position: absolute;
+  left: 183px;
+  top: 8px;
+  width: 36px;
+  height: 5px;
+  border-radius: var(--r-grabber);
+  background: var(--color-border);
+}
+
+/* ==========================================================================
+   View Transitions (Modern Web Guidance — Progressive + Reduced Motion Safe)
+   ========================================================================== */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.2s;
+  animation-timing-function: var(--ease-ios);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

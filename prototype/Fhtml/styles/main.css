@@ -1,0 +1,1171 @@
+/**
+ * Aperdex High-Fidelity Prototype — Main Screens (`主页面` 195:1812)
+ * Covers all 7 Main screens:
+ *   1. 4:3       最近
+ *   2. 30:1353   人物
+ *   3. 30:1426   整理 (+ interactive pull-up 设置 sheet)
+ *   4. 29:751    搜索
+ *   5. 195:1643  搜索/照片集
+ *   6. 186:417   上滑/点击详情
+ *   7. 186:662   4 详情 (iOS Native Share Sheet)
+ *
+ * STRICT MANDATES:
+ * - Zero invented elements, labels, badges, or chrome outside Figma 195:1812.
+ * - Strict corner-radius fidelity: explicit `border-radius: 0` on all sharp rectangles,
+ *   exact Figma px values on rounded pills, cards, avatars, and top-only 30px sheets.
+ */
+
+/* ==========================================================================
+   Screen 1: 4:3 — 最近 (Edge-to-Edge 2-Col Sharp Photo Masonry)
+   ========================================================================== */
+
+.screen--recent {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+.recent-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-radius: 0;
+  scrollbar-width: none;
+  overscroll-behavior-y: contain;
+}
+
+.recent-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.recent-photos {
+  position: relative;
+  width: 402px;
+  height: 1021px;
+  margin-top: -57px;
+  border-radius: 0;
+  background: var(--color-canvas);
+}
+
+.recent-tile {
+  position: absolute;
+  display: block;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: hidden;
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .recent-tile {
+    transition: filter 140ms ease-out;
+  }
+}
+
+.recent-tile:hover {
+  filter: brightness(0.96);
+}
+
+.recent-tile:active {
+  filter: brightness(0.91);
+}
+
+.recent-tile:focus-visible {
+  outline: 2px solid var(--color-ink-primary);
+  outline-offset: -2px;
+  z-index: 2;
+}
+
+/* `挡出血视觉` (77:2206) — exact top bleed fade gradient */
+.recent-top-bleed {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 402px;
+  height: 134px;
+  border-radius: 0;
+  background: var(--gradient-top-bleed);
+  pointer-events: none;
+  z-index: 20;
+}
+
+/* ==========================================================================
+   Screen 2: 30:1353 — 人物 (Concentric Orbital Graph)
+   ========================================================================== */
+
+.screen--people {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+.people-canvas {
+  position: absolute;
+  left: -45px;
+  top: 90px;
+  width: 492px;
+  height: 687px;
+  border-radius: 0;
+  z-index: 10;
+  touch-action: none;
+  cursor: grab;
+}
+
+.people-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.people-orbit-ring {
+  position: absolute;
+  border-radius: 0;
+  pointer-events: none;
+}
+
+.people-orbit-ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.people-node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  border-radius: var(--r-circle);
+  background: var(--color-placeholder);
+  overflow: visible;
+  padding: 0;
+  z-index: 3;
+  scale: 1;
+  will-change: translate, scale;
+}
+
+.people-node--sun {
+  z-index: 5;
+}
+
+.people-node--satellite {
+  z-index: 4;
+}
+
+/* Expand invisible hit area on small satellites (25-29px) for effortless tapping while orbiting */
+.people-node--satellite::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: var(--r-circle);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .people-node {
+    transition: scale 180ms var(--ease-ios), filter 150ms ease-out;
+  }
+}
+
+.people-node:hover {
+  scale: 1.08;
+  filter: brightness(0.95);
+  z-index: 8;
+}
+
+.people-node:active {
+  scale: 0.94;
+  filter: brightness(0.9);
+}
+
+/* ==========================================================================
+   Screen 3: 30:1426 — 整理 (2×2 Logos Cards + Pull-up 设置 Sheet)
+   ========================================================================== */
+
+.screen--organize {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+.organize-card {
+  position: absolute;
+  z-index: 10;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .archive-card {
+    transition: transform 160ms var(--ease-ios), filter 150ms ease-out;
+  }
+}
+
+.archive-card:hover {
+  filter: brightness(0.96);
+}
+
+.archive-card:active {
+  transform: scale(0.97);
+  filter: brightness(0.92);
+}
+
+/* Settings Pull-up Sheet (`设置详情页` 186:826) */
+.settings-backdrop {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  border-radius: 0;
+  z-index: 60;
+}
+
+.settings-backdrop[hidden] {
+  display: none;
+}
+
+.settings-sheet {
+  top: 243px;
+  height: 631px;
+  border-radius: var(--r-sheet-top);
+  z-index: 65;
+  touch-action: pan-x;
+  will-change: transform;
+  transform: translateY(0);
+}
+
+.settings-sheet[hidden] {
+  display: none;
+}
+
+.settings-sheet.is-closing {
+  transform: translateY(100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-sheet {
+    transition: transform 300ms var(--ease-ios);
+  }
+
+  .settings-sheet.is-opening {
+    animation: main-sheet-rise 300ms var(--ease-ios) both;
+  }
+
+  .settings-sheet.is-dragging {
+    animation: none;
+    transition: none;
+  }
+}
+
+.settings-sheet__title {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--color-ink);
+}
+
+.settings-sheet__body {
+  position: absolute;
+  left: 0;
+  top: 391px;
+  width: 100%;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink);
+}
+
+/* ==========================================================================
+   Screen 4: 29:751 — 搜索
+   ========================================================================== */
+
+.screen--search {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+/* `推荐图片集` (68:1723) */
+.search-cards-row {
+  position: absolute;
+  left: 16px;
+  top: 124px;
+  width: 386px;
+  height: 160px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  border-radius: 0;
+  z-index: 10;
+}
+
+.search-cards-row::-webkit-scrollbar {
+  display: none;
+}
+
+.search-cards-row .archive-card {
+  scroll-snap-align: start;
+}
+
+/* `推荐人物头像集` (68:1724) */
+.search-avatars-row {
+  position: absolute;
+  left: 16px;
+  top: 298px;
+  width: 386px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  border-radius: 0;
+  z-index: 12;
+}
+
+.search-avatars-row::-webkit-scrollbar {
+  display: none;
+}
+
+.search-avatar {
+  position: relative;
+  flex: 0 0 68px;
+  width: 68px;
+  height: 68px;
+  border-radius: var(--r-circle);
+  background: var(--color-placeholder);
+  overflow: clip;
+  scroll-snap-align: start;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .search-avatar {
+    transition: transform 160ms var(--ease-ios), filter 150ms ease-out;
+  }
+}
+
+.search-avatar:hover {
+  filter: brightness(0.95);
+}
+
+.search-avatar:active {
+  transform: scale(0.95);
+}
+
+.search-avatar[aria-pressed="true"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-circle);
+  box-shadow: inset 0 0 0 2.5px var(--color-ink);
+  pointer-events: none;
+}
+
+/* `搜索框` (77:2208) with live inline rectangular keyword pill extraction */
+.search-bar-row {
+  position: absolute;
+  left: 16px;
+  top: 468px;
+  width: 370px;
+  height: 48px;
+  border-radius: 0;
+  z-index: 25;
+}
+
+.search-input-form {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 303px;
+  height: 48px;
+  border-radius: 0;
+}
+
+.search-input-shell {
+  position: relative;
+  width: 303px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  overflow: hidden;
+  cursor: text;
+}
+
+.search-input-shell:focus-within {
+  box-shadow: var(--shadow-glass), inset 0 0 0 1.5px rgba(0, 0, 0, 0.16);
+}
+
+/* Single-line live rich-text search box so extracted rectangular pills carry real horizontal spacing */
+.search-input-editor {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  padding: 0 20px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 48px;
+  color: var(--color-ink);
+  caret-color: var(--color-ink);
+  white-space: pre;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border-radius: var(--r-pill);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.search-input-editor::-webkit-scrollbar {
+  display: none;
+}
+
+/* Live extracted inline keyword pill (tiny 3px corner radius rectangle + real gap from surrounding text) */
+.search-token-pill {
+  display: inline;
+  padding: 2px 6px;
+  margin: 0 5px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.085);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.13);
+  color: var(--color-ink);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.search-token-pill--leading {
+  margin-left: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .search-token-pill--fresh {
+    animation: search-pill-pop 180ms var(--ease-ios) both;
+  }
+}
+
+@keyframes search-pill-pop {
+  from {
+    background: rgba(0, 0, 0, 0.01);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0);
+  }
+  to {
+    background: rgba(0, 0, 0, 0.085);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.13);
+  }
+}
+
+/* `输入法占位` (77:2209 / 29:1049) — STRICT sharp 0px */
+.search-ime-block {
+  position: absolute;
+  left: 3px;
+  top: 522px;
+  width: 402px;
+  height: 352px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  z-index: 15;
+  cursor: text;
+}
+
+.search-ime-block__label {
+  position: absolute;
+  left: 174px;
+  top: 167px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--color-ink);
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   Screen 5: 195:1643 — 搜索/照片集 (Sharp Hero + Filmstrip + Bottom Bar)
+   ========================================================================== */
+
+.screen--detail {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+/* `中轴照片` (195:1650) — STRICT sharp 0px hero photo with smooth zoom & swipe-up/drag-down */
+.detail-hero-frame {
+  position: absolute;
+  left: 0;
+  top: 116px;
+  width: 402px;
+  height: 594px;
+  border-radius: 0;
+  overflow: hidden;
+  background: transparent;
+  touch-action: none;
+  cursor: zoom-in;
+  z-index: 10;
+}
+
+.detail-hero-frame.is-zoomed {
+  cursor: grab;
+}
+
+.detail-hero-frame.is-dragging {
+  cursor: grabbing;
+}
+
+.detail-hero-surface {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  transform-origin: center center;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-hero-surface {
+    transition: transform 240ms var(--ease-ios), background-color 180ms ease-out;
+  }
+
+  .detail-hero-frame.is-dragging .detail-hero-surface {
+    transition: none;
+  }
+}
+
+/* `照片集` (195:1651) — STRICT sharp 0px horizontal filmstrip */
+.detail-filmstrip {
+  position: absolute;
+  left: 0;
+  top: 745px;
+  width: 402px;
+  height: 57px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  border-radius: 0;
+  z-index: 15;
+}
+
+.detail-filmstrip::-webkit-scrollbar {
+  display: none;
+}
+
+.detail-filmstrip__tile {
+  flex: 0 0 auto;
+  height: 57px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: hidden;
+  scroll-snap-align: center;
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-filmstrip__tile {
+    transition: width 220ms var(--ease-ios), filter 150ms ease-out;
+  }
+}
+
+.detail-filmstrip__tile:hover {
+  filter: brightness(0.95);
+}
+
+.detail-filmstrip__tile:active {
+  filter: brightness(0.9);
+}
+
+.detail-filmstrip__tile.is-active {
+  width: 48px !important;
+}
+
+.detail-filmstrip--passive {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* `底部栏` (195:1663 / 186:437 / 186:682) */
+.detail-bottom-bar {
+  position: absolute;
+  left: 16px;
+  top: 810px;
+  width: 369px;
+  height: 48px;
+  border-radius: 0;
+  z-index: 40;
+}
+
+.detail-bottom-bar--passive {
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* Live drag-down trash wake pill on 195:1643 (`搜索交互组件` morphing into `208:2177` 84×48 trash pill) */
+.detail-trash-pill {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translateX(-50%) scale(0.88);
+  width: 84px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  display: grid;
+  place-items: center;
+  color: var(--color-ink);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 42;
+}
+
+.detail-bottom-bar.is-delete-drag .pill-search-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.detail-bottom-bar.is-delete-drag .detail-trash-pill {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+}
+
+.detail-bottom-bar.is-delete-armed .detail-trash-pill {
+  transform: translateX(-50%) scale(1.08);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-trash-pill {
+    transition: opacity 160ms ease, transform 200ms var(--ease-ios), background-color 160ms ease;
+  }
+}
+
+/* ==========================================================================
+   Screen 8: 208:2283 & Welcome 10: 30:1518 — 删除模式 (Swipe-Left Delete / Swipe-Right Like)
+   ========================================================================== */
+
+.screen--delete-mode {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+/* Scrollable sharp vertical photo feed (`photos` x=16, top=110, w=370, 10px gap, r=0px) */
+.delete-feed {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 110px 16px 110px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 0;
+  scrollbar-width: none;
+  overscroll-behavior-y: contain;
+  z-index: 10;
+}
+
+.delete-feed::-webkit-scrollbar {
+  display: none;
+}
+
+/* Sharp 370×538 photo card (`30:1567`, `30:1614`, `208:2290`, `208:2291`) — STRICT r=0px */
+.delete-card-slot {
+  position: relative;
+  flex: 0 0 auto;
+  width: 370px;
+  height: 538px;
+  border-radius: 0;
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delete-card-slot {
+    transition: height 280ms var(--ease-ios), margin-bottom 280ms var(--ease-ios), opacity 220ms ease;
+  }
+}
+
+.delete-card-slot.is-collapsing {
+  height: 0 !important;
+  margin-bottom: -10px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.delete-card {
+  position: relative;
+  width: 370px;
+  height: 538px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: hidden;
+  touch-action: pan-y;
+  cursor: grab;
+  will-change: transform, opacity;
+}
+
+.delete-card.is-dragging {
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delete-card {
+    transition: transform 280ms var(--ease-ios), opacity 220ms ease;
+  }
+
+  .delete-card.is-dragging {
+    transition: none;
+  }
+}
+
+.delete-card.is-deleting {
+  transform: translate3d(-440px, 0, 0) rotate(-6deg);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.delete-card.is-liking {
+  transform: translate3d(440px, 0, 0) rotate(5deg);
+  opacity: 0.25;
+  pointer-events: none;
+}
+
+/* Exact Figma hand-drawn swipe cues (`Frame 38` & `Frame 37`) */
+.delete-cue {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delete-cue {
+    transition: opacity 220ms ease;
+  }
+}
+
+.delete-feed.has-interacted .delete-cue {
+  opacity: 0;
+}
+
+.delete-cue__text {
+  position: absolute;
+  font-family: var(--font-serif);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 45px;
+  color: var(--color-ink);
+  text-align: center;
+  text-shadow: 0 1px 14px rgba(245, 245, 245, 0.85);
+}
+
+.delete-cue__text--left {
+  left: -11px;
+  top: 197px;
+  width: 255px;
+}
+
+.delete-cue__text--right {
+  left: 115px;
+  top: 93px;
+  width: 255px;
+}
+
+.delete-cue__arrow {
+  position: absolute;
+  pointer-events: none;
+}
+
+.delete-cue__arrow svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 1px 6px rgba(245, 245, 245, 0.85));
+}
+
+/* Bottom filter/triage bar (`筛选底栏` 77:2210 / 208:2303, x=16, y=810, w=370, h=48) */
+.delete-bottom-bar {
+  position: absolute;
+  left: 16px;
+  top: 810px;
+  width: 370px;
+  height: 48px;
+  border-radius: 0;
+  z-index: 40;
+}
+
+/* ==========================================================================
+   Screen 6: 186:417 — 上滑/点击详情 (Frosted Pull-up Info Sheet)
+   ========================================================================== */
+
+.screen--detail-sheet {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+/* Pushed-up `中轴照片` (186:424) at y = -76 — STRICT sharp 0px */
+.detail-sheet-backdrop {
+  position: absolute;
+  left: 0;
+  top: -76px;
+  width: 402px;
+  height: 594px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: hidden;
+  z-index: 5;
+  cursor: pointer;
+}
+
+/* `详细详情页` (186:413 / 186:414) — top-only 30px frosted glass sheet */
+.detail-info-sheet {
+  top: 227px;
+  height: 647px;
+  border-radius: var(--r-sheet-top);
+  z-index: 30;
+  touch-action: pan-x;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-info-sheet {
+    animation: main-sheet-rise 280ms var(--ease-ios) both;
+    transition: transform 240ms var(--ease-ios);
+  }
+
+  .detail-info-sheet.is-dragging {
+    animation: none;
+    transition: none;
+  }
+}
+
+.detail-info-sheet__title {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--color-ink);
+}
+
+.detail-info-sheet__body {
+  position: absolute;
+  left: 0;
+  top: 390px;
+  width: 100%;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink);
+}
+
+/* ==========================================================================
+   Screen 7: 186:662 — 4 详情 (iOS Native Share Sheet)
+   ========================================================================== */
+
+.screen--detail-share {
+  background: var(--color-canvas);
+  border-radius: 0;
+}
+
+.share-hero-backdrop {
+  position: absolute;
+  left: 0;
+  top: 116px;
+  width: 402px;
+  height: 594px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: hidden;
+  z-index: 5;
+  cursor: pointer;
+}
+
+/* `iOS Native Share Sheet` (186:702) — exact Figma 30px top corners & spacing */
+.share-sheet {
+  position: absolute;
+  left: 0;
+  top: 340px;
+  width: 402px;
+  height: 534px;
+  border-radius: var(--r-sheet-top);
+  background: var(--color-share-bg);
+  border: 0.8px solid var(--color-border);
+  border-bottom: 0;
+  box-shadow: var(--shadow-share-sheet);
+  padding: 8px 16px 24px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  overflow: clip;
+  z-index: 55;
+  touch-action: pan-x;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .share-sheet {
+    animation: main-sheet-rise 280ms var(--ease-ios) both;
+    transition: transform 240ms var(--ease-ios);
+  }
+
+  .share-sheet.is-dragging {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Media Preview Header (186:704) */
+.share-sheet__header {
+  width: 100%;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 52px;
+}
+
+.share-sheet__thumb {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  border-radius: var(--r-thumb);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.share-sheet__thumb-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.share-sheet__meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+}
+
+.share-sheet__filename {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--color-ink-primary);
+}
+
+.share-sheet__filesize {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 15px;
+  color: var(--color-ink-secondary);
+}
+
+.share-sheet__close {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: var(--r-close);
+  background: var(--color-surface-subtle);
+  display: grid;
+  place-items: center;
+  color: var(--color-ink-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .share-sheet__close,
+  .share-contact,
+  .share-app {
+    transition: transform 150ms var(--ease-ios), filter 140ms ease-out;
+  }
+}
+
+.share-sheet__close:hover {
+  filter: brightness(0.95);
+}
+
+.share-sheet__close:active {
+  transform: scale(0.92);
+}
+
+/* Sharp Horizontal Dividers (186:718, 186:744) */
+.share-sheet__divider {
+  width: 100%;
+  height: 1px;
+  flex: 0 0 1px;
+  background: var(--color-divider-75);
+  border-radius: 0;
+}
+
+/* AirDrop & People Row (186:719) + App Icons Row (186:745) */
+.share-sheet__row {
+  width: 100%;
+  height: 78px;
+  flex: 0 0 78px;
+  padding: 0 6px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.share-contact,
+.share-app {
+  width: 70px;
+  height: 78px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border-radius: 0;
+}
+
+.share-contact:hover,
+.share-app:hover {
+  filter: brightness(0.96);
+}
+
+.share-contact:active,
+.share-app:active {
+  transform: scale(0.94);
+}
+
+.share-contact__avatar {
+  width: 58px;
+  height: 58px;
+  border-radius: var(--r-avatar-sm);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  display: grid;
+  place-items: center;
+}
+
+.share-contact__avatar--device {
+  background: var(--color-white);
+}
+
+.share-app__icon {
+  width: 58px;
+  height: 58px;
+  border-radius: var(--r-app-icon);
+  background: var(--color-white);
+  border: 1px solid var(--color-border);
+  display: grid;
+  place-items: center;
+}
+
+.share-contact__label,
+.share-app__label {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 14px;
+  color: var(--color-ink-primary);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Native Actions Group (186:774) */
+.share-actions {
+  width: 100%;
+  flex: 0 0 auto;
+  border-radius: var(--r-app-icon);
+  background: var(--color-white);
+  border: 0.8px solid var(--color-border-85);
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+}
+
+.share-actions__row {
+  width: 100%;
+  height: 50px;
+  padding: 0 16px;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  color: var(--color-ink-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .share-actions__row {
+    transition: background-color 140ms ease-out;
+  }
+}
+
+.share-actions__row:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.share-actions__row:active {
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.share-actions__label {
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink-primary);
+}
+
+.share-actions__icon {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+}
+
+.share-actions__divider {
+  width: 100%;
+  height: 1px;
+  background: var(--color-divider-65);
+  border-radius: 0;
+}
+
+/* ==========================================================================
+   Shared Sheet Motion Keyframe
+   ========================================================================== */
+
+@keyframes main-sheet-rise {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}

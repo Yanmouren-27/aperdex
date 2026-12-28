@@ -1,0 +1,718 @@
+/**
+ * Aperdex Prototype — Welcome 引导 (186:1379) Styles (8 Screens)
+ *
+ * STRICT MANDATES:
+ * 1. Zero invented UI chrome, text, icons, or badges outside Figma 186:1379.
+ * 2. Exact corner-radius & sharp-angle parity with `all_screens_tree.json` & `html_spec.json`:
+ *    - Sharp 0px: screen root, 中轴照片 (402×594), all 11 照片集 filmstrip tiles, 输入法占位, Frame 31 dim.
+ *    - Exact px: step dots (3px), progress track/fill (4px), CTA pills (26px), nav (30px / 35.5px),
+ *      cards & glass pills (32px), pull-up sheets (30px 30px 0 0), ellipses (50%).
+ */
+
+/* ==========================================================================
+   Shared Welcome Typography & Composed Hand-Drawn SVG Layer
+   ========================================================================== */
+
+.w-heading-32 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 34px;
+  color: var(--color-ink);
+  text-align: center;
+  pointer-events: none;
+}
+
+.w-svg-layer {
+  position: absolute;
+  border-radius: 0;
+  pointer-events: none;
+  z-index: 45;
+}
+
+.w-svg-layer svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* ==========================================================================
+   Welcome 1 — Splash (`184:177`)
+   ========================================================================== */
+
+.w-splash__tap-layer {
+  position: absolute;
+  inset: 0;
+  width: var(--canvas-w);
+  height: var(--canvas-h);
+  border-radius: 0;
+  background: transparent;
+  z-index: 10;
+}
+
+.w-splash__brand {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 456px;
+  font-family: var(--font-serif);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink-primary);
+  text-align: center;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.w-splash__prompt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 646px;
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink-muted);
+  text-align: center;
+  pointer-events: none;
+  z-index: 20;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-splash__prompt {
+    transition: opacity 0.2s ease;
+  }
+
+  .w-splash:active .w-splash__prompt {
+    opacity: 0.65;
+  }
+}
+
+/* ==========================================================================
+   Shared Step Dots (`186:875` & `184:245`) — (184, 78, 34×6)
+   ========================================================================== */
+
+.w-step-dots {
+  position: absolute;
+  left: 184px;
+  top: 78px;
+  width: 34px;
+  height: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.w-step-dots__dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-dot);
+  background: var(--color-border);
+}
+
+.w-step-dots__dot--muted {
+  background: var(--color-ink-secondary);
+}
+
+.w-step-dots__dot--active {
+  width: 22px;
+  background: var(--color-ink-primary);
+}
+
+/* ==========================================================================
+   Welcome 2 — Model Download (`186:875`)
+   ========================================================================== */
+
+.w-model__title {
+  top: 457px;
+}
+
+.w-model__progress-group {
+  position: absolute;
+  left: 38px;
+  top: 569px;
+  width: 338px;
+  height: 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: 0;
+  z-index: 20;
+}
+
+.w-model__progress-numbers {
+  width: 338px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-radius: 0;
+}
+
+.w-model__size {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--color-ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.w-model__pct {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+  color: var(--color-ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Semantic native <progress> styled per Modern Web Guidance */
+.w-model__progress {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 338px;
+  height: 8px;
+  border: 0 solid;
+  border-radius: var(--r-progress);
+  background: var(--color-surface-subtle);
+  overflow: clip;
+}
+
+.w-model__progress::-webkit-progress-bar {
+  background: var(--color-surface-subtle);
+  border-radius: var(--r-progress);
+  box-shadow: inset 0 0 0 1px var(--color-border-80);
+}
+
+.w-model__progress::-webkit-progress-value {
+  background: var(--color-ink-primary);
+  border-radius: var(--r-progress);
+}
+
+.w-model__progress::-moz-progress-bar {
+  background: var(--color-ink-primary);
+  border-radius: var(--r-progress);
+}
+
+.w-model__actions {
+  position: absolute;
+  left: 16px;
+  top: 788px;
+  width: 370px;
+  height: 70px;
+  border-radius: 0;
+  z-index: 30;
+}
+
+.w-model__btn {
+  position: absolute;
+  top: 9px;
+  height: 52px;
+  border-radius: var(--r-cta);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.w-model__btn--later {
+  left: 0;
+  width: 125px;
+  background: var(--color-white);
+  color: var(--color-ink);
+}
+
+.w-model__btn--download {
+  left: 190px;
+  width: 180px;
+  background: var(--color-ink-primary);
+  color: var(--color-white);
+}
+
+.w-model__btn:disabled {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-model__btn {
+    transition: transform 0.16s var(--ease-ios), opacity 0.16s ease;
+  }
+
+  .w-model__btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+/* ==========================================================================
+   Welcome 3 — First Search (`184:245`)
+   ========================================================================== */
+
+.w-first-search__title {
+  top: 457px;
+}
+
+/* ==========================================================================
+   Welcome 4 — Onboarding Search (`186:966`)
+   ========================================================================== */
+
+.w-search__cards {
+  position: absolute;
+  left: 16px;
+  top: 124px;
+  height: 160px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border-radius: 0;
+  z-index: 10;
+}
+
+.w-search__avatars {
+  position: absolute;
+  left: 16px;
+  top: 298px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 0;
+  z-index: 15;
+}
+
+.w-search__avatar {
+  width: 68px;
+  height: 68px;
+  flex: 0 0 68px;
+  border-radius: var(--r-circle);
+  background: var(--color-placeholder);
+  overflow: clip;
+}
+
+.w-search__suggestions {
+  position: absolute;
+  left: 16px;
+  top: 352px;
+  width: 175px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border-radius: 0;
+  z-index: 25;
+}
+
+.w-search__suggestion {
+  height: 34px;
+  border-radius: var(--r-pill);
+  background: var(--color-white);
+  box-shadow: var(--shadow-glass);
+}
+
+.w-search__suggestion--1 {
+  width: 99px;
+}
+
+.w-search__suggestion--2 {
+  width: 116px;
+}
+
+.w-search__suggestion--3 {
+  width: 175px;
+}
+
+.w-search__bar-row {
+  position: absolute;
+  left: 16px;
+  top: 468px;
+  width: 370px;
+  height: 48px;
+  border-radius: 0;
+  z-index: 30;
+}
+
+.w-search__pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 303px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+}
+
+.w-search__ime {
+  position: absolute;
+  left: 3px;
+  top: 522px;
+  width: 402px;
+  height: 352px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  display: grid;
+  place-items: center;
+  z-index: 20;
+}
+
+.w-search__ime-label {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--color-ink);
+  transform: translateX(-3px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-search__cards .archive-card,
+  .w-search__avatar,
+  .w-search__suggestion,
+  .w-search__pill {
+    transition: transform 0.16s var(--ease-ios);
+  }
+
+  .w-search__cards .archive-card:active,
+  .w-search__avatar:active,
+  .w-search__suggestion:active,
+  .w-search__pill:active {
+    transform: scale(0.97);
+  }
+}
+
+/* ==========================================================================
+   Shared Detail Onboarding Layout (`186:1022` & `69:1782`)
+   ========================================================================== */
+
+.w-hero-photo {
+  position: absolute;
+  left: 1px;
+  top: 116px;
+  width: 402px;
+  height: 594px;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: clip;
+  z-index: 10;
+}
+
+.w-filmstrip {
+  position: absolute;
+  left: 0;
+  top: 745px;
+  width: 402px;
+  height: 57px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  border-radius: 0;
+  z-index: 20;
+}
+
+.w-filmstrip__tile {
+  height: 57px;
+  flex: 0 0 auto;
+  border-radius: 0;
+  background: var(--color-placeholder);
+  overflow: clip;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-filmstrip__tile {
+    transition: width 0.2s var(--ease-ios);
+  }
+}
+
+/* Welcome 5 (`186:1022`) — `make a photography` */
+.w-detail-onboard__caption {
+  position: absolute;
+  left: 25px;
+  top: 147.2px;
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink);
+  text-shadow: 0 1px 12px rgba(245, 245, 245, 0.72);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 45;
+}
+
+/* Welcome 8 (`69:1782`) — `He/She is here!` */
+.w-here__caption {
+  position: absolute;
+  left: 131px;
+  top: 699px;
+  font-family: var(--font-serif);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink);
+  text-shadow: 0 1px 12px rgba(245, 245, 245, 0.78);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 45;
+}
+
+/* Welcome 9 (`208:1818`) — `唤醒删除模式` (`Drag here` -> centered 84×48 Trash pill) */
+.w-wake-delete__hero {
+  touch-action: none;
+  cursor: grab;
+}
+
+.w-wake-delete__hero.is-dragging {
+  cursor: grabbing;
+}
+
+.w-wake-delete__caption {
+  position: absolute;
+  left: 202px;
+  top: 514px;
+  font-family: var(--font-serif);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink);
+  text-shadow: 0 1px 12px rgba(245, 245, 245, 0.8);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 45;
+}
+
+.w-wake-delete__trash-pill {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: 810px;
+  width: 84px;
+  height: 48px;
+  border-radius: var(--r-pill);
+  background: var(--color-glass-fill);
+  backdrop-filter: var(--blur-glass);
+  -webkit-backdrop-filter: var(--blur-glass);
+  box-shadow: var(--shadow-glass);
+  display: grid;
+  place-items: center;
+  color: var(--color-ink);
+  z-index: 40;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-wake-delete__trash-pill {
+    transition: transform 180ms var(--ease-ios), background-color 180ms ease;
+  }
+
+  .w-wake-delete__trash-pill.is-armed {
+    transform: translateX(-50%) scale(1.08);
+    background: rgba(255, 255, 255, 0.72);
+  }
+
+  .w-wake-delete__trash-pill:active {
+    transform: translateX(-50%) scale(0.95);
+  }
+}
+
+/* ==========================================================================
+   Welcome 6 — Onboarding Organize (`186:1235`)
+   ========================================================================== */
+
+.w-organize__card {
+  position: absolute;
+  z-index: 10;
+}
+
+.w-organize__card--1 { left: 16px; top: 197px; }
+.w-organize__card--2 { left: 197px; top: 197px; }
+.w-organize__card--3 { left: 16px; top: 492px; }
+.w-organize__card--4 { left: 197px; top: 492px; }
+
+.w-organize__gear {
+  z-index: 10;
+}
+
+/* Exact Figma Frame 31 (`186:1190`) dim layer between cards/gear and nav/title/cue */
+.w-organize__dim {
+  position: absolute;
+  inset: 0;
+  width: var(--canvas-w);
+  height: var(--canvas-h);
+  border-radius: 0;
+  background: var(--color-dim-welcome6);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.w-organize__caption {
+  position: absolute;
+  left: 60px;
+  top: 665px;
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 45;
+}
+
+/* ==========================================================================
+   Welcome 7 — Onboarding People (`186:1321`)
+   ========================================================================== */
+
+.w-people__ring {
+  position: absolute;
+  border-radius: 0;
+  background: transparent;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.w-people__ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.w-people__ring--1 {
+  left: 111px;
+  top: 356px;
+  width: 179px;
+  height: 179px;
+}
+
+.w-people__ring--2 {
+  left: 31px;
+  top: 276px;
+  width: 339px;
+  height: 339px;
+}
+
+.w-people__ring--3 {
+  left: -45px;
+  top: 199px;
+  width: 492px;
+  height: 492px;
+}
+
+.w-people__node {
+  position: absolute;
+  border-radius: var(--r-circle);
+  background: var(--color-placeholder);
+  z-index: 20;
+}
+
+/* Slightly expand invisible tap area of the 25×25 target satellite node without changing its visual box */
+.w-people__node--target::after {
+  content: '';
+  position: absolute;
+  inset: -10px;
+  border-radius: var(--r-circle);
+}
+
+.w-people__caption {
+  position: absolute;
+  left: 176px;
+  top: 284px;
+  font-family: var(--font-serif);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 36px;
+  color: var(--color-ink);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 45;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-people__node {
+    transition: transform 0.18s var(--ease-ios);
+  }
+
+  .w-people__node:active {
+    transform: scale(0.92);
+  }
+}
+
+/* ==========================================================================
+   On-Demand Frosted Pull-Up Drawer (`详情` on 186:1022/69:1782, `设置` on 186:1235)
+   Only mounted when user triggers `i` or gear so default in-view innerText stays pure.
+   ========================================================================== */
+
+.w-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  background: transparent;
+  z-index: 70;
+}
+
+.w-sheet {
+  top: 243px;
+  height: 631px;
+  z-index: 75;
+  transform: translateY(0);
+}
+
+.w-sheet__title {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  font-family: var(--font-sans);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--color-ink);
+}
+
+.w-sheet__body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 390px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--color-ink);
+  text-align: center;
+}
+
+.w-sheet__grabber-btn {
+  position: absolute;
+  left: 151px;
+  top: 0;
+  width: 100px;
+  height: 24px;
+  border-radius: 0;
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .w-sheet {
+    transition: transform 0.28s var(--ease-ios);
+  }
+
+  @starting-style {
+    .w-sheet {
+      transform: translateY(100%);
+    }
+  }
+}
