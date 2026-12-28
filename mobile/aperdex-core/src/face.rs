@@ -45,6 +45,7 @@ pub struct StoredFace {
 pub struct NamedPersonCentroid {
     pub name: String,
     pub rep_embedding: Vec<f32>,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +55,7 @@ pub struct ClusteredPerson {
     pub cover_face_id: i64,
     pub photo_ids: Vec<i64>,
     pub rep_embedding: Vec<f32>,
+    pub hidden: bool,
 }
 
 /// Closed-form 2D Umeyama similarity transform `[a, -b, tx; b, a, ty]` mapping `src5` -> `dst5`.
@@ -224,7 +226,7 @@ pub fn save_face_avatar(
         .map_err(|e| format!("save face avatar {}: {e}", dest_path.display()))
 }
 
-fn mean_l2_vec(vecs: &[&[f32]]) -> Vec<f32> {
+pub(crate) fn mean_l2_vec(vecs: &[&[f32]]) -> Vec<f32> {
     if vecs.is_empty() {
         return vec![0.0; EMBED_DIM];
     }
@@ -449,6 +451,7 @@ pub fn cluster_face_embeddings(
             cover_face_id: faces[best_gi].face_id,
             photo_ids,
             rep_embedding: rep,
+            hidden: false,
         });
     }
 
@@ -459,16 +462,21 @@ pub fn cluster_face_embeddings(
             .then_with(|| a.cover_face_id.cmp(&b.cover_face_id))
     });
 
-    // Preserve user-assigned names across re-clustering via greedy centroid matching (>= 0.55).
+    // Preserve user-assigned names and hidden status across re-clustering via greedy centroid matching.
     if !prev_named.is_empty() && !valid.is_empty() {
         let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
         for (ci, cl) in valid.iter().enumerate() {
             for (ni, pn) in prev_named.iter().enumerate() {
-                if pn.name.trim().is_empty() || pn.rep_embedding.len() != EMBED_DIM {
+                if (pn.name.trim().is_empty() && !pn.hidden) || pn.rep_embedding.len() != EMBED_DIM {
                     continue;
                 }
                 let s = cosine_similarity(&cl.rep_embedding, &pn.rep_embedding);
-                if s >= 0.52 {
+                let threshold = if pn.hidden && pn.name.trim().is_empty() {
+                    0.50
+                } else {
+                    0.52
+                };
+                if s >= threshold {
                     pairs.push((s, ci, ni));
                 }
             }
@@ -480,7 +488,12 @@ pub fn cluster_face_embeddings(
             if used_c.contains(&ci) || used_n.contains(&ni) {
                 continue;
             }
-            valid[ci].name = prev_named[ni].name.trim().to_string();
+            if !prev_named[ni].name.trim().is_empty() {
+                valid[ci].name = prev_named[ni].name.trim().to_string();
+            }
+            if prev_named[ni].hidden {
+                valid[ci].hidden = true;
+            }
             used_c.insert(ci);
             used_n.insert(ni);
         }

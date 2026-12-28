@@ -40,6 +40,20 @@ struct OpenImage {
     mime: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShareAssetsResult {
+    pub shared: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TrashAssetsResult {
+    pub supported: bool,
+    pub trashed: bool,
+    pub canceled: bool,
+    pub mode: String,
+    pub keys: Vec<String>,
+}
+
 impl AndroidGallery {
     fn call<T: DeserializeOwned>(&self, name: &str, args: Value) -> Result<T, String> {
         self.plugin
@@ -96,6 +110,16 @@ impl AndroidGallery {
 
     pub fn open_settings(&self) -> Result<(), String> {
         self.call("openGallerySettings", json!({}))
+    }
+
+    pub fn share_assets(&self, keys: &[String], title: &str) -> Result<usize, String> {
+        let res: ShareAssetsResult =
+            self.call("shareAssets", json!({ "keys": keys, "title": title }))?;
+        Ok(res.shared)
+    }
+
+    pub fn trash_assets(&self, keys: &[String]) -> Result<TrashAssetsResult, String> {
+        self.call("trashAssets", json!({ "keys": keys }))
     }
 
     pub fn image(&self, key: &str, edge: u32) -> Result<(Vec<u8>, &'static str), String> {

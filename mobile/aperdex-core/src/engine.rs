@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,10 +25,10 @@ use crate::preprocess::{
     decode_photo, decode_photo_bytes_with_orientation, is_supported_photo, write_thumbnail,
 };
 use crate::types::{
-    AccelBackend, AssetIndexOutcome, CullUpdate, DeviceState, IndexStats, LibraryStatus,
-    MobilePackSpec, PersonSummary, PhotoAsset, PhotoPermissionStatus, PhotoRecord, PhotoSource,
-    RejectedSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport, SimilarGroup,
-    TimelineMonth, UpdateCheckInfo,
+    AccelBackend, AssetIndexOutcome, CollectionSummary, CullUpdate, DeviceState, IndexStats,
+    LibraryStatus, MobilePackSpec, PersonSummary, PhotoAsset, PhotoPermissionStatus, PhotoRecord,
+    PhotoSource, RejectedSummary, ScanProgress, SearchParams, SearchResponse, SelfCheckReport,
+    SimilarGroup, TimelineMonth, UpdateCheckInfo,
 };
 
 pub const MOBILE_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -62,6 +62,8 @@ pub struct MobileLibrary {
     scan_finished: Condvar,
     scan_cancel: AtomicBool,
     face_data_epoch: AtomicU64,
+    /// User-controlled people recognition switch (persisted in meta).
+    face_enabled: AtomicBool,
     cached_dup_summary: Mutex<(usize, i64)>,
 }
 
@@ -217,6 +219,8 @@ fn build_face_engine(
     }
 }
 
+const FACE_ENABLED_META: &str = "face_recognition_enabled";
+
 impl MobileLibrary {
     pub fn open(data_dir: &Path, models_dir: Option<&Path>) -> Result<Self, String> {
         Self::open_with_options(data_dir, models_dir, true)
@@ -267,6 +271,13 @@ impl MobileLibrary {
             qnn_ready,
         );
 
+        let face_enabled_initial = db
+            .get_meta(FACE_ENABLED_META)
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some("0");
+
         let initial_device = db
             .get_meta("device_state")
             .ok()
@@ -308,6 +319,7 @@ impl MobileLibrary {
             scan_finished: Condvar::new(),
             scan_cancel: AtomicBool::new(false),
             face_data_epoch: AtomicU64::new(0),
+            face_enabled: AtomicBool::new(face_enabled_initial),
             cached_dup_summary: Mutex::new((0, 0)),
         };
 
@@ -352,7 +364,12 @@ impl MobileLibrary {
             .unwrap_or_else(|_| Arc::new(LightweightVisionTextRunner::new(AccelBackend::Cpu, None)))
     }
 
+    /// True only when a face engine is loaded AND the user has people
+    /// recognition switched on. All indexing decisions go through this.
     fn face_engine_loaded(&self) -> bool {
+        if !self.face_enabled.load(Ordering::SeqCst) {
+            return false;
+        }
         #[cfg(feature = "ort-runtime")]
         {
             self.face_engine
@@ -582,6 +599,9 @@ impl MobileLibrary {
     }
 
     fn analyze_faces_for_photo(&self, photo_id: i64, img: &image::DynamicImage) -> bool {
+        if !self.face_enabled.load(Ordering::SeqCst) {
+            return false;
+        }
         #[cfg(feature = "ort-runtime")]
         {
             let engine = self
@@ -688,7 +708,46 @@ impl MobileLibrary {
     /// Stops any active gallery scan (or rejects if it does not stop promptly) and holds
     /// the exclusive scan slot until both DB rows and `face_*.jpg` files are removed.
     pub fn clear_face_data(&self) -> Result<usize, String> {
+        // Clearing people data also switches recognition off; otherwise the
+        // very next scan would silently rebuild everything the user removed.
+        self.persist_face_enabled(false)?;
         self.clear_face_data_with_wait(Duration::from_secs(3))
+    }
+
+    pub fn face_recognition_enabled(&self) -> bool {
+        self.face_enabled.load(Ordering::SeqCst)
+    }
+
+    fn persist_face_enabled(&self, enabled: bool) -> Result<(), String> {
+        {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            db.set_meta(FACE_ENABLED_META, if enabled { "1" } else { "0" })?;
+        }
+        self.face_enabled.store(enabled, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Turn people recognition on or off. Turning it off also deletes all
+    /// face data (the UI confirms first). Turning it on lets the next scan
+    /// analyze faces again.
+    pub fn set_face_recognition_enabled(&self, enabled: bool) -> Result<bool, String> {
+        if enabled {
+            self.persist_face_enabled(true)?;
+        } else {
+            self.clear_face_data()?;
+        }
+        Ok(self.face_recognition_enabled())
+    }
+
+    /// Photos the user removed stay hidden from rescans until restored here.
+    pub fn restore_deleted_photos(&self) -> Result<usize, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.clear_deleted_assets()
+    }
+
+    pub fn photos_by_ids(&self, ids: &[i64]) -> Result<Vec<PhotoRecord>, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.photos_by_ids(ids)
     }
 
     pub(crate) fn clear_face_data_with_wait(&self, wait_timeout: Duration) -> Result<usize, String> {
@@ -1149,6 +1208,11 @@ impl MobileLibrary {
         self.update_scan_progress(progress.clone());
         on_progress(&progress);
 
+        let tombstones = {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            db.deleted_asset_keys(source.source_kind())?
+        };
+
         let mut result = (|| -> Result<(), String> {
             loop {
                 if self.scan_cancel.load(Ordering::SeqCst) {
@@ -1173,6 +1237,14 @@ impl MobileLibrary {
                         break;
                     }
                     seen_assets.insert(asset.asset_key.clone());
+                    if tombstones.contains(&asset.asset_key) {
+                        // Removed by the user: never re-add on rescan.
+                        processed += 1;
+                        skipped += 1;
+                        progress.processed = processed;
+                        progress.skipped = skipped;
+                        continue;
+                    }
                     match evaluate_throttle(&self.device_state()) {
                         ThrottleDecision::Pause { reason } => {
                             paused = true;
@@ -1409,9 +1481,10 @@ impl MobileLibrary {
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
 
         // 2. Load existing indexed cursor & permanently-skipped broken files in ONE SQLite pass.
-        let (indexed_cursor, skipped_cursor) = {
+        let (indexed_cursor, skipped_cursor, tombstones) = {
             let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-            db.load_index_cursor()?
+            let (indexed, skipped) = db.load_index_cursor()?;
+            (indexed, skipped, db.deleted_asset_keys("file")?)
         };
 
         progress.phase = "indexing".to_string();
@@ -1457,6 +1530,14 @@ impl MobileLibrary {
                 .and_then(|n| n.to_str())
                 .unwrap_or("photo")
                 .to_string();
+
+            // Photos the user removed from Aperdex stay removed across rescans.
+            if tombstones.contains(&path_str) {
+                skipped += 1;
+                progress.processed = idx + 1;
+                progress.skipped = skipped;
+                continue;
+            }
 
             // Fast O(1) cursor skip for already-indexed unchanged photos when models are up to date.
             let want_semantic = self.current_runner().is_semantic();
@@ -1681,6 +1762,7 @@ impl MobileLibrary {
         if query.is_empty()
             && target_color.is_none()
             && !params.favorites_only
+            && !params.screenshots_only
             && requested_people.is_empty()
             && [&params.album, &params.orientation, &params.ym, &params.cull]
                 .iter()
@@ -1781,6 +1863,11 @@ impl MobileLibrary {
                 }
             }
             if params.favorites_only && !row.record.is_favorite {
+                continue;
+            }
+            if params.screenshots_only
+                && !is_screenshot_like(&row.record.filename, &row.record.album_name)
+            {
                 continue;
             }
             if let Some(ref pf) = person_filter {
@@ -1909,34 +1996,55 @@ impl MobileLibrary {
         }
 
         let thr = threshold.clamp(0.75, 0.995);
+        // Anchor-based grouping: every member must look like the group's first
+        // photo AND be taken within SIMILAR_MAX_GAP_SECS of it. Transitive
+        // chaining (A~B~C~...) previously merged whole albums into one group.
         let window = 32usize;
-        let mut parent: Vec<usize> = (0..n).collect();
+        let times: Vec<Option<i64>> = rows
+            .iter()
+            .map(|r| photo_time_secs(&r.record.taken_at, r.record.mtime_ns))
+            .collect();
+        let screenshot: Vec<bool> = rows
+            .iter()
+            .map(|r| is_screenshot_like(&r.record.filename, &r.record.album_name))
+            .collect();
+        let mut assigned = vec![false; n];
         let mut max_sim: Vec<f32> = vec![0.0; n];
-
+        let mut clusters: Vec<Vec<usize>> = Vec::new();
         for i in 0..n {
+            if assigned[i] || screenshot[i] {
+                continue;
+            }
+            let mut members = vec![i];
             let end = (i + 1 + window).min(n);
             for j in (i + 1)..end {
+                if members.len() >= SIMILAR_MAX_GROUP {
+                    break;
+                }
+                if assigned[j] || screenshot[j] {
+                    continue;
+                }
+                match (times[i], times[j]) {
+                    (Some(a), Some(b)) if (a - b).abs() <= SIMILAR_MAX_GAP_SECS => {}
+                    _ => continue,
+                }
                 let sim = cosine_similarity(&rows[i].embedding, &rows[j].embedding);
                 if sim >= thr {
-                    union(&mut parent, i, j);
-                    if sim > max_sim[i] {
-                        max_sim[i] = sim;
-                    }
-                    if sim > max_sim[j] {
-                        max_sim[j] = sim;
-                    }
+                    members.push(j);
+                    max_sim[i] = max_sim[i].max(sim);
+                    max_sim[j] = max_sim[j].max(sim);
                 }
+            }
+            if members.len() >= 2 {
+                for &m in &members {
+                    assigned[m] = true;
+                }
+                clusters.push(members);
             }
         }
 
-        let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
-        for i in 0..n {
-            let root = find(&mut parent, i);
-            clusters.entry(root).or_default().push(i);
-        }
-
         let mut groups = Vec::new();
-        for (_, indices) in clusters {
+        for indices in clusters {
             if indices.len() < 2 {
                 continue;
             }
@@ -2026,9 +2134,91 @@ impl MobileLibrary {
         db.list_people()
     }
 
+    pub fn list_hidden_people(&self) -> Result<Vec<PersonSummary>, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.list_hidden_people()
+    }
+
     pub fn rename_person(&self, person_id: i64, name: &str) -> Result<(), String> {
         let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
         db.rename_person(person_id, name)
+    }
+
+    pub fn merge_people(&self, source_id: i64, target_id: i64) -> Result<PersonSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.merge_people(source_id, target_id)
+    }
+
+    pub fn remove_photos_from_person(
+        &self,
+        person_id: i64,
+        photo_ids: &[i64],
+    ) -> Result<usize, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.remove_photos_from_person(person_id, photo_ids)
+    }
+
+    pub fn set_person_hidden(&self, person_id: i64, hidden: bool) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_person_hidden(person_id, hidden)
+    }
+
+    pub fn set_self_person(&self, person_id: Option<i64>) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_self_person_id(person_id)
+    }
+
+    pub fn list_collections(&self) -> Result<Vec<CollectionSummary>, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.list_collections()
+    }
+
+    pub fn create_collection(
+        &self,
+        title: &str,
+        photo_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.create_collection(title, photo_ids)
+    }
+
+    pub fn rename_collection(&self, collection_id: i64, title: &str) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.rename_collection(collection_id, title)
+    }
+
+    pub fn set_collection_cover(
+        &self,
+        collection_id: i64,
+        photo_id: Option<i64>,
+    ) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.set_collection_cover(collection_id, photo_id)
+    }
+
+    pub fn delete_collection(&self, collection_id: i64) -> Result<(), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.delete_collection(collection_id)
+    }
+
+    pub fn update_collection_photos(
+        &self,
+        collection_id: i64,
+        add_ids: &[i64],
+        remove_ids: &[i64],
+    ) -> Result<CollectionSummary, String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.update_collection_photos(collection_id, add_ids, remove_ids)
+    }
+
+    pub fn collection_photos(
+        &self,
+        collection_id: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(usize, Vec<PhotoRecord>), String> {
+        let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+        db.collection_photos(collection_id, offset, limit)
     }
 
     pub fn ensure_person_group(&self, name: &str, photo_ids: &[i64]) -> Result<i64, String> {
@@ -2053,13 +2243,24 @@ impl MobileLibrary {
     /// Settings and pack management must work even when access is denied. In
     /// that state do not query the index or expose the last scan's filenames.
     pub fn status_for_access(&self, can_read: bool) -> Result<LibraryStatus, String> {
-        let ((total_photos, total_favorites, total_people, rejected_ids, rejected_bytes), albums) =
-            if can_read {
-                let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
-                (db.quick_counts()?, db.albums()?)
-            } else {
-                Default::default()
-            };
+        let (
+            (total_photos, total_favorites, total_people, rejected_ids, rejected_bytes),
+            favorite_cover_photo_id,
+            albums,
+            deleted_assets_count,
+            hidden_people_count,
+        ) = if can_read {
+            let db = self.db.lock().map_err(|_| "db mutex poisoned")?;
+            (
+                db.quick_counts()?,
+                db.favorite_cover_photo_id()?,
+                db.albums()?,
+                db.deleted_asset_count()?,
+                db.hidden_people_count()?,
+            )
+        } else {
+            (Default::default(), None, Vec::new(), 0, 0)
+        };
 
         let (similar_groups_count, reclaimable_duplicate_bytes) = if can_read {
             self.cached_dup_summary
@@ -2117,6 +2318,7 @@ impl MobileLibrary {
             total_photos,
             total_people,
             total_favorites,
+            favorite_cover_photo_id,
             similar_groups_count,
             reclaimable_duplicate_bytes,
             rejected_summary: RejectedSummary {
@@ -2125,6 +2327,9 @@ impl MobileLibrary {
                 photo_ids: rejected_ids,
             },
             albums,
+            face_recognition_enabled: self.face_recognition_enabled(),
+            deleted_assets_count,
+            hidden_people_count,
             accel,
             device: self.device_state(),
             packs: self.mobile_packs(),
@@ -2745,20 +2950,40 @@ fn lexical_match_score(query_lower: &str, rec: &PhotoRecord) -> f32 {
     }
 }
 
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-    }
-    x
+const SIMILAR_MAX_GAP_SECS: i64 = 60;
+const SIMILAR_MAX_GROUP: usize = 30;
+
+/// Screenshots and screen recordings are never "burst duplicates".
+fn is_screenshot_like(filename: &str, album: &str) -> bool {
+    let hay = format!("{} {}", filename.to_lowercase(), album.to_lowercase());
+    ["screenshot", "screen_shot", "screen shot", "screenrecord", "截屏", "截图", "屏幕截图"]
+        .iter()
+        .any(|k| hay.contains(k))
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let ra = find(parent, a);
-    let rb = find(parent, b);
-    if ra != rb {
-        parent[rb] = ra;
+/// Seconds since the Unix epoch from "YYYY-MM-DD HH:MM:SS" / "YYYY:MM:DD HH:MM:SS"
+/// / ISO "T" forms. Falls back to the file modification time.
+fn photo_time_secs(taken_at: &str, mtime_ns: i64) -> Option<i64> {
+    let digits: Vec<i64> = taken_at
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    if digits.len() >= 6 {
+        let (y, m, d) = (digits[0], digits[1], digits[2]);
+        let (hh, mm, ss) = (digits[3], digits[4], digits[5]);
+        if (1..=12).contains(&m) && (1..=31).contains(&d) {
+            let y2 = if m <= 2 { y - 1 } else { y };
+            let era = y2.div_euclid(400);
+            let yoe = y2 - era * 400;
+            let mp = (m + 9) % 12;
+            let doy = (153 * mp + 2) / 5 + d - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            let days = era * 146_097 + doe - 719_468;
+            return Some(days * 86_400 + hh * 3600 + mm * 60 + ss);
+        }
     }
+    (mtime_ns > 0).then_some(mtime_ns / 1_000_000_000)
 }
 
 fn format_unix_date(secs: i64) -> String {
@@ -2779,4 +3004,29 @@ fn format_unix_date(secs: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
+}
+
+#[cfg(test)]
+mod similar_helper_tests {
+    use super::{is_screenshot_like, photo_time_secs};
+
+    #[test]
+    fn photo_time_parses_common_formats_and_falls_back_to_mtime() {
+        let a = photo_time_secs("2026-06-20 12:30:00", 0).unwrap();
+        let b = photo_time_secs("2026:06:20 12:31:00", 0).unwrap();
+        let c = photo_time_secs("2026-06-20T12:30:30Z", 0).unwrap();
+        assert_eq!(b - a, 60);
+        assert_eq!(c - a, 30);
+        assert_eq!(photo_time_secs("1970-01-01 00:00:10", 0), Some(10));
+        assert_eq!(photo_time_secs("", 5_000_000_000), Some(5));
+        assert_eq!(photo_time_secs("2026-06-20", 0), None);
+    }
+
+    #[test]
+    fn screenshots_are_never_grouped() {
+        assert!(is_screenshot_like("Screenshot_20260620.png", "Pictures"));
+        assert!(is_screenshot_like("IMG_1.png", "截屏录屏"));
+        assert!(is_screenshot_like("微信截图_1.png", ""));
+        assert!(!is_screenshot_like("IMG_20260620.jpg", "Camera"));
+    }
 }

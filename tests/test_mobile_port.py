@@ -36,6 +36,7 @@ BANNED_UI_JARGON = (
     "SCRFD",
     "HNSW",
     "Keyframe",
+    "Logos",
 )
 
 
@@ -118,7 +119,7 @@ def test_mobile_release_versions_match() -> None:
     tauri = MOBILE_DIR / "src-tauri"
     conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
     version = conf["version"]
-    assert version == "1.6.0-beta.8"
+    assert version == "1.6.0-beta.11"
     workspace = tomllib.loads((MOBILE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
     shell = tomllib.loads((tauri / "Cargo.toml").read_text(encoding="utf-8"))
     assert workspace["workspace"]["package"]["version"] == version
@@ -128,7 +129,7 @@ def test_mobile_release_versions_match() -> None:
         assert pkg["version"] == version
         if filename == "package-lock.json":
             assert pkg["packages"][""]["version"] == version
-    assert conf["bundle"]["android"]["versionCode"] >= 1_006_008  # beta.8
+    assert conf["bundle"]["android"]["versionCode"] >= 1_006_011  # beta.11
     workflow = (REPO_ROOT / ".github/workflows/build-mobile.yml").read_text(encoding="utf-8")
     assert f'default: "mobile-v{version}"' in workflow
 
@@ -358,7 +359,8 @@ def test_mobile_ui_matches_figma_interaction_contracts() -> None:
     assert "ZOOM_LEVELS = [2, 3, 5, 20]" in js
     assert "extractQueryPill" in js
     assert "submitSearchWithMorph" in js
-    assert "archiveCurrentPhotoSet" in js
+    assert "archiveCurrentPhotoSet" not in js
+    assert "openCollectionPicker" in js
     assert "syncLayerAccessibility" in js
     assert "undoLastTriageAction" in js
     assert "THEME_STORAGE_KEY" in js and "LANG_STORAGE_KEY" in js
@@ -398,3 +400,146 @@ def test_android_gallery_exif_svg_filter_and_ci_gradle_cache() -> None:
         REPO_ROOT / ".github" / "workflows" / "build-mobile.yml"
     ).read_text(encoding="utf-8")
     assert "gradle/actions/setup-gradle@v4" in workflow
+
+
+def test_mobile_ui_beta9_data_safety_contracts() -> None:
+    """Phase 1/2 redesign guards: safe removal, honest data, no blank resume."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+
+    for ctrl_id in (
+        "confirmModal",
+        "collectionModal",
+        "searchResultsGrid",
+        "triageUndoBtn",
+        "faceRecognitionToggle",
+        "restoreRemovedBtn",
+        "removePreviewGrid",
+        "newPhotosPill",
+    ):
+        assert f'id="{ctrl_id}"' in html, f"Missing beta.9 control: {ctrl_id}"
+
+    # No fake recommendation placeholders / random fallback photo sets
+    assert "slice(-24)" not in js
+    # Resume must never blank the whole page
+    assert "access-checking" not in css and "access-checking" not in js
+    # Similar groups: per-photo selection, not a blind "keep best only"
+    assert "sim-check" in js and "keep-best-btn" not in js
+    # Removal is remembered across rescans and can be undone in settings
+    assert "restore_deleted_photos" in js and "set_face_recognition" in js
+    assert "get_photos_by_ids" in js
+    # Pre-download NPU preference message (AGENTS TODO #1)
+    assert "下载语义或人物模型包后生效" in js
+
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    for cmd in ("set_face_recognition", "restore_deleted_photos", "get_photos_by_ids"):
+        assert f"async fn {cmd}" in shell
+        assert f"{cmd}," in shell or f"{cmd}\n" in shell
+
+
+def test_mobile_phase3_and_phase4_contracts() -> None:
+    """Phase 3/4 redesign guards: IA, SQLite collections, people home, native share/trash."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    plugin = (
+        MOBILE_DIR / "src-tauri" / "android" / "GalleryPlugin.kt"
+    ).read_text(encoding="utf-8")
+    android_bridge = (
+        MOBILE_DIR / "src-tauri" / "src" / "android_gallery.rs"
+    ).read_text(encoding="utf-8")
+    patch_script = (REPO_ROOT / "scripts" / "patch_android_project.py").read_text(
+        encoding="utf-8"
+    )
+
+    for ctrl_id in (
+        "collectionGridOverlay",
+        "personHomeHero",
+        "multiSelectBar",
+        "viewerBottomFavBtn",
+        "viewerDeleteBtn",
+        "actionSheetModal",
+        "personMergeModal",
+        "settingsAdvancedDetails",
+        "photoFilterBar",
+    ):
+        assert f'id="{ctrl_id}"' in html, f"Missing Phase 3/4 UI control: {ctrl_id}"
+
+    # All 4 primary screens expose a settings trigger reusing btn-settings.svg
+    assert html.count("settings-trigger-btn") >= 4
+    assert html.count("./assets/btn-settings.svg") >= 4
+
+    for cmd in (
+        "list_collections",
+        "create_collection",
+        "rename_collection",
+        "set_collection_cover",
+        "delete_collection",
+        "update_collection_photos",
+        "collection_photos",
+        "merge_people",
+        "remove_photos_from_person",
+        "set_person_hidden",
+        "list_hidden_people",
+        "share_photos",
+    ):
+        assert f"async fn {cmd}" in shell, f"Missing async Tauri command: {cmd}"
+        assert f"{cmd}," in shell or f"{cmd}\n" in shell, f"Unregistered command: {cmd}"
+
+    # Phase 4 Android native Share, Trash (API 30+), EXIF GPS, lifecycle cleanup
+    for needle in (
+        "fun shareAssets(",
+        "fun trashAssets(",
+        "@ActivityCallback",
+        "fun onTrashAssetsResult(",
+        "createTrashRequest",
+        "FLAG_GRANT_READ_URI_PERMISSION",
+        "getLatLong",
+        "override fun onDestroy(",
+    ):
+        assert needle in plugin, f"Missing GalleryPlugin hook: {needle}"
+
+    assert "share_assets" in android_bridge and "trash_assets" in android_bridge
+    assert "@app.tauri.annotation.ActivityCallback" in patch_script
+
+
+def test_mobile_prototype_v2_integration_contracts() -> None:
+    """Prototype/Fhtml v2 alignment guards + explicit safety reservations."""
+    html = (MOBILE_UI_DIR / "index.html").read_text(encoding="utf-8")
+    css = (MOBILE_UI_DIR / "mobile.css").read_text(encoding="utf-8")
+    js = (MOBILE_UI_DIR / "mobile.js").read_text(encoding="utf-8")
+    types_rs = (CORE_DIR / "src" / "types.rs").read_text(encoding="utf-8")
+    shell = (MOBILE_DIR / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+
+    # Draggable pixel-inversion bottom nav ordered 整理 / 最近 / 人物 + 搜索
+    nav_section = html.split('<nav id="bottomNav"', 1)[1].split("</nav>", 1)[0]
+    assert "--pill-x" in nav_section and "nav-pill-white-icons" in nav_section
+    assert (
+        nav_section.index("tabCleanup")
+        < nav_section.index("tabPhotos")
+        < nav_section.index("tabPeople")
+    )
+    assert "--pill-x" in css
+
+    # Hand-drawn Keplerian orbital galaxy + self person backend binding
+    assert "createHandDrawnOrbitSvg" in js
+    assert 'id="personSetSelfBtn"' in html
+    assert "async fn set_self_person(" in shell
+    assert "set_self_person," in shell
+    assert "pub person_ids: Vec<i64>" in types_rs
+    assert "pub lat: Option<f64>" in types_rs and "pub lon: Option<f64>" in types_rs
+    assert "pub is_self: bool" in types_rs and "pub co_occurring_ids: Vec<i64>" in types_rs
+
+    # Android-IME-safe inline keyword pill mirror (never contentEditable)
+    assert 'id="searchInputMirror"' in html
+    assert "tokenizeSearchQuery" in js and "search-token-pill" in js
+    assert "contenteditable" not in html.lower() and "contenteditable" not in js.lower()
+
+    # Safety reservations enforced (no hidden debug trigger, no fake 16 MB size, optional guide)
+    assert "welcome-debug-toggle" not in html and "welcome-debug-toggle" not in js
+    assert "16 MB" not in html and "16 MB" not in js
+    assert 'id="onboardingModal"' in html
+    assert 'id="triageBatchDeleteBtn"' in html
+    assert 'id="viewerQuickTriageBtn"' in html
+
+
